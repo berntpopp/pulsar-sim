@@ -1,0 +1,146 @@
+//! `H3` alignment and variant perturbations for evaluator sensitivity verification.
+
+use sim_core::{CigarOp, PhasedVariant, RnaEditingSite, TruthAlignment};
+
+/// Perturbation 1: shift the first spliced junction (`N`) by `+4 bp` (`H3`).
+#[must_use]
+pub fn perturb_shift_junction(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
+    let mut out = alns.to_vec();
+    for a in &mut out {
+        if let Some(pos) = a.cigar.iter().position(|op| matches!(op, CigarOp::N(_)))
+            && let CigarOp::N(n) = a.cigar[pos]
+        {
+            a.cigar[pos] = CigarOp::N(n + 4);
+            break;
+        }
+    }
+    out
+}
+
+/// Perturbation 2: drop an indel (`I` or `D`) from a read (`H3`).
+#[must_use]
+pub fn perturb_drop_indel(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
+    let mut out = alns.to_vec();
+    for a in &mut out {
+        if let Some(pos) = a
+            .cigar
+            .iter()
+            .position(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
+        {
+            a.cigar[pos] = CigarOp::M(a.cigar[pos].len());
+            a.nm = a.nm.saturating_add(1);
+            break;
+        }
+    }
+    out
+}
+
+/// Perturbation 3: mark the first mate alignment as unmapped (`FLAG |= 0x4`) (`H3`).
+#[must_use]
+pub fn perturb_unmap_mate(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
+    let mut out = alns.to_vec();
+    if let Some(first) = out.first_mut() {
+        first.flag |= 0x4;
+    }
+    out
+}
+
+/// Perturbation 4: flip the haplotype `HP:i` tag on one read (`H3`).
+#[must_use]
+pub fn perturb_swap_hp(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
+    let mut out = alns.to_vec();
+    if let Some(first) = out.first_mut() {
+        first.hp = if first.hp == 1 { 2 } else { 1 };
+    }
+    out
+}
+
+/// Perturbation 5: inject a false germline SNP call at the first RNA editing site (`H3`).
+#[must_use]
+pub fn perturb_editing_false_snp(
+    vars: &[PhasedVariant],
+    editing_sites: &[RnaEditingSite],
+) -> Vec<PhasedVariant> {
+    let mut out = vars.to_vec();
+    if let Some(ed) = editing_sites.first() {
+        out.push(PhasedVariant {
+            chrom: ed.chrom.clone(),
+            pos_0b: ed.pos_0b,
+            ref_bases: vec![ed.ref_base],
+            alt_bases: vec![ed.edited_base],
+            h1_alt: true,
+            h2_alt: false,
+            phase_set: 1,
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::score_bundle;
+    use sim_core::{ScenarioPreset, SimConfig, simulate_run};
+    use sim_io::LoadedTruthBundle;
+
+    fn make_test_bundle() -> LoadedTruthBundle {
+        let mut cfg = SimConfig::for_scenario(ScenarioPreset::ShortIndelGrid);
+        cfg.read_count = 40;
+        let run = simulate_run(&cfg, None, None).expect("sim run");
+        LoadedTruthBundle {
+            alignments: run.alignments,
+            variants: run.variants,
+            editing_sites: run.editing_sites,
+            ase_truth: run.ase_truth,
+            asj_truth: run.asj_truth,
+            junction_truth: run.junction_truth,
+            outlier_truth: run.outlier_truth,
+        }
+    }
+
+    #[test]
+    fn self_score_is_exact_h3() {
+        let b = make_test_bundle();
+        let r = score_bundle(&b, &b.alignments, &b.variants);
+        assert!((r.mapping_f1 - 1.0).abs() < 1e-9 && (r.base_cigar_accuracy - 1.0).abs() < 1e-9);
+        assert!(r.edit_diff.abs() < 1e-9 && (r.junction_f1_0bp - 1.0).abs() < 1e-9);
+        assert!((r.snp_f1 - 1.0).abs() < 1e-9 && (r.indel_f1 - 1.0).abs() < 1e-9);
+        assert!(r.editing_fpr.abs() < 1e-9 && r.mec_switch_error.abs() < 1e-9);
+        assert!((r.ase_spearman_r - 1.0).abs() < 1e-9 && (r.asj_f1 - 1.0).abs() < 1e-9);
+        assert!((r.cohort_outlier_auprc - 1.0).abs() < 1e-9);
+
+        let mut untagged = b.alignments.clone();
+        for a in &mut untagged {
+            a.gene_id.clear();
+            a.hp = 1;
+            a.ps = 1;
+        }
+        let u = score_bundle(&b, &untagged, &b.variants);
+        assert!(u.ase_spearman_r > 0.75 && u.asj_f1 > 0.75 && u.mec_switch_error < 0.05);
+    }
+
+    #[test]
+    fn all_five_perturbations_degrade_target_metrics_h3() {
+        let b = make_test_bundle();
+        let p_junc = score_bundle(&b, &perturb_shift_junction(&b.alignments), &b.variants);
+        assert!(p_junc.junction_f1_0bp < 1.0 && (p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
+
+        let p_indel = score_bundle(&b, &perturb_drop_indel(&b.alignments), &b.variants);
+        assert!(
+            p_indel.base_cigar_accuracy < 1.0 && p_indel.indel_f1 < 1.0 && p_indel.edit_diff > 0.0
+        );
+
+        let p_mate = score_bundle(&b, &perturb_unmap_mate(&b.alignments), &b.variants);
+        assert!(p_mate.mapping_f1 < 1.0);
+
+        let p_hp = score_bundle(&b, &perturb_swap_hp(&b.alignments), &b.variants);
+        assert!(p_hp.mec_switch_error > 0.0);
+
+        let p_ed = score_bundle(
+            &b,
+            &b.alignments,
+            &perturb_editing_false_snp(&b.variants, &b.editing_sites),
+        );
+        assert!(p_ed.editing_fpr > 0.0 && p_ed.snp_f1 < 1.0);
+    }
+}
