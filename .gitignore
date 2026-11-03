@@ -1,0 +1,15 @@
+/target*
+/data
+/data/
+/logs/
+/results/raw/
+/oracles/install/
+/.superpowers/
+*.parquet
+*.bam
+*.bai
+*.cram
+*.crai
+__pycache__/
+.venv/
+docs/papers/

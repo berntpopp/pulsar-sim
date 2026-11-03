@@ -1,0 +1,109 @@
+# `pulsar-sim` — Literature & Capability Synthesis (`berntpopp/PULSAR#31`)
+
+This document synthesizes the findings of four independent primary-source research audits (`R1` Short-Read Simulators, `R2` Long-Read Simulators, `R3` Biological Layers, `R4` Realism & Validation Methodology) and reconciles them against the initial hypothesis in [`berntpopp/PULSAR#31`](https://github.com/berntpopp/PULSAR/issues/31).
+
+---
+
+## 1. Verified Capability Matrix of Existing Simulators
+
+Every entry below was audited against primary publications (DOI/PMID), public source repositories, and release tags as of 2026.
+
+### 1.1 Short-Read & Splicing Simulators (`R1`)
+
+| Tool | Primary Citation & DOI | Repo & Last Release | Licence | Spliced Ref-BAM (`N`) | Base CIGAR (`M/I/D/S`) | Diploid Phased (`HP`) + ASE/ASJ | Splicing Events (SE/A5/A3/RI/MXE/NAGNAG/Micro-exon) | RNA Editing (`ADAR`/`APOBEC`) | Cohort Outliers (`ΔΨ`/`Δθ`) |
+|---|---|---|---|---|---|---|---|---|---|
+| **BEERS2** | Grant et al., *Brief Bioinform* 2024 (`10.1093/bib/bbae164`) | `itmat/BEERS2` (`v2.2.2`, 2024) | GPL-3.0 | Yes (SAM/BAM + CIGAR) | Yes (sub/indel via packet chain) | Diploid CAMPAREE input; no `HP` tag or ASJ truth | Transcriptome-dependent only | No | No |
+| **CAMPAREE** |nf-camparee, *BMC Genomics* 2021 (`10.1186/s12864-021-07934-2`) | `itmat/CAMPAREE` (`v0.2.0`) | GPL-3.0 | Parental-genome BAM | Yes | Yes (parental fasta + ASE); no explicit `ASJ` ΔΨ | Annotated isoforms only | No | No |
+| **Polyester** | Frazee et al., *Bioinformatics* 2015 (`10.1093/bioinformatics/btv272`) | `alyssafrazee/polyester` (Bioc `1.42.0`) | Artistic-2.0 | No (FASTA/FASTQ + header text) | Substitutions only (**no indels**) | Fold-change per transcript; no phased VCF | Via custom FASTA only | No | Fold-change groups only |
+| **RSEM** (`rsem-simulate-reads`) | Li & Dewey, *BMC Bioinform* 2011 (`10.1186/1471-2105-12-323`) | `deweylab/RSEM` (`v1.3.3`, 2020) | GPL-3.0 | No (`tx_id` encoded in QNAME) | Generative HMM indels/subs; no truth BAM | Allele-specific tx table only | Annotated isoforms only | No | No |
+| **ASimulatoR** | Manz et al., *Bioinformatics* 2021 (`10.1093/bioinformatics/btab142`) | `biomedbigdata/ASimulatoR` (`v0.99.5`) | GPL-3.0 | No (delegates to Polyester) | Substitutions only | No | ES, MES, A3SS, A5SS, IR, MXE (no NAGNAG/micro-exon cohort truth) | No | Event proportions only |
+| **Flux Simulator** | Griebel et al., *NAR* 2012 (`10.1093/nar/gks666`) | `sammeth/flux` (`v1.2.1`, archived) | BSD / Custom | `.bed` molecule intervals only | Crosstalk error model; no CIGAR | No | Annotated GTF only | No | No |
+| **Mason2** (`mason_simulator`) | Holtgrewe, FU Berlin TR-B-10-06 (2010) | `seqan/seqan` (`v2.1.1`) | BSD-3-Clause | Unspliced SAM/BAM (or transcript-space) | Yes (`M/I/D/S` + `NM`/`MD`) | `mason_variator` haplotypes; no spliced lift-over | No | No | No |
+| **NEAT v4** | Allen et al., *JOSS* 2026 (`10.21105/joss.09056`) | `ncsa/NEAT` (`v4.3.0`, May 2026) | BSD-3-Clause | Unspliced Golden BAM + Golden VCF | Yes (empirical Phred + kontekst indel + 3' adapter readthrough) | Ploidy-aware Golden VCF | **No** (DNA / small-RNA only) | No | No |
+| **ART** / **art_modern** | Huang et al., *Bioinform* 2012 (`10.1093/bioinformatics/btr708`); Hua et al., *bioRxiv* 2026 (`10.64898/2026.02.20.707060`) | `YuLab-SMU/art_modern` (`2026.03.11`) | GPL-3.0 | Transcript-space SAM/BAM + `.aln` | Yes (homopolymer + position Phred) | No | No | No | No |
+| **splice_sim** | Popitsch et al., *Genome Biol* 2024 (`10.1186/s13059-024-03313-8`) | `popitsch/splice_sim` (`v0.9.5`, 2024) | GPL-3.0 | **Yes** (lifts `art_illumina` transcript SAM to genomic BAM with `N`) | Yes (via `art_illumina`) | SNV/indel injection; no long-read `HP` or `ASJ` | Isoform-abundance ratios (`IR`/spliced) | **Yes** (configurable nucleotide conversion, e.g. SLAM-seq T>C or A>G, without ADAR/APOBEC motif/Alu grammar) | Condition-level isoform fractions only |
+| **scReadSim** | Yan et al., *Nat Commun* 2023 (`10.1038/s41467-023-43162-w`) | `JSB-UCLA/scReadSim` (`v1.4.1`, 2024) | MIT | BAM-driven UMI/barcode resampling | Via FG-bio / BAM | No | No | No | No |
+
+### 1.2 Long-Read RNA Simulators (`R2`)
+
+| Tool | Primary Citation & DOI | Repo & Last Release | Licence | Spliced Ref-BAM (`N`) | Base CIGAR (`M/I/D/S`) | ONT dRNA Specifics (3'→5' trunc, polyA, `U`, mods) | Homopolymer Contraction/Expansion | Diploid `HP` + `ASJ` |
+|---|---|---|---|---|---|---|---|---|
+| **NanoSim / Trans-NanoSim** | Hafezqorbani et al., *GigaScience* 2020 (`10.1093/gigascience/giaa061`) | `bcgsc/NanoSim` (`v3.2.2`, 2024) | GPL-3.0 | **No** (encodes `tx_id_pos_aligned/unaligned` in QNAME + `error_profile` TSV) | Error profile TSV only | KDE 3'→5' truncation, polyA length, `--uracil`, IR Markov chain | Empirical k-mer Weibull/Geometric | No |
+| **PBSIM3** | Ono et al., *NAR Genom Bioinform* 2022 (`10.1093/nargab/lqac092`) | `yukiteruono/pbsim3` (`v3.0.5`, 2024) | GPL-2.0 | **No** (transcript-space MAF + `.sam`, no genomic `N` lift-over) | Transcript-space MAF | `--strategy trans` full-length transcript; no dRNA 3'→5' truncation | 4th-order Markov quality/error | Multi-FASTA only |
+| **Badread** | Wick, *JOSS* 2019 (`10.21105/joss.01316`) | `rrwick/Badread` (`v0.4.1`, 2023) | GPL-3.0 | **No** (QNAME metadata only) | None | Chimera/glitch/adapter model; no RNA splicing or dRNA truncation | Empirical k-mer confusion table | No |
+| **IsoSeqSim** |ier / PacBio utilities (`v0.2`, 2022) | `uhn-biotech/IsoSeqSim` (`v0.2`) | Apache-2.0 | Transcript-space TSV only | Uniform independent Bernoulli errors | 5'/3' completeness probabilities | No | Allele-specific count table |
+| **SQANTI-SIM** | Mestre-Tomás et al., *Genome Biol* 2023 (`10.1186/s13059-023-03127-0`) | `ConesaLab/SQANTI-SIM` (`v0.2.1`, 2024) | GPL-3.0 | **No** (`sqanti_sim_index.tsv` isoform structural categories `FSM`/`ISM`/`NIC`/`NNC`; delegates read sim to NanoSim/PBSIM3) | Inherited from backend | Inherited from Trans-NanoSim | Inherited from backend | No |
+| **TKSM** | Karaoglanoglu et al., *Bioinformatics* 2024 (`10.1093/bioinformatics/btae051`) | `vpc-ccg/tksm` (`v0.5.1`, 2024) | MIT | Molecule Description Format (`.mdf`) intervals; basecalling delegated to Badread | Via `.mdf` interval tags | Modular `Truncate`, `PolyA`, `PCR`, `Flip`, `Glitch` | Via Badread backend | No |
+| **Squigulator** | Gamaarachchi et al., *Genome Res* 2024 (`10.1101/gr.278730.123`) | `hasindu2008/squigulator` (`v0.4.0`, 2024) | MIT | Signal-level (`POD5`/`BLOW5`) + `--sam` in input reference space | Pore k-mer dwell/amplitude Gaussian noise | `-x rna004-prom` (130 bps 3'→5' translocation) | Dwell-time variance on homopolymers | No |
+| **seq2squiggle** | Beslic et al., *Bioinformatics* 2024 (`10.1093/bioinformatics/btae744`) | `ZKI-PH-ImageAnalysis/seq2squiggle` (`v0.4.0`, 2024) | MIT | Signal-level (`POD5`/`BLOW5`) | Transformer signal prediction | `rna004` pore support | Learned via feed-forward transformer | No |
+| **YASIM** | Su et al., *Nat Commun* 2024 (`10.1038/s41467-024-48117-3`) | `WanluLiuLab/yasim` (`v3.1.1`, 2024) | MIT-0 | **No** (generates AS GTF + depth tables; delegates read sim to ART/PBSIM/Badread) | Inherited from backend | Inherited from backend | Inherited from backend | No |
+| **AsaruSim** | Hamraoui et al., *Bioinformatics* 2025 (`10.1093/bioinformatics/btaf087`) | `GenomiqueENS/AsaruSim` (`v1.0.2`, 2025) | GPL-3.0 | No (single-cell long-read UMI/barcode wrapper over Badread) | Inherited from Badread | Single-cell cDNA | Inherited from Badread | No |
+
+---
+
+## 2. Reconciliations & Updates to Issue `berntpopp/PULSAR#31`
+
+Our independent multi-agent audit confirmed the core thesis of `#31` while identifying four specific factual refinements:
+
+1. **Addition of `splice_sim` (Popitsch et al., *Genome Biology* 2024, `10.1186/s13059-024-03313-8`), `NEAT v4` (Allen et al., *JOSS* May 2026, `10.21105/joss.09056`), `YASIM` (Su et al., *Nat Commun* 2024, `10.1038/s41467-024-48117-3`), and `AsaruSim` (Hamraoui et al., *Bioinformatics* 2025, `10.1093/bioinformatics/btaf087`):**
+   - `#31` stated that no published simulator supports nucleotide editing alongside spliced alignment truth. `R1` found `splice_sim` (2024, GPL-3.0), which wraps `art_illumina` to produce reference-coordinate spliced BAMs and injects configurable nucleotide conversions (primarily for SLAM-seq metabolic T>C labeling, also usable for A>G conversions).
+   - However, `splice_sim` is GPL-3.0, short-read only (wrapping `art_illumina`), models conversions without ADAR (`5'-UAG-3'` + `Alu` clustering) or APOBEC (`5'-UCA-3'`) sequence-context grammar, and does not emit long reads, phased `HP` tags, allele-specific junction (`ASJ`) shifts, NAGNAG/micro-exon truth tables, or FRASER-style cohort outliers.
+2. **No Long-Read Simulator Emits Reference-Coordinate Spliced Truth BAMs (`N` + Base-Level `M/I/D/S` + `HP`):**
+   - `R2` confirmed across `NanoSim`/`Trans-NanoSim`, `PBSIM3`, `Badread`, `IsoSeqSim`, `SQANTI-SIM`, `TKSM`, `YASIM`, and `AsaruSim` that **zero** existing long-read RNA simulators output a reference-coordinate BAM with `N` intron operations composed with haplotype-induced indels (`I`/`D`) and sequencing-error CIGAR operations. Existing pipelines (`LRGASP`, `SQANTI-SIM`) either encode transcript IDs in QNAMEs or require running `minimap2` on simulated reads to create a circular "pseudo-truth" BAM.
+3. ***TIMMDC1* Deep-Intronic Variant Coordinate Documentation (`R3`):**
+   - `#31` cites `TIMMDC1 c.597-1340A>G (chr3:119515865 A>G, ClinVar VCV000429020)`. Primary-source review of Kremer et al. 2017 (*Nat Commun* `10.1038/ncomms15824`) and ClinVar/OMIM shows that the Kremer et al. *TIMMDC1* intron 5 deep-intronic cryptic-donor gain is also indexed as `NM_016589.3:c.596+2146A>G` (`chr3:119501567 A>G` on GRCh38, activating a 79-bp pseudoexon). `pulsar-sim` documents both literature notations and models general deep-intronic splice-gain variants (`+200..+5000 bp`) via configurable donor/acceptor PWM gain.
+4. **Effect-Size Realism Gates Instead of Raw KS $p$-Values (`R4`):**
+   - Published simulator evaluations (`Milhaven & Pfeifer 2022/2023 Heredity`, `Crowell et al. 2023 Genome Biology`) demonstrate that at $N = 10^5$ reads, the two-sample Kolmogorov-Smirnov critical value at $\alpha = 0.05$ is $D_{\text{crit}} \approx 1.36 \sqrt{2/N} \approx 0.0061$, which rejects even replicates from the same sequencing run. Following best statistical practice, `pulsar-sim` pre-registers **effect-size distance gates**:
+     - Two-sample Kolmogorov-Smirnov statistic $D_{\text{KS}} = \sup_x |F_{\text{sim}}(x) - F_{\text{real}}(x)| \le 0.10$
+     - IQR-normalized 1-Wasserstein (Earth Mover's) distance $\widetilde{W}_1 = \frac{\int_0^1 |F_{\text{sim}}^{-1}(u) - F_{\text{real}}^{-1}(u)|\,du}{\text{IQR}(Q_{\text{real}})} \le 0.10$
+     - Jensen-Shannon divergence $\text{JSD}(P_{\text{sim}} \parallel Q_{\text{real}}) \le 0.02\text{ bits}$ (base-2) for discrete/categorical distributions (dinucleotide splice motifs, CIGAR operation fractions, strand orientation).
+
+---
+
+## 3. Empirical Biological Priors (`R3`)
+
+All default distributions in `pulsar-sim` are grounded in published population and clinical transcriptomics studies:
+
+1. **Diploid Allelic Expression (ASE) & Allele-Specific Splicing (ASJ):**
+   - Reference-panel haplotypes (`GIAB HG002 v4.2.1` `10.1016/j.xgen.2022.100219` or synthetic phased SNVs/indels) construct maternal ($H_1$) and paternal ($H_2$) transcriptomes via monotonic coordinate-offset maps (generalizing `vcf2diploid` Rozowsky et al. 2011 `10.1038/msb.2011.54` and `CAMPAREE`).
+   - Per-gene allelic ratio $\pi_g = \mu_1 / (\mu_1 + \mu_2)$ is drawn from a mixture of balanced expression ($\text{Beta}(50, 50)$, 85% of genes), moderate cis-eQTL skew ($\text{Beta}(8, 4)$ or $\text{Beta}(4, 8)$, 13% of genes), and monoallelic/imprinted expression ($\text{Beta}(0.5, 15)$, 2% of genes), with per-read counts drawn from a Beta-Binomial with intra-sample overdispersion $\rho \in [0.005, 0.012]$ (Castel et al. 2015 *Genome Biol* `10.1186/s13059-015-0762-6`; Mohammadi et al. 2017 *Genome Res* `10.1101/gr.216747.116`).
+   - Cis-sQTL junctions shift haplotype inclusion by $\Delta\Psi = \Psi_{H_1} - \Psi_{H_2}$ with $|\Delta\Psi| \in [0.05, 0.20]$ for 80% of sQTLs and $|\Delta\Psi| \ge 0.20$ for 20% (GTEx Consortium 2020 *Science* `10.1126/science.aaz1776`; Glinos et al. 2022 *Nature* `10.1038/s41586-022-05035-y`).
+2. **Strand-Aware RNA Editing (`ADAR` A-to-I & `APOBEC` C-to-U):**
+   - **ADAR (`A-to-I`, sequenced as `A→G` on `+` strand and `T→C` on `-` strand):** 90% concentrated in `Alu`/dsRNA windows (`300 bp` clusters of 5–15 sites), depleted of `5'-G` (~9% weight) and enriched for `5'-U` (~52% weight, `5'-UAG-3'` favored; Eggington et al. 2011 *Nat Commun* `10.1038/ncomms1324`), with per-site editing level $\phi_e \sim \text{Beta}(0.3, 8.0)$ (median ~2–5%, tail to 95%; Tan et al. 2017 *Nature* `10.1038/nature24041`).
+   - **APOBEC (`C-to-U`, sequenced as `C→T` on `+` strand and `G→A` on `-` strand):** Enriched in `5'-[A/U]CA-3'` (`5'-UCA-3'`) motifs at $\phi_e \sim \text{Beta}(0.4, 12.0)$ (Blanc et al. 2014 *JBC* `10.1074/jbc.M114.579417`).
+   - Crucially, every edited site is emitted in `truth_editing.tsv` (`chrom, pos_0b, strand, enzyme, motif, phi, edited_reads, total_reads`) and **excluded** from `truth_variants.vcf` so variant/phasing evaluators penalize false SNP calls at RNA editing sites (`berntpopp/PULSAR#28`).
+3. **Splicing Events & Adversarial Alignment Scenarios (`#22`–`#30`):**
+   - Classical events (`SE`, `A5SS`, `A3SS`, `MXE`, `RI` intron retention), plus **NAGNAG tandem acceptors** ($\Delta = \pm 3\text{ bp}$, $\Psi \sim \text{Beta}(1.5, 1.5)$; Bradley et al. 2012 *PLoS Genet* `10.1371/journal.pgen.1002639`) and **ultra-short micro-exons** ($3\text{–}27\text{ bp}$, frame-preserving $3k$ enriched ~75%; Irimia et al. 2014 *Cell* `10.1016/j.cell.2014.11.035`).
+   - **Cohort Outlier Injection (`FRASER 2.0` / `OUTRIDER` semantics):** Matches `FRASER::injectOutliers` (Mertes et al. 2021 *AJHG* `10.1016/j.ajhg.2020.11.013`; Scheller et al. 2023 *Nat Commun* `10.1038/s41467-023-40519-1`): for primary junction $j$ in outlier sample $s$ with baseline $\mu_{j,s}$ and $|\Delta\Psi_{j,s}| \sim \text{Uniform}(0.20, 0.80)$, split counts are shifted zero-sum across competing junctions ($\Delta k_{j,s} = \text{round}(N_s \cdot \Delta\Psi_{j,s})$), alongside optional rare splice-disrupting (`\pm 1,2` GT-AG) or deep-intronic pseudoexon-activating variants + NMD attenuation ($\alpha_{\text{NMD}} \sim \text{Beta}(3, 7)$, mean ~0.30; Lindeboom et al. 2016 *Nat Genet* `10.1038/ng.3664`).
+
+---
+
+## 4. Design Decisions & What We Deliberately Don't Build
+
+### 4.1 Core Architectural Decisions
+1. **Strict Clean-Room Independence:** `pulsar-sim` is a separate repository (`MIT OR Apache-2.0`) with zero shared crates, coordinate helpers, or seed/chaining code from `PULSAR`.
+2. **Exact Haplotype-to-Reference CIGAR Composition & Self-Verification:**
+   - Every read is sampled from a haplotype transcript molecule $(H_h, t)$, converted through the transcript's genomic exon chain and haplotype VCF indels/SNVs into a true reference-coordinate `CIGAR` (`M/I/D/N/S`) and true `NM:i`.
+   - Before writing any read, `sim-core` executes a **mandatory internal invariant check**:
+     1. Reference span consumed by CIGAR equals `M + D + N`.
+     2. Read length equals `M + I + S`.
+     3. Replaying the recorded substitutions, indels, splice junctions, and soft-clips against `ref_seq` reproduces the exact emitted read sequence and `NM:i`. Any violation returns an error and aborts simulation.
+3. **Stream-Per-Task Determinism (`ChaCha8Rng`):**
+   - Each `(sample_idx, transcript_idx, read_idx)` derives a deterministic stream from the master `seed: u64`, guaranteeing byte-identical output between `--threads 1` and `--threads 16`.
+4. **4-Crate One-Way Workspace DAG:**
+   - `sim-core` (pure Rust, zero filesystem I/O: distributions, haplotype builder, isoform/event injector, editing injector, Illumina & ONT error/length/truncation/homopolymer models, CIGAR truth composer + invariant verifier)
+   - `sim-io` (FASTA, GTF, VCF, FASTQ.gz, SAM/BAM, truth TSV/JSON writers, provenance sidecar)
+   - `sim-score` (aligner-agnostic truth-vs-BAM/SAM/VCF/TSV scorer for read mapping, base-level CIGAR, junction discovery, variant/editing separation, MEC phasing switch error, ASE, ASJ, and cohort outlier AUPRC)
+   - `sim-cli` (`pulsar-sim simulate` and `pulsar-sim score` binary)
+
+### 4.2 What We Deliberately Do Not Build in `v0.1.0`
+- **Raw Nanopore ionic current signal (`POD5`/`BLOW5`):** Basecaller benchmarking is already served by MIT-licensed `Squigulator` and `seq2squiggle`; `pulsar-sim` targets post-basecalling FASTQ + reference-coordinate truth BAM/VCF/TSV.
+- **Single-cell droplet barcode / UMI coalescent trees:** Out of scope for bulk and cohort RNA-seq spliced alignment and aberrant-splicing benchmarks.
+- **Inter-chromosomal gene fusions & circular RNAs (circRNA backsplicing):** Deferred to a future version so `v0.1.0` maintains strict collinear genomic coordinate invariants.
+
+---
+
+## 5. Licence & Clean-Room Compliance Notes
+
+- All GPL-2.0 / GPL-3.0 simulators (`RSEM`, `ART`, `art_modern`, `BEERS2`, `CAMPAREE`, `ASimulatoR`, `splice_sim`, `NanoSim`/`Trans-NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, `AsaruSim`) were audited strictly via their published papers and mathematical equations. **Zero lines of GPL/LGPL source code were copied, ported, or translated.**
+- All `pulsar-sim` code is original clean-room Rust under `MIT OR Apache-2.0`, enforced via `cargo deny check`.

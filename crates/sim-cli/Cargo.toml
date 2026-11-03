@@ -1,0 +1,22 @@
+[package]
+name = "sim-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Command-line interface for pulsar-sim"
+
+[[bin]]
+name = "pulsar-sim"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+sim-core.workspace = true
+sim-io.workspace = true
+sim-score.workspace = true
+
+[lints]
+workspace = true

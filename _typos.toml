@@ -1,0 +1,24 @@
+[files]
+extend-exclude = [
+  "Cargo.lock",
+  "data/**",
+  "fixtures/**",
+  "results/raw/**",
+]
+
+[default.extend-words]
+hom = "hom"
+het = "het"
+thr = "thr"
+nd = "nd"
+ba = "ba"
+ot = "ot"
+pn = "pn"
+als = "als"
+Commun = "Commun"
+fiw = "fiw"
+SER = "SER"
+fpr = "fpr"
+Simulato = "Simulato"
+Ono = "Ono"
+
