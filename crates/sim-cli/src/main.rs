@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use sim_core::{
     ReadMode, ScenarioPreset, SimConfig, SimError, evaluate_realism, format_cigar,
-    learn_profile_from_alignments, simulate_case_control_cohort, simulate_run,
+    learn_profile_from_alignments, simulate_case_control_cohort, simulate_matched_platforms,
+    simulate_run,
 };
 use sim_io::{
     io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
@@ -37,6 +38,7 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
     };
     match cmd {
         "simulate" => run_simulate(&args[1..]),
+        "matched" => run_matched(&args[1..]),
         "cohort" => run_cohort(&args[1..]),
         "learn-profile" => run_learn_profile(&args[1..]),
         "score" => run_score(&args[1..]),
@@ -55,8 +57,9 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim 0.1.0\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--nmd-inhibition]\n  \
-           pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--nmd-inhibition]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition]\n  \
+           pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
+           pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
            pulsar-sim realism [--seed <u64>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
@@ -130,6 +133,10 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--fasta" => cfg.fasta_path = Some(PathBuf::from(val)),
             "--gtf" => cfg.gtf_path = Some(PathBuf::from(val)),
             "--vcf" => cfg.vcf_path = Some(PathBuf::from(val)),
+            "--pre-mrna" => cfg.pre_mrna_fraction = parse_num(val, "--pre-mrna")?,
+            "--chimera-rate" => cfg.chimera_rate = parse_num(val, "--chimera-rate")?,
+            "--pcr-dup-rate" => cfg.pcr_dup_rate = parse_num(val, "--pcr-dup-rate")?,
+            "--gc-bias" => cfg.gc_bias_strength = parse_num(val, "--gc-bias")?,
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown simulate flag '{other}'"
@@ -139,6 +146,27 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
         idx += 2;
     }
     Ok(())
+}
+
+fn run_matched(args: &[String]) -> Result<String, SimError> {
+    let cfg = parse_simulate_config(args)?;
+    let modes = [
+        ReadMode::Sr,
+        ReadMode::OntDrna,
+        ReadMode::OntCdna,
+        ReadMode::Hifi,
+    ];
+    let runs = simulate_matched_platforms(&cfg, &modes)?;
+    for (mode, run) in &runs {
+        let mut m_cfg = cfg.clone();
+        m_cfg.read_mode = *mode;
+        m_cfg.out_dir = cfg.out_dir.join(mode.as_str());
+        write_simulation_outputs(&m_cfg, run)?;
+    }
+    Ok(format!(
+        "simulated matched platforms (sr, ont-drna, ont-cdna, hifi) in {}",
+        cfg.out_dir.display()
+    ))
 }
 
 fn parse_num<T: std::str::FromStr>(val: &str, flag: &str) -> Result<T, SimError> {
@@ -170,6 +198,7 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
             "--threads" => cfg.threads = parse_num(val, "--threads")?,
             "--mode" => cfg.read_mode = ReadMode::parse_str(val)?,
             "--profile" => cfg.apply_profile(&load_profile_file(val)?),
+            "--batch-factors" => cfg.cohort_batch_factors = parse_num(val, "--batch-factors")?,
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown cohort flag '{other}'"

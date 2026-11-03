@@ -54,6 +54,16 @@ pub struct EmpiricalProfile {
     pub expr_log_sigma: f64,
     /// Negative-Binomial biological overdispersion parameter `r`.
     pub nb_dispersion: f64,
+    /// Mean soft-clipped 3' poly(A) tail length in bases.
+    pub polya_mean_len: f64,
+    /// Fraction of unspliced nascent pre-mRNA / intronic background reads.
+    pub pre_mrna_fraction: f64,
+    /// Fraction of reads with cDNA ligation chimeras or adapter soft-clips.
+    pub chimera_rate: f64,
+    /// Fraction of reads that are PCR duplicates of preceding fragments.
+    pub pcr_dup_rate: f64,
+    /// Quadratic fragment/isoform GC survival curve strength around `GC = 0.50`.
+    pub gc_bias_strength: f64,
 }
 
 impl Default for EmpiricalProfile {
@@ -66,30 +76,9 @@ impl EmpiricalProfile {
     /// Construct a pre-calibrated empirical reference profile for the given `ReadMode`.
     #[must_use]
     pub fn for_mode(mode: ReadMode) -> Self {
+        let base = base_sr_profile();
         match mode {
-            ReadMode::Sr => Self {
-                profile_name: String::from("Geuvadis-ERR188383-Illumina-PE"),
-                read_len: 150,
-                frag_len_mean: 320.0,
-                frag_len_sd: 35.0,
-                long_read_log_mu: 6.25,
-                long_read_log_sigma: 0.25,
-                drna_trunc_alpha: 2.2,
-                drna_trunc_beta: 2.8,
-                qual_mean_5p: 35.5,
-                qual_decay_3p: 3.5,
-                qual_sd: 2.2,
-                sub_rate: 0.002,
-                ins_rate: 0.0005,
-                del_rate: 0.0005,
-                homopolymer_indel_multiplier: 3.0,
-                indel_len_probs: [0.74, 0.14, 0.07, 0.05],
-                gt_ag_fraction: 0.965,
-                gc_ag_fraction: 0.030,
-                expr_log_mu: 4.8,
-                expr_log_sigma: 0.65,
-                nb_dispersion: 25.0,
-            },
+            ReadMode::Sr => base,
             ReadMode::OntCdna => Self {
                 profile_name: String::from("SG-NEx-Hct116-directcDNA"),
                 qual_mean_5p: 19.5,
@@ -99,7 +88,8 @@ impl EmpiricalProfile {
                 ins_rate: 0.005,
                 del_rate: 0.007,
                 homopolymer_indel_multiplier: 3.5,
-                ..Self::for_mode(ReadMode::Sr)
+                polya_mean_len: 18.0,
+                ..base
             },
             ReadMode::OntDrna => Self {
                 profile_name: String::from("SG-NEx-Hct116-dRNA004"),
@@ -110,7 +100,8 @@ impl EmpiricalProfile {
                 ins_rate: 0.006,
                 del_rate: 0.009,
                 homopolymer_indel_multiplier: 4.0,
-                ..Self::for_mode(ReadMode::Sr)
+                polya_mean_len: 20.0,
+                ..base
             },
             ReadMode::Hifi => Self {
                 profile_name: String::from("GIAB-HG002-PacBio-Kinnex"),
@@ -121,7 +112,8 @@ impl EmpiricalProfile {
                 ins_rate: 0.0004,
                 del_rate: 0.0004,
                 homopolymer_indel_multiplier: 2.0,
-                ..Self::for_mode(ReadMode::Sr)
+                polya_mean_len: 16.0,
+                ..base
             },
         }
     }
@@ -134,6 +126,37 @@ impl EmpiricalProfile {
     /// Serialize this `EmpiricalProfile` to a formatted TOML string.
     pub fn to_toml_string(&self) -> Result<String, SimError> {
         toml::to_string_pretty(self).map_err(|e| SimError::Serialization(e.to_string()))
+    }
+}
+
+fn base_sr_profile() -> EmpiricalProfile {
+    EmpiricalProfile {
+        profile_name: String::from("Geuvadis-ERR188383-Illumina-PE"),
+        read_len: 150,
+        frag_len_mean: 320.0,
+        frag_len_sd: 35.0,
+        long_read_log_mu: 6.25,
+        long_read_log_sigma: 0.25,
+        drna_trunc_alpha: 2.2,
+        drna_trunc_beta: 2.8,
+        qual_mean_5p: 35.5,
+        qual_decay_3p: 3.5,
+        qual_sd: 2.2,
+        sub_rate: 0.002,
+        ins_rate: 0.0005,
+        del_rate: 0.0005,
+        homopolymer_indel_multiplier: 3.0,
+        indel_len_probs: [0.74, 0.14, 0.07, 0.05],
+        gt_ag_fraction: 0.965,
+        gc_ag_fraction: 0.030,
+        expr_log_mu: 4.8,
+        expr_log_sigma: 0.65,
+        nb_dispersion: 25.0,
+        polya_mean_len: 0.0,
+        pre_mrna_fraction: 0.0,
+        chimera_rate: 0.0,
+        pcr_dup_rate: 0.0,
+        gc_bias_strength: 0.0,
     }
 }
 
@@ -152,6 +175,8 @@ pub fn learn_profile_from_alignments(name: &str, alns: &[TruthAlignment]) -> Emp
     let (qual_mean_5p, qual_decay_3p, qual_sd) = learn_quality_stats(&mapped);
     let (sub_rate, ins_rate, del_rate, indel_len_probs) = learn_error_and_indel_stats(&mapped);
     let (expr_log_mu, expr_log_sigma, nb_dispersion) = learn_expression_stats(&mapped);
+    let (polya_mean_len, pre_mrna_fraction, chimera_rate, pcr_dup_rate) =
+        learn_artifact_stats(alns, &mapped);
 
     EmpiricalProfile {
         profile_name: String::from(name),
@@ -175,7 +200,59 @@ pub fn learn_profile_from_alignments(name: &str, alns: &[TruthAlignment]) -> Emp
         expr_log_mu,
         expr_log_sigma,
         nb_dispersion,
+        polya_mean_len,
+        pre_mrna_fraction,
+        chimera_rate,
+        pcr_dup_rate,
+        gc_bias_strength: 0.0,
     }
+}
+
+fn learn_artifact_stats(
+    all_alns: &[TruthAlignment],
+    mapped: &[&TruthAlignment],
+) -> (f64, f64, f64, f64) {
+    let mut soft_clip_sum = 0usize;
+    let mut soft_clip_cnt = 0usize;
+    let mut chimera_cnt = all_alns.iter().filter(|a| a.flag & 0x800 != 0).count();
+    let mut pre_mrna_cnt = 0usize;
+    let mut dup_cnt = 0usize;
+    let mut prev_coord: Option<(&str, usize, i32)> = None;
+
+    for a in mapped {
+        if a.tx_id.ends_with("_PRE") {
+            pre_mrna_cnt += 1;
+        }
+        if a.flag & 0x80 == 0 {
+            let coord = (a.chrom.as_str(), a.pos_0b, a.tlen);
+            if prev_coord == Some(coord) || a.flag & 0x400 != 0 {
+                dup_cnt += 1;
+            }
+            prev_coord = Some(coord);
+        }
+        for &op in &a.cigar {
+            if let CigarOp::S(n) = op {
+                soft_clip_sum += n;
+                soft_clip_cnt += 1;
+                if n >= 28 {
+                    chimera_cnt += 1;
+                }
+            }
+        }
+    }
+    let polya_mean = if soft_clip_cnt > 0 {
+        usize_to_f64(soft_clip_sum) / usize_to_f64(soft_clip_cnt)
+    } else {
+        0.0
+    };
+    let n_primary = mapped.iter().filter(|a| a.flag & 0x80 == 0).count().max(1);
+    let denom = usize_to_f64(n_primary);
+    (
+        polya_mean.clamp(0.0, 200.0),
+        (usize_to_f64(pre_mrna_cnt) / denom).clamp(0.0, 0.5),
+        (usize_to_f64(chimera_cnt) / denom).clamp(0.0, 0.25),
+        (usize_to_f64(dup_cnt) / denom).clamp(0.0, 0.5),
+    )
 }
 
 fn learn_length_stats(mapped: &[&TruthAlignment]) -> (usize, f64, f64, f64, f64) {

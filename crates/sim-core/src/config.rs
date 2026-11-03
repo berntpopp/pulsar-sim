@@ -236,6 +236,16 @@ pub struct SimConfig {
     pub monoallelic_gene_count: usize,
     /// Number of non-toxic genes exhibiting case-vs-control differential expression.
     pub de_gene_count: usize,
+    /// Fraction of molecules originating from unspliced nascent pre-mRNA (`CAMPAREE`/`BEERS2`).
+    pub pre_mrna_fraction: f64,
+    /// Fraction of molecules forming in-vitro cDNA ligation chimeras (`Badread`/`TKSM`).
+    pub chimera_rate: f64,
+    /// Fraction of reads that are PCR duplicates of preceding fragments (`BEERS2`/`TKSM`).
+    pub pcr_dup_rate: f64,
+    /// Quadratic fragment/isoform GC survival curve strength around `GC = 0.50` (`Polyester`).
+    pub gc_bias_strength: f64,
+    /// Number of latent rank-`q` sequencing-center batch confounders in cohort mode (`FRASER 2.0`).
+    pub cohort_batch_factors: usize,
 }
 
 impl Default for SimConfig {
@@ -276,6 +286,11 @@ impl Default for SimConfig {
             nmd_inhibition: false,
             monoallelic_gene_count: 1,
             de_gene_count: 2,
+            pre_mrna_fraction: 0.0,
+            chimera_rate: 0.0,
+            pcr_dup_rate: 0.0,
+            gc_bias_strength: 0.0,
+            cohort_batch_factors: 0,
         }
     }
 }
@@ -358,6 +373,10 @@ impl SimConfig {
         self.ins_rate = profile.ins_rate.clamp(0.0, 1.0);
         self.del_rate = profile.del_rate.clamp(0.0, 1.0);
         self.homopolymer_indel_multiplier = profile.homopolymer_indel_multiplier.max(0.0);
+        self.pre_mrna_fraction = profile.pre_mrna_fraction.clamp(0.0, 1.0);
+        self.chimera_rate = profile.chimera_rate.clamp(0.0, 1.0);
+        self.pcr_dup_rate = profile.pcr_dup_rate.clamp(0.0, 1.0);
+        self.gc_bias_strength = profile.gc_bias_strength.max(0.0);
     }
 
     /// Validate numerical ranges in the configuration.
@@ -379,6 +398,9 @@ impl SimConfig {
             ("ase_skew_fraction", self.ase_skew_fraction),
             ("adar_atoi_rate", self.adar_atoi_rate),
             ("apobec_ctou_rate", self.apobec_ctou_rate),
+            ("pre_mrna_fraction", self.pre_mrna_fraction),
+            ("chimera_rate", self.chimera_rate),
+            ("pcr_dup_rate", self.pcr_dup_rate),
         ] {
             if !(0.0..=1.0).contains(&rate) {
                 return Err(SimError::InvalidInput(format!(
@@ -386,9 +408,9 @@ impl SimConfig {
                 )));
             }
         }
-        if self.homopolymer_indel_multiplier < 0.0 {
+        if self.homopolymer_indel_multiplier < 0.0 || self.gc_bias_strength < 0.0 {
             return Err(SimError::InvalidInput(String::from(
-                "homopolymer_indel_multiplier must be >= 0.0",
+                "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
             )));
         }
         Ok(())

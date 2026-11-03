@@ -24,6 +24,7 @@ use crate::math::{
     f64_to_usize, sample_drna_truncation_fraction, sample_empirical_indel_len, sample_lognormal,
     sample_normal, sample_phred_ascii, sample_polya_len, usize_to_f64,
 };
+use crate::molecules::to_fastq_record;
 
 /// Single FASTQ read record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,20 +76,20 @@ pub struct SimRunOutput {
     pub de_truth: Vec<DifferentialGeneTruth>,
 }
 
-struct PreparedTx {
-    tx: Transcript,
-    h1_trace: Vec<TxBase>,
-    h2_trace: Vec<TxBase>,
-    hap_prob_h1: f64,
-    phase_set: u32,
+pub(crate) struct PreparedTx {
+    pub(crate) tx: Transcript,
+    pub(crate) h1_trace: Vec<TxBase>,
+    pub(crate) h2_trace: Vec<TxBase>,
+    pub(crate) hap_prob_h1: f64,
+    pub(crate) phase_set: u32,
 }
 
-struct MoleculeResult {
-    r1_fq: FastqRecord,
-    r2_fq: Option<FastqRecord>,
-    alns: Vec<TruthAlignment>,
-    row: TruthReadRow,
-    edited_site_hits: Vec<(usize, bool)>,
+pub(crate) struct MoleculeResult {
+    pub(crate) r1_fq: FastqRecord,
+    pub(crate) r2_fq: Option<FastqRecord>,
+    pub(crate) alns: Vec<TruthAlignment>,
+    pub(crate) row: TruthReadRow,
+    pub(crate) edited_site_hits: Vec<(usize, bool)>,
 }
 
 /// Execute a complete deterministic simulation run in memory (`sim-core` has zero filesystem I/O).
@@ -107,6 +108,20 @@ pub fn simulate_run_with_de(
     external_vars: Option<Vec<PhasedVariant>>,
     external_de: Option<Vec<DifferentialGeneTruth>>,
 ) -> Result<SimRunOutput, SimError> {
+    if cfg.pre_mrna_fraction > 0.0
+        || cfg.chimera_rate > 0.0
+        || cfg.pcr_dup_rate > 0.0
+        || cfg.gc_bias_strength > 0.0
+    {
+        return crate::molecules::simulate_run_with_pool(
+            cfg,
+            external_ref,
+            external_vars,
+            external_de,
+            None,
+        )
+        .map(|(out, _)| out);
+    }
     cfg.validate()?;
     let reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
     let variants = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
@@ -144,7 +159,7 @@ pub fn simulate_run_with_de(
     ))
 }
 
-fn prepare_transcripts(
+pub(crate) fn prepare_transcripts(
     reference: &ReferenceData,
     variants: &[PhasedVariant],
     editing_sites: &[RnaEditingSite],
@@ -245,7 +260,7 @@ fn simulate_one_molecule(
     }
 }
 
-fn simulate_short_pair<R: Rng + ?Sized>(
+pub(crate) fn simulate_short_pair<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
@@ -309,7 +324,7 @@ fn simulate_short_pair<R: Rng + ?Sized>(
     })
 }
 
-fn make_aln_meta(
+pub(crate) fn make_aln_meta(
     qname: &str,
     p_tx: &PreparedTx,
     hap: Haplotype,
@@ -331,7 +346,7 @@ fn make_aln_meta(
     }
 }
 
-fn compose_mate_alignments(
+pub(crate) fn compose_mate_alignments(
     qname: &str,
     mates: (&[ReadBaseStep], &[ReadBaseStep]),
     chrom_seq: &[u8],
@@ -362,7 +377,7 @@ fn compose_mate_alignments(
     Ok((aln1, aln2))
 }
 
-fn build_pair_truth_row(
+pub(crate) fn build_pair_truth_row(
     qname: &str,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
@@ -392,7 +407,7 @@ fn build_pair_truth_row(
     }
 }
 
-fn simulate_long_molecule<R: Rng + ?Sized>(
+pub(crate) fn simulate_long_molecule<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
@@ -447,7 +462,7 @@ fn simulate_long_molecule<R: Rng + ?Sized>(
     })
 }
 
-fn select_long_read_span<R: Rng + ?Sized>(
+pub(crate) fn select_long_read_span<R: Rng + ?Sized>(
     rng: &mut R,
     mode: ReadMode,
     tx_len: usize,
@@ -473,7 +488,7 @@ fn select_long_read_span<R: Rng + ?Sized>(
     (start, start + target, 0)
 }
 
-fn append_polya_soft_clip<R: Rng + ?Sized>(
+pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
     rng: &mut R,
     steps: &mut Vec<ReadBaseStep>,
     strand: Strand,
@@ -501,7 +516,7 @@ fn append_polya_soft_clip<R: Rng + ?Sized>(
     }
 }
 
-fn mutate_slice_to_steps<R: Rng + ?Sized>(
+pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     slice: &[TxBase],
@@ -584,48 +599,7 @@ const fn substitute_base(base: u8, choice: u8) -> u8 {
     }
 }
 
-fn to_fastq_record(
-    qname: &str,
-    sam_seq: &[u8],
-    sam_qual: &[u8],
-    rev_comp: bool,
-    uracil_alphabet: bool,
-) -> FastqRecord {
-    let mut seq = if rev_comp {
-        sam_seq
-            .iter()
-            .rev()
-            .map(|&b| match b {
-                b'A' => b'T',
-                b'T' => b'A',
-                b'C' => b'G',
-                b'G' => b'C',
-                other => other,
-            })
-            .collect()
-    } else {
-        sam_seq.to_vec()
-    };
-    if uracil_alphabet {
-        for b in &mut seq {
-            if *b == b'T' {
-                *b = b'U';
-            }
-        }
-    }
-    let qual = if rev_comp {
-        sam_qual.iter().copied().rev().collect()
-    } else {
-        sam_qual.to_vec()
-    };
-    FastqRecord {
-        name: String::from(qname),
-        seq,
-        qual,
-    }
-}
-
-fn assemble_run_output(
+pub(crate) fn assemble_run_output(
     cfg: &SimConfig,
     reference: ReferenceData,
     variants: Vec<PhasedVariant>,

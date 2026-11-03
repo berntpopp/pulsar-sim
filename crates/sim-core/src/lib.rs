@@ -6,6 +6,7 @@ pub mod config;
 pub mod genome;
 pub mod haplotype;
 pub mod math;
+pub mod molecules;
 pub mod profile;
 pub mod read_gen;
 pub mod realism;
@@ -26,6 +27,10 @@ pub use genome::{
 pub use haplotype::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, GeneAseTruth, Haplotype,
     JunctionTruth, PhasedVariant, RnaEditingSite, SpliceOutlierTruth, TxBase,
+};
+pub use molecules::{
+    MoleculePool, SampledMolecule, gc_survival_multiplier, sample_molecule_pool,
+    simulate_matched_platforms, simulate_run_with_pool, trace_gc_fraction,
 };
 pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
 pub use read_gen::{FastqRecord, SimRunOutput, TruthReadRow, simulate_run, simulate_run_with_de};
@@ -183,5 +188,41 @@ mod tests {
         assert!(math::ks_two_sample(&q_orig, &q_rep) <= 0.10);
         assert!(math::wasserstein_iqr_norm(&q_orig, &q_rep) <= 0.10);
         assert!(math::jsd_bits(&parsed.indel_len_probs, &[0.74, 0.14, 0.07, 0.05]) <= 0.02);
+    }
+
+    #[test]
+    fn matched_platforms_and_literature_artifacts_satisfy_invariants() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_count = 80;
+        cfg.pre_mrna_fraction = 0.18;
+        cfg.chimera_rate = 0.15;
+        cfg.pcr_dup_rate = 0.20;
+        cfg.gc_bias_strength = 3.5;
+        cfg.cohort_batch_factors = 3;
+
+        let matched =
+            simulate_matched_platforms(&cfg, &[ReadMode::Sr, ReadMode::OntDrna, ReadMode::Hifi])
+                .expect("matched platform simulation");
+        assert_eq!(matched.len(), 3);
+        assert_eq!(matched[0].1.ase_truth, matched[1].1.ase_truth);
+        assert_eq!(matched[1].1.ase_truth, matched[2].1.ase_truth);
+
+        for (_, run) in &matched {
+            assert!(run.truth_reads.iter().any(|r| r.tx_id.ends_with("_PRE")));
+            assert!(run.alignments.iter().any(|a| a.flag & 0x400 != 0));
+            for aln in &run.alignments {
+                let seq = run.reference.chrom_seq(&aln.chrom).expect("chrom");
+                verify_read_invariant(aln, seq).expect("CIGAR replay invariant");
+            }
+        }
+        let prof = learn_profile_from_alignments("drna-art", &matched[1].1.alignments);
+        assert!(prof.pre_mrna_fraction > 0.05);
+        assert!(prof.chimera_rate > 0.05);
+        assert!(prof.pcr_dup_rate > 0.05);
+
+        let cohort = simulate_case_control_cohort(&cfg, 3, 3).expect("batched cohort");
+        assert_eq!(cohort.controls[0].batch_id, 1);
+        assert_eq!(cohort.controls[1].batch_id, 2);
+        assert_eq!(cohort.controls[2].batch_id, 3);
     }
 }

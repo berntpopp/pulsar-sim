@@ -24,6 +24,8 @@ pub struct CohortSampleRun {
     pub sample_id: String,
     /// True if this sample belongs to the disease/perturbation case group.
     pub is_case: bool,
+    /// Sequencing center / latent batch identifier (`0` when unbatched, `1..=q` when batched).
+    pub batch_id: usize,
     /// Sample-specific configuration.
     pub sample_cfg: SimConfig,
     /// Complete simulated output bundle for this sample.
@@ -439,6 +441,11 @@ fn simulate_cohort_sample(
         .seed
         .wrapping_add(if is_case { 500 } else { 100 })
         .wrapping_add(rep_idx as u64);
+    let batch_id = if base_cfg.cohort_batch_factors > 0 {
+        (rep_idx % base_cfg.cohort_batch_factors) + 1
+    } else {
+        0
+    };
 
     let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
         sample_cfg.seed,
@@ -456,20 +463,12 @@ fn simulate_cohort_sample(
             }
         }
     }
-    let sample_de: Vec<DifferentialGeneTruth> = de_truth
-        .iter()
-        .map(|d| {
-            let base_tpm = if is_case { d.case_tpm } else { d.control_tpm };
-            let gamma_mult = sample_gamma(&mut rng, 25.0, 1.0 / 25.0).clamp(0.4, 2.5);
-            let mut row = d.clone();
-            row.case_tpm = base_tpm * gamma_mult;
-            if !is_case && row.has_toxic_exon {
-                row.regime = AllelicRegime::Balanced;
-                row.nmd_survival_h1 = 1.0;
-            }
-            row
-        })
-        .collect();
+    let sample_de = build_sample_de(
+        &mut rng,
+        de_truth,
+        is_case,
+        (base_cfg.seed, batch_id, base_cfg.cohort_batch_factors),
+    );
 
     let output = simulate_run_with_de(
         &sample_cfg,
@@ -486,10 +485,61 @@ fn simulate_cohort_sample(
     Ok(CohortSampleRun {
         sample_id: String::from(sample_id),
         is_case,
+        batch_id,
         sample_cfg,
         output,
         gene_read_counts,
     })
+}
+
+fn build_sample_de<R: Rng + ?Sized>(
+    rng: &mut R,
+    de_truth: &[DifferentialGeneTruth],
+    is_case: bool,
+    batch_spec: (u64, usize, usize),
+) -> Vec<DifferentialGeneTruth> {
+    let (seed, batch_id, q_factors) = batch_spec;
+    de_truth
+        .iter()
+        .enumerate()
+        .map(|(g_idx, d)| {
+            let base_tpm = if is_case { d.case_tpm } else { d.control_tpm };
+            let gamma_mult = sample_gamma(rng, 25.0, 1.0 / 25.0).clamp(0.4, 2.5);
+            let batch_mult = latent_batch_multiplier(seed, batch_id, g_idx, q_factors);
+            let mut row = d.clone();
+            row.case_tpm = base_tpm * gamma_mult * batch_mult;
+            if !is_case && row.has_toxic_exon {
+                row.regime = AllelicRegime::Balanced;
+                row.nmd_survival_h1 = 1.0;
+            }
+            row
+        })
+        .collect()
+}
+
+fn latent_batch_multiplier(seed: u64, batch_id: usize, gene_idx: usize, q_factors: usize) -> f64 {
+    if batch_id == 0 || q_factors == 0 {
+        return 1.0;
+    }
+    let mut dot = 0.0_f64;
+    for k in 0..q_factors {
+        let mut h_rng = ChaCha8Rng::from_seed(derive_rng_seed(
+            seed,
+            "batch_h",
+            "LATENT",
+            (batch_id * 31 + k) as u64,
+        ));
+        let mut w_rng = ChaCha8Rng::from_seed(derive_rng_seed(
+            seed,
+            "batch_w",
+            "LATENT",
+            (gene_idx * 31 + k) as u64,
+        ));
+        let h_sk = (sample_beta(&mut h_rng, 4.0, 4.0) - 0.5) * 0.45;
+        let w_gk = (sample_beta(&mut w_rng, 4.0, 4.0) - 0.5) * 0.45;
+        dot += h_sk * w_gk;
+    }
+    2.0_f64.powf(dot).clamp(0.5, 2.0)
 }
 
 /// Build `JunctionTruth` and `AsjTruth` tables from simulated reference-coordinate alignments.
