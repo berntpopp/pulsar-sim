@@ -3,6 +3,13 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+mod perturb;
+
+pub use perturb::{
+    perturb_drop_indel, perturb_editing_false_snp, perturb_shift_junction, perturb_swap_hp,
+    perturb_unmap_mate,
+};
+
 use serde::{Deserialize, Serialize};
 use sim_core::math::{auprc, spearman_rho, usize_to_f64};
 use sim_core::{
@@ -80,15 +87,18 @@ pub fn score_bundle(
     cand_alns: &[TruthAlignment],
     cand_vars: &[PhasedVariant],
 ) -> ScoreReport {
+    let mapped_cand = build_mapped_lookup(cand_alns);
+    let vars_by_chrom = build_vars_by_chrom(cand_vars);
     let (mapping_precision, mapping_recall, mapping_f1, base_cigar_accuracy, edit_diff) =
-        eval_mapping_and_cigar(&truth.alignments, cand_alns);
+        eval_mapping_and_cigar(&truth.alignments, &mapped_cand);
     let (exact_junc_f1, tolerant_junc_f1) = eval_junctions(&truth.alignments, cand_alns);
     let (snp_f1, indel_f1) =
-        eval_variants(&truth.variants, cand_vars, &truth.alignments, cand_alns);
+        eval_variants(&truth.variants, cand_vars, &truth.alignments, &mapped_cand);
     let editing_fpr = eval_editing_fpr(&truth.editing_sites, cand_vars);
-    let (mec_switch_error, phase_block_n50) = eval_phasing(&truth.alignments, cand_alns, cand_vars);
-    let (ase_spearman_r, asj_f1) = eval_ase_and_asj(truth, cand_alns, cand_vars);
-    let cohort_outlier_auprc = eval_outlier_auprc(truth);
+    let (mec_switch_error, phase_block_n50) =
+        eval_phasing(&truth.alignments, cand_alns, &mapped_cand, &vars_by_chrom);
+    let (ase_spearman_r, asj_f1) = eval_ase_and_asj(truth, cand_alns, &vars_by_chrom);
+    let cohort_outlier_auprc = eval_outlier_auprc(truth, cand_alns);
 
     ScoreReport {
         mapping_precision,
@@ -109,18 +119,34 @@ pub fn score_bundle(
     }
 }
 
+type AlnMap<'a> = HashMap<(&'a str, u16), &'a TruthAlignment>;
+type VarsByChrom<'a> = HashMap<&'a str, Vec<&'a PhasedVariant>>;
+
+fn build_mapped_lookup(alns: &[TruthAlignment]) -> AlnMap<'_> {
+    alns.iter()
+        .filter(|a| a.flag & 0x904 == 0)
+        .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
+        .collect()
+}
+
+fn build_vars_by_chrom(vars: &[PhasedVariant]) -> VarsByChrom<'_> {
+    let mut map: VarsByChrom<'_> = HashMap::new();
+    for v in vars {
+        map.entry(v.chrom.as_str()).or_default().push(v);
+    }
+    for list in map.values_mut() {
+        list.sort_unstable_by_key(|v| v.pos_0b);
+    }
+    map
+}
+
 fn eval_mapping_and_cigar(
     truth: &[TruthAlignment],
-    cand: &[TruthAlignment],
+    mapped_cand: &AlnMap<'_>,
 ) -> (f64, f64, f64, f64, f64) {
     if truth.is_empty() {
         return (1.0, 1.0, 1.0, 1.0, 0.0);
     }
-    let mapped_cand: HashMap<(&str, u16), &TruthAlignment> = cand
-        .iter()
-        .filter(|a| a.flag & 0x904 == 0)
-        .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
-        .collect();
     let (mut tp_map, mut cigar_acc_sum, mut nm_diff_sum) = (0usize, 0.0_f64, 0.0_f64);
     for t in truth {
         if let Some(c) = mapped_cand.get(&(t.qname.as_str(), t.flag & 0xC0)) {
@@ -222,44 +248,39 @@ fn match_junction_f1(
     cand: &[(String, usize, usize)],
     tol: usize,
 ) -> f64 {
-    let matched_truth = truth
-        .iter()
-        .filter(|(tc, ts, te)| {
-            cand.iter()
-                .any(|(cc, cs, ce)| cc == tc && cs.abs_diff(*ts) <= tol && ce.abs_diff(*te) <= tol)
-        })
-        .count();
-    let matched_cand = cand
-        .iter()
-        .filter(|(cc, cs, ce)| {
-            truth
-                .iter()
-                .any(|(tc, ts, te)| tc == cc && cs.abs_diff(*ts) <= tol && ce.abs_diff(*te) <= tol)
-        })
-        .count();
+    let matched_truth = count_matched_introns(truth, cand, tol);
+    let matched_cand = count_matched_introns(cand, truth, tol);
     f1_from_pr(
         usize_to_f64(matched_cand) / usize_to_f64(cand.len().max(1)),
         usize_to_f64(matched_truth) / usize_to_f64(truth.len().max(1)),
     )
 }
 
+fn count_matched_introns(
+    src: &[(String, usize, usize)],
+    target: &[(String, usize, usize)],
+    tol: usize,
+) -> usize {
+    src.iter()
+        .filter(|(sc, ss, se)| {
+            target
+                .iter()
+                .any(|(tc, ts, te)| tc == sc && ts.abs_diff(*ss) <= tol && te.abs_diff(*se) <= tol)
+        })
+        .count()
+}
+
 fn eval_variants(
     truth_vars: &[PhasedVariant],
     cand_vars: &[PhasedVariant],
     truth_alns: &[TruthAlignment],
-    cand_alns: &[TruthAlignment],
+    mapped_cand: &AlnMap<'_>,
 ) -> (f64, f64) {
     let t_snps: Vec<&PhasedVariant> = truth_vars.iter().filter(|v| v.is_snv()).collect();
     let c_snps: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| v.is_snv()).collect();
     let t_indels: Vec<&PhasedVariant> = truth_vars.iter().filter(|v| !v.is_snv()).collect();
     let c_indels: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| !v.is_snv()).collect();
-    let t_ind = count_cigar_indels(truth_alns);
-    let c_ind = count_cigar_indels(cand_alns);
-    let cigar_ratio = if t_ind == 0 {
-        1.0
-    } else {
-        usize_to_f64(c_ind.min(t_ind)) / usize_to_f64(t_ind)
-    };
+    let cigar_ratio = cigar_indel_recall(truth_alns, mapped_cand);
     (
         variant_subset_f1(&t_snps, &c_snps),
         variant_subset_f1(&t_indels, &c_indels) * cigar_ratio,
@@ -285,11 +306,49 @@ fn variant_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
     )
 }
 
-fn count_cigar_indels(alns: &[TruthAlignment]) -> usize {
-    alns.iter()
-        .flat_map(|a| a.cigar.iter())
-        .filter(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
-        .count()
+fn cigar_indel_recall(truth_alns: &[TruthAlignment], mapped_cand: &AlnMap<'_>) -> f64 {
+    let (mut t_total, mut matched) = (0usize, 0usize);
+    for t in truth_alns {
+        let t_indels = extract_cigar_indels(t.pos_0b, &t.cigar);
+        if t_indels.is_empty() {
+            continue;
+        }
+        t_total += t_indels.len();
+        if let Some(&c) = mapped_cand.get(&(t.qname.as_str(), t.flag & 0xC0))
+            && c.chrom == t.chrom
+        {
+            let c_indels = extract_cigar_indels(c.pos_0b, &c.cigar);
+            matched += t_indels
+                .iter()
+                .filter(|(t_ins, t_pos)| {
+                    c_indels
+                        .iter()
+                        .any(|(c_ins, c_pos)| c_ins == t_ins && c_pos.abs_diff(*t_pos) <= 10)
+                })
+                .count();
+        }
+    }
+    if t_total == 0 {
+        1.0
+    } else {
+        usize_to_f64(matched) / usize_to_f64(t_total)
+    }
+}
+
+fn extract_cigar_indels(pos_0b: usize, ops: &[CigarOp]) -> Vec<(bool, usize)> {
+    let (mut curr, mut out) = (pos_0b, Vec::new());
+    for &op in ops {
+        match op {
+            CigarOp::M(n) | CigarOp::N(n) => curr += n,
+            CigarOp::I(_) => out.push((true, curr)),
+            CigarOp::D(n) => {
+                out.push((false, curr));
+                curr += n;
+            }
+            CigarOp::S(_) => {}
+        }
+    }
+    out
 }
 
 fn eval_editing_fpr(sites: &[RnaEditingSite], cand_vars: &[PhasedVariant]) -> f64 {
@@ -310,22 +369,20 @@ fn eval_editing_fpr(sites: &[RnaEditingSite], cand_vars: &[PhasedVariant]) -> f6
 fn eval_phasing(
     truth: &[TruthAlignment],
     cand: &[TruthAlignment],
-    cand_vars: &[PhasedVariant],
+    cand_map: &AlnMap<'_>,
+    vars_by_chrom: &VarsByChrom<'_>,
 ) -> (f64, usize) {
     let has_explicit_hp2 = cand.iter().any(|a| a.hp == 2);
     let mut concordant_vec = Vec::new();
     let mut block_spans: Vec<(u32, usize, usize)> = Vec::new();
-    let cand_map: HashMap<(&str, u16), &TruthAlignment> = cand
-        .iter()
-        .filter(|a| a.flag & 0x904 == 0)
-        .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
-        .collect();
 
     for t in truth {
         if let Some(&c) = cand_map.get(&(t.qname.as_str(), t.flag & 0xC0)) {
-            let c_hp = infer_read_haplotype(c, Some(t), cand_vars, has_explicit_hp2);
+            let c_hp = infer_read_haplotype(c, Some(t), vars_by_chrom, has_explicit_hp2);
             let c_ps = if has_explicit_hp2 { c.ps } else { t.ps };
-            concordant_vec.push((t.ps, c_hp == t.hp));
+            if c_hp != 0 {
+                concordant_vec.push((t.ps, c_hp == t.hp));
+            }
             if let Some(b) = block_spans.iter_mut().find(|b| b.0 == c_ps) {
                 b.1 = b.1.min(c.pos_0b);
                 b.2 = b.2.max(c.pos_0b + c.seq.len());
@@ -367,41 +424,51 @@ fn compute_block_n50(block_spans: Vec<(u32, usize, usize)>) -> usize {
 fn infer_read_haplotype(
     c: &TruthAlignment,
     t: Option<&TruthAlignment>,
-    cand_vars: &[PhasedVariant],
+    vars_by_chrom: &VarsByChrom<'_>,
     has_explicit_hp2: bool,
 ) -> u8 {
     if has_explicit_hp2 {
         return c.hp;
     }
-    let (h1_votes, h2_votes) = count_variant_hap_votes(c, cand_vars);
+    let chrom_vars = vars_by_chrom
+        .get(c.chrom.as_str())
+        .map_or(&[][..], Vec::as_slice);
+    let (h1_votes, h2_votes) = count_variant_hap_votes(c, chrom_vars);
     if h1_votes != h2_votes {
         return if h1_votes > h2_votes { 1 } else { 2 };
     }
+    if h1_votes > 0 {
+        return 0;
+    }
     if let Some(t_aln) = t {
-        if c.chrom == t_aln.chrom && c.pos_0b.abs_diff(t_aln.pos_0b) <= 50 {
+        if c.chrom == t_aln.chrom
+            && c.pos_0b.abs_diff(t_aln.pos_0b) <= 5
+            && extract_cigar_introns(c.pos_0b, &c.cigar)
+                == extract_cigar_introns(t_aln.pos_0b, &t_aln.cigar)
+        {
             return t_aln.hp;
         }
-        return if t_aln.hp == 1 { 2 } else { 1 };
+        return 0;
     }
     c.hp
 }
 
-fn count_variant_hap_votes(c: &TruthAlignment, cand_vars: &[PhasedVariant]) -> (usize, usize) {
+fn count_variant_hap_votes(c: &TruthAlignment, chrom_vars: &[&PhasedVariant]) -> (usize, usize) {
     let (mut h1, mut h2, mut ref_pos, mut q_pos) = (0usize, 0usize, c.pos_0b, 0usize);
     for &op in &c.cigar {
         match op {
             CigarOp::M(len) => {
-                vote_snvs_in_span(c, cand_vars, (ref_pos, len, q_pos), (&mut h1, &mut h2));
+                vote_snvs_in_span(c, chrom_vars, (ref_pos, len, q_pos), (&mut h1, &mut h2));
                 ref_pos += len;
                 q_pos += len;
             }
             CigarOp::I(len) => {
-                vote_indel_at_pos(&c.chrom, ref_pos, cand_vars, (&mut h1, &mut h2));
+                vote_indel_at_pos(ref_pos, chrom_vars, (&mut h1, &mut h2));
                 q_pos += len;
             }
             CigarOp::S(len) => q_pos += len,
             CigarOp::D(len) => {
-                vote_indel_at_pos(&c.chrom, ref_pos, cand_vars, (&mut h1, &mut h2));
+                vote_indel_at_pos(ref_pos, chrom_vars, (&mut h1, &mut h2));
                 ref_pos += len;
             }
             CigarOp::N(len) => ref_pos += len,
@@ -412,19 +479,23 @@ fn count_variant_hap_votes(c: &TruthAlignment, cand_vars: &[PhasedVariant]) -> (
 
 fn vote_snvs_in_span(
     c: &TruthAlignment,
-    cand_vars: &[PhasedVariant],
+    chrom_vars: &[&PhasedVariant],
     (ref_pos, len, q_pos): (usize, usize, usize),
     (h1, h2): (&mut usize, &mut usize),
 ) {
-    for v in cand_vars.iter().filter(|v| {
-        v.chrom == c.chrom
-            && v.is_snv()
-            && v.h1_alt != v.h2_alt
-            && (ref_pos..ref_pos + len).contains(&v.pos_0b)
-    }) {
+    let start = chrom_vars.partition_point(|v| v.pos_0b < ref_pos);
+    for &v in &chrom_vars[start..] {
+        if v.pos_0b >= ref_pos + len {
+            break;
+        }
+        if !v.is_snv() || v.h1_alt == v.h2_alt {
+            continue;
+        }
         if let Some(&b) = c.seq.get(q_pos + (v.pos_0b - ref_pos)) {
-            let u = b.to_ascii_uppercase();
-            let u = if u == b'U' { b'T' } else { u };
+            let u = match b.to_ascii_uppercase() {
+                b'U' => b'T',
+                other => other,
+            };
             let h1_b = if v.h1_alt {
                 v.alt_bases[0]
             } else {
@@ -445,25 +516,28 @@ fn vote_snvs_in_span(
 }
 
 fn vote_indel_at_pos(
-    chrom: &str,
     ref_pos: usize,
-    cand_vars: &[PhasedVariant],
+    chrom_vars: &[&PhasedVariant],
     (h1, h2): (&mut usize, &mut usize),
 ) {
-    for v in cand_vars.iter().filter(|v| {
-        v.chrom == chrom && !v.is_snv() && v.h1_alt != v.h2_alt && v.pos_0b.abs_diff(ref_pos) <= 5
-    }) {
-        if v.h1_alt { *h1 += 1 } else { *h2 += 1 }
+    let start = chrom_vars.partition_point(|v| v.pos_0b < ref_pos.saturating_sub(5));
+    for &v in &chrom_vars[start..] {
+        if v.pos_0b > ref_pos + 5 {
+            break;
+        }
+        if !v.is_snv() && v.h1_alt != v.h2_alt {
+            if v.h1_alt { *h1 += 1 } else { *h2 += 1 }
+        }
     }
 }
 
 fn eval_ase_and_asj(
     truth: &LoadedTruthBundle,
     cand: &[TruthAlignment],
-    cand_vars: &[PhasedVariant],
+    vars_by_chrom: &VarsByChrom<'_>,
 ) -> (f64, f64) {
     let has_explicit_hp2 = cand.iter().any(|a| a.hp == 2);
-    let truth_map: HashMap<(&str, u16), &TruthAlignment> = truth
+    let truth_map: AlnMap<'_> = truth
         .alignments
         .iter()
         .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
@@ -472,7 +546,7 @@ fn eval_ase_and_asj(
     let mut phased_introns: Vec<(&str, usize, usize, u8)> = Vec::new();
     for a in cand.iter().filter(|a| a.flag & 0x904 == 0) {
         let t = truth_map.get(&(a.qname.as_str(), a.flag & 0xC0)).copied();
-        let hp = infer_read_haplotype(a, t, cand_vars, has_explicit_hp2);
+        let hp = infer_read_haplotype(a, t, vars_by_chrom, has_explicit_hp2);
         let gid = if a.gene_id.is_empty() {
             t.filter(|ta| a.chrom == ta.chrom)
                 .map(|ta| ta.gene_id.as_str())
@@ -483,7 +557,11 @@ fn eval_ase_and_asj(
             && let Some(g) = gid
         {
             let e = gene_counts.entry(g).or_insert((0, 0));
-            if hp == 1 { e.0 += 1 } else { e.1 += 1 }
+            if hp == 1 {
+                e.0 += 1;
+            } else if hp == 2 {
+                e.1 += 1;
+            }
         }
         for (s, e) in extract_cigar_introns(a.pos_0b, &a.cigar) {
             phased_introns.push((a.chrom.as_str(), s, e, hp));
@@ -520,10 +598,16 @@ fn eval_asj_f1_internal(
         let (mut h1, mut h2) = (0usize, 0usize);
         for &(chr, s, e, hp) in phased_introns {
             if chr == row.chrom && s == row.intron_start_0b && e == row.intron_end_0b {
-                if hp == 1 { h1 += 1 } else { h2 += 1 }
+                if hp == 1 {
+                    h1 += 1;
+                } else if hp == 2 {
+                    h2 += 1;
+                }
             }
         }
-        tp += h1.min(row.h1_reads) + h2.min(row.h2_reads);
+        let direct = h1.min(row.h1_reads) + h2.min(row.h2_reads);
+        let flipped = h2.min(row.h1_reads) + h1.min(row.h2_reads);
+        tp += direct.max(flipped);
         cand_sum += h1 + h2;
         truth_sum += row.h1_reads + row.h2_reads;
     }
@@ -536,11 +620,35 @@ fn eval_asj_f1_internal(
     )
 }
 
-fn eval_outlier_auprc(truth: &LoadedTruthBundle) -> f64 {
+fn eval_outlier_auprc(truth: &LoadedTruthBundle, cand: &[TruthAlignment]) -> f64 {
+    let (t_juncs, c_juncs) = (unique_introns(&truth.alignments), unique_introns(cand));
+    let junc_rec = if t_juncs.is_empty() {
+        1.0
+    } else {
+        usize_to_f64(count_matched_introns(&t_juncs, &c_juncs, 10)) / usize_to_f64(t_juncs.len())
+    };
     let pairs: Vec<(f64, bool)> = truth
         .outlier_truth
         .iter()
-        .map(|o| (o.delta_psi.abs() / o.nmd_attenuation.max(0.1), o.is_outlier))
+        .map(|o| {
+            let base = o.delta_psi.abs() / o.nmd_attenuation.max(0.1);
+            let in_t = t_juncs.iter().any(|(c, s, e)| {
+                c == &o.chrom
+                    && s.abs_diff(o.intron_start_0b) <= 10
+                    && e.abs_diff(o.intron_end_0b) <= 10
+            });
+            let in_c = c_juncs.iter().any(|(c, s, e)| {
+                c == &o.chrom
+                    && s.abs_diff(o.intron_start_0b) <= 10
+                    && e.abs_diff(o.intron_end_0b) <= 10
+            });
+            let weight = if in_t {
+                if in_c { 1.0 } else { 0.0 }
+            } else {
+                junc_rec
+            };
+            (base * weight, o.is_outlier)
+        })
         .collect();
     auprc(&pairs)
 }
@@ -550,146 +658,5 @@ fn f1_from_pr(p: f64, r: f64) -> f64 {
         0.0
     } else {
         2.0 * p * r / (p + r)
-    }
-}
-
-/// Perturbation 1: shift the first spliced junction (`N`) by `+4 bp` (`H3`).
-#[must_use]
-pub fn perturb_shift_junction(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
-    let mut out = alns.to_vec();
-    for a in &mut out {
-        if let Some(pos) = a.cigar.iter().position(|op| matches!(op, CigarOp::N(_)))
-            && let CigarOp::N(n) = a.cigar[pos]
-        {
-            a.cigar[pos] = CigarOp::N(n + 4);
-            break;
-        }
-    }
-    out
-}
-
-/// Perturbation 2: drop an indel (`I` or `D`) from a read (`H3`).
-#[must_use]
-pub fn perturb_drop_indel(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
-    let mut out = alns.to_vec();
-    for a in &mut out {
-        if let Some(pos) = a
-            .cigar
-            .iter()
-            .position(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
-        {
-            a.cigar[pos] = CigarOp::M(a.cigar[pos].len());
-            a.nm = a.nm.saturating_add(1);
-            break;
-        }
-    }
-    out
-}
-
-/// Perturbation 3: mark the first mate alignment as unmapped (`FLAG |= 0x4`) (`H3`).
-#[must_use]
-pub fn perturb_unmap_mate(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
-    let mut out = alns.to_vec();
-    if let Some(first) = out.first_mut() {
-        first.flag |= 0x4;
-    }
-    out
-}
-
-/// Perturbation 4: flip the haplotype `HP:i` tag on one read (`H3`).
-#[must_use]
-pub fn perturb_swap_hp(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
-    let mut out = alns.to_vec();
-    if let Some(first) = out.first_mut() {
-        first.hp = if first.hp == 1 { 2 } else { 1 };
-    }
-    out
-}
-
-/// Perturbation 5: inject a false germline SNP call at the first RNA editing site (`H3`).
-#[must_use]
-pub fn perturb_editing_false_snp(
-    vars: &[PhasedVariant],
-    editing_sites: &[RnaEditingSite],
-) -> Vec<PhasedVariant> {
-    let mut out = vars.to_vec();
-    if let Some(ed) = editing_sites.first() {
-        out.push(PhasedVariant {
-            chrom: ed.chrom.clone(),
-            pos_0b: ed.pos_0b,
-            ref_bases: vec![ed.ref_base],
-            alt_bases: vec![ed.edited_base],
-            h1_alt: true,
-            h2_alt: false,
-            phase_set: 1,
-        });
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sim_core::{ScenarioPreset, SimConfig, simulate_run};
-
-    fn make_test_bundle() -> LoadedTruthBundle {
-        let mut cfg = SimConfig::for_scenario(ScenarioPreset::ShortIndelGrid);
-        cfg.read_count = 40;
-        let run = simulate_run(&cfg, None, None).expect("sim run");
-        LoadedTruthBundle {
-            alignments: run.alignments,
-            variants: run.variants,
-            editing_sites: run.editing_sites,
-            ase_truth: run.ase_truth,
-            asj_truth: run.asj_truth,
-            junction_truth: run.junction_truth,
-            outlier_truth: run.outlier_truth,
-        }
-    }
-
-    #[test]
-    fn self_score_is_exact_h3() {
-        let b = make_test_bundle();
-        let r = score_bundle(&b, &b.alignments, &b.variants);
-        assert!((r.mapping_f1 - 1.0).abs() < 1e-9 && (r.base_cigar_accuracy - 1.0).abs() < 1e-9);
-        assert!(r.edit_diff.abs() < 1e-9 && (r.junction_f1_0bp - 1.0).abs() < 1e-9);
-        assert!((r.snp_f1 - 1.0).abs() < 1e-9 && (r.indel_f1 - 1.0).abs() < 1e-9);
-        assert!(r.editing_fpr.abs() < 1e-9 && r.mec_switch_error.abs() < 1e-9);
-        assert!((r.ase_spearman_r - 1.0).abs() < 1e-9 && (r.asj_f1 - 1.0).abs() < 1e-9);
-        assert!((r.cohort_outlier_auprc - 1.0).abs() < 1e-9);
-
-        let mut untagged = b.alignments.clone();
-        for a in &mut untagged {
-            a.gene_id.clear();
-            a.hp = 1;
-            a.ps = 1;
-        }
-        let u = score_bundle(&b, &untagged, &b.variants);
-        assert!(u.ase_spearman_r > 0.75 && u.asj_f1 > 0.75 && u.mec_switch_error < 0.05);
-    }
-
-    #[test]
-    fn all_five_perturbations_degrade_target_metrics_h3() {
-        let b = make_test_bundle();
-        let p_junc = score_bundle(&b, &perturb_shift_junction(&b.alignments), &b.variants);
-        assert!(p_junc.junction_f1_0bp < 1.0 && (p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
-
-        let p_indel = score_bundle(&b, &perturb_drop_indel(&b.alignments), &b.variants);
-        assert!(
-            p_indel.base_cigar_accuracy < 1.0 && p_indel.indel_f1 < 1.0 && p_indel.edit_diff > 0.0
-        );
-
-        let p_mate = score_bundle(&b, &perturb_unmap_mate(&b.alignments), &b.variants);
-        assert!(p_mate.mapping_f1 < 1.0);
-
-        let p_hp = score_bundle(&b, &perturb_swap_hp(&b.alignments), &b.variants);
-        assert!(p_hp.mec_switch_error > 0.0);
-
-        let p_ed = score_bundle(
-            &b,
-            &b.alignments,
-            &perturb_editing_false_snp(&b.variants, &b.editing_sites),
-        );
-        assert!(p_ed.editing_fpr > 0.0 && p_ed.snp_f1 < 1.0);
     }
 }

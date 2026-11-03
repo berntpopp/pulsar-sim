@@ -291,7 +291,11 @@ pub fn spearman_rho(x: &[f64], y: &[f64]) -> f64 {
     }
     let denom = (vx * vy).sqrt();
     if denom <= 1e-12 {
-        if (vx - vy).abs() <= 1e-12 { 1.0 } else { 0.0 }
+        if (vx - vy).abs() <= 1e-12 && (x[0] - y[0]).abs() <= 1e-6 {
+            1.0
+        } else {
+            0.0
+        }
     } else {
         (cov / denom).clamp(-1.0, 1.0)
     }
@@ -325,17 +329,24 @@ pub fn auprc(pairs: &[(f64, bool)]) -> f64 {
     }
     let mut sorted = pairs.to_vec();
     sorted.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (mut tp, mut fp, mut prev_recall, mut area) = (0usize, 0usize, 0.0_f64, 0.0_f64);
-    for (_, is_pos) in sorted {
-        if is_pos {
-            tp += 1;
-        } else {
-            fp += 1;
+    let (mut tp, mut fp, mut prev_recall, mut area, mut i) = (0usize, 0usize, 0.0_f64, 0.0_f64, 0);
+    while i < sorted.len() {
+        let mut j = i + 1;
+        while j < sorted.len() && (sorted[j].0 - sorted[i].0).abs() <= 1e-12 {
+            j += 1;
+        }
+        for &(_, is_pos) in &sorted[i..j] {
+            if is_pos {
+                tp += 1;
+            } else {
+                fp += 1;
+            }
         }
         let recall = usize_to_f64(tp) / usize_to_f64(total_pos);
         let precision = usize_to_f64(tp) / usize_to_f64(tp + fp);
         area += (recall - prev_recall) * precision;
         prev_recall = recall;
+        i = j;
     }
     area.clamp(0.0, 1.0)
 }
