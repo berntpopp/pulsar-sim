@@ -325,9 +325,12 @@ impl SimConfig {
         Ok(cfg)
     }
 
-    /// Serialize the configuration to a canonical TOML string.
+    /// Serialize the configuration to a canonical model TOML string (independent of `threads` and `out_dir`).
     pub fn to_toml_string(&self) -> Result<String, SimError> {
-        toml::to_string_pretty(self).map_err(|e| SimError::Serialization(e.to_string()))
+        let mut canonical = self.clone();
+        canonical.threads = 1;
+        canonical.out_dir = PathBuf::from("sim_out");
+        toml::to_string_pretty(&canonical).map_err(|e| SimError::Serialization(e.to_string()))
     }
 
     /// Compute the hex-encoded SHA-256 digest of the serialized TOML config.

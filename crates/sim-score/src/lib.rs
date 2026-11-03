@@ -1,5 +1,6 @@
 //! `sim-score` — Truth-vs-alignment and variant/phasing/splicing evaluator for `pulsar-sim`.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -115,15 +116,16 @@ fn eval_mapping_and_cigar(
     if truth.is_empty() {
         return (1.0, 1.0, 1.0, 1.0, 0.0);
     }
-    let mapped_cand: Vec<&TruthAlignment> = cand.iter().filter(|a| a.flag & 0x4 == 0).collect();
+    let mapped_cand: HashMap<(&str, u16), &TruthAlignment> = cand
+        .iter()
+        .filter(|a| a.flag & 0x4 == 0)
+        .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
+        .collect();
     let (mut tp_map, mut exact_cigar, mut nm_diff_sum) = (0usize, 0usize, 0.0_f64);
 
     for t in truth {
         let mate_bits = t.flag & 0xC0;
-        if let Some(c) = mapped_cand
-            .iter()
-            .find(|c| c.qname == t.qname && (c.flag & 0xC0) == mate_bits)
-        {
+        if let Some(c) = mapped_cand.get(&(t.qname.as_str(), mate_bits)) {
             if c.chrom == t.chrom && c.pos_0b.abs_diff(t.pos_0b) <= 5 {
                 tp_map += 1;
             }
@@ -273,13 +275,14 @@ fn eval_editing_fpr(sites: &[RnaEditingSite], cand_vars: &[PhasedVariant]) -> f6
 fn eval_phasing(truth: &[TruthAlignment], cand: &[TruthAlignment]) -> (f64, usize) {
     let mut concordant_vec = Vec::new();
     let mut block_spans: Vec<(u32, usize, usize)> = Vec::new();
+    let cand_map: HashMap<(&str, u16), &TruthAlignment> = cand
+        .iter()
+        .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
+        .collect();
 
     for t in truth {
         let mate_bits = t.flag & 0xC0;
-        if let Some(c) = cand
-            .iter()
-            .find(|c| c.qname == t.qname && (c.flag & 0xC0) == mate_bits)
-        {
+        if let Some(c) = cand_map.get(&(t.qname.as_str(), mate_bits)) {
             concordant_vec.push((t.ps, c.hp == t.hp));
             if let Some(b) = block_spans.iter_mut().find(|b| b.0 == c.ps) {
                 b.1 = b.1.min(c.pos_0b);
