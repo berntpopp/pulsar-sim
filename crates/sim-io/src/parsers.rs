@@ -178,6 +178,9 @@ pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
                 "invalid VCF line: {trimmed}"
             )));
         }
+        if !matches!(cols[6], "PASS" | ".") {
+            continue;
+        }
         let pos_1b: usize = cols[1].parse().unwrap_or(1);
         let sample_col = cols[9];
         let mut parts = sample_col.split(':');
