@@ -110,6 +110,9 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
                 exons: vec![exon],
                 event_kind: SpliceEventKind::Annotated,
                 baseline_psi: 1.0,
+                psi_h1: 1.0,
+                psi_h2: 1.0,
+                nmd_survival: 1.0,
                 is_annotated: true,
             });
         }

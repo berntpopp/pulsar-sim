@@ -1,14 +1,17 @@
-//! Diploid haplotype builder, strand-aware RNA editing, ASE/ASJ priors, and cohort outliers.
+//! Diploid haplotype builder, strand-aware RNA editing, and ASE/ASJ/DE truth structures.
 
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::cigar::{TruthAlignment, extract_cigar_introns};
-use crate::config::{ScenarioPreset, SimConfig, derive_rng_seed};
+use crate::config::{SimConfig, derive_rng_seed};
 use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
-use crate::math::{sample_beta, usize_to_f64};
+use crate::math::{sample_beta, sample_empirical_indel_len};
+
+pub use crate::cohort::{
+    build_cohort_outliers, build_de_truth, build_gene_ase_priors, build_junction_and_asj_tables,
+};
 
 /// Parental haplotype identifier (`H1` maternal = 1, `H2` paternal = 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +29,45 @@ impl Haplotype {
         match self {
             Self::H1 => 1,
             Self::H2 => 2,
+        }
+    }
+}
+
+/// Cis-regulatory allelic expression regime for a gene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AllelicRegime {
+    /// Balanced biallelic expression (`Beta(50, 50)`).
+    #[default]
+    Balanced,
+    /// Common cis-eQTL allelic skew (`Beta(8, 3)` or `Beta(3, 8)`).
+    CisEqtl,
+    /// Parental imprinting / monoallelic expression (`pi` in `0.96..=0.99` or `0.01..=0.04`).
+    Monoallelic,
+    /// Post-transcriptional allelic depletion via `H1` toxic pseudoexon / PTC + NMD.
+    NmdDepleted,
+}
+
+impl AllelicRegime {
+    /// Canonical `snake_case` label for TSV serialization.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::CisEqtl => "cis_eqtl",
+            Self::Monoallelic => "monoallelic",
+            Self::NmdDepleted => "nmd_depleted",
+        }
+    }
+
+    /// Parse a regime identifier from TSV text.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim() {
+            "cis_eqtl" => Self::CisEqtl,
+            "monoallelic" => Self::Monoallelic,
+            "nmd_depleted" => Self::NmdDepleted,
+            _ => Self::Balanced,
         }
     }
 }
@@ -135,14 +177,42 @@ pub struct GeneAseTruth {
     pub gene_id: String,
     /// Chromosome name.
     pub chrom: String,
+    /// Cis-regulatory allelic expression regime.
+    #[serde(default)]
+    pub regime: AllelicRegime,
     /// True maternal allelic expression ratio `pi_g = mu_1 / (mu_1 + mu_2)`.
     pub pi_truth: f64,
     /// Simulated reads drawn from maternal `H1`.
     pub h1_reads: usize,
     /// Simulated reads drawn from paternal `H2`.
     pub h2_reads: usize,
-    /// Whether this gene belongs to the cis-eQTL / imprinted skewed component.
+    /// Whether this gene belongs to the cis-eQTL / imprinted / NMD skewed component.
     pub is_skewed: bool,
+}
+
+/// Ground-truth per-gene Differential Expression (`DE`) and NMD record (`truth_de.tsv`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DifferentialGeneTruth {
+    /// Gene identifier.
+    pub gene_id: String,
+    /// Chromosome name.
+    pub chrom: String,
+    /// Cis-regulatory allelic expression regime.
+    pub regime: AllelicRegime,
+    /// Baseline control expression in Transcripts Per Million (`TPM`).
+    pub control_tpm: f64,
+    /// Case expression in Transcripts Per Million (`TPM`) after DE / NMD.
+    pub case_tpm: f64,
+    /// Log2 fold-change `log2(case_tpm / control_tpm)`.
+    pub log2_fc: f64,
+    /// Post-transcriptional NMD survival fraction on `H1` for the toxic isoform.
+    pub nmd_survival_h1: f64,
+    /// Whether this gene carries a variant-activated toxic `CrypticPseudoexon` on `H1`.
+    pub has_toxic_exon: bool,
+    /// 0-based coordinate of the causal `H1` splice-site variant activating the toxic exon.
+    pub causal_variant_pos_0b: Option<usize>,
+    /// True if this gene is differentially expressed between cases and controls.
+    pub is_de: bool,
 }
 
 /// Ground-truth per-junction Allele-Specific Splicing (`ASJ`) record.
@@ -228,7 +298,7 @@ pub struct SpliceOutlierTruth {
     pub is_outlier: bool,
 }
 
-/// Synthesize deterministic phased SNVs and short indels inside transcript exons.
+/// Synthesize deterministic phased SNVs, short indels, and causal `H1` cryptic splice variants.
 #[must_use]
 pub fn synthesize_phased_variants(
     cfg: &SimConfig,
@@ -270,7 +340,47 @@ pub fn synthesize_phased_variants(
             variants.push(v);
         }
     }
+    append_causal_cryptic_variants(reference, &mut variants);
+    variants.sort_by(|a, b| a.chrom.cmp(&b.chrom).then_with(|| a.pos_0b.cmp(&b.pos_0b)));
+    variants.dedup_by(|a, b| a.chrom == b.chrom && a.pos_0b == b.pos_0b);
     variants
+}
+
+fn append_causal_cryptic_variants(reference: &ReferenceData, variants: &mut Vec<PhasedVariant>) {
+    for tx in &reference.transcripts {
+        if tx.event_kind != SpliceEventKind::CrypticPseudoexon || tx.exons.len() < 3 {
+            continue;
+        }
+        let Some(seq) = reference.chrom_seq(&tx.chrom) else {
+            continue;
+        };
+        let pos_0b = tx.exons[2].start_0b.saturating_sub(2);
+        if pos_0b >= seq.len() {
+            continue;
+        }
+        let ref_b = seq[pos_0b];
+        let alt_b = match ref_b {
+            b'A' => b'G',
+            b'G' => b'A',
+            b'C' => b'T',
+            _ => b'C',
+        };
+        let g_idx = reference
+            .transcripts
+            .iter()
+            .position(|t| t.gene_id == tx.gene_id)
+            .unwrap_or(0);
+        let phase_set = u32::try_from(g_idx.div_euclid(2) + 1).unwrap_or(1);
+        variants.push(PhasedVariant {
+            chrom: tx.chrom.clone(),
+            pos_0b,
+            ref_bases: vec![ref_b],
+            alt_bases: vec![alt_b],
+            h1_alt: true,
+            h2_alt: false,
+            phase_set,
+        });
+    }
 }
 
 fn collect_safe_exonic_positions(reference: &ReferenceData) -> Vec<(String, usize, u32)> {
@@ -322,7 +432,7 @@ fn build_single_variant<R: Rng + ?Sized>(
             phase_set,
         });
     }
-    let indel_len = rng.gen_range(1..=4usize);
+    let indel_len = sample_empirical_indel_len(rng);
     if rng.gen_bool(0.5) {
         let mut alt = vec![ref_b];
         for _ in 0..indel_len {
@@ -485,209 +595,5 @@ fn append_variant_bases(trace: &mut Vec<TxBase>, var: &PhasedVariant) {
             base: b,
             editing_site_idx: None,
         });
-    }
-}
-
-/// Draw per-gene ASE truth (`pi_g`) across all genes in `reference`.
-#[must_use]
-pub fn build_gene_ase_priors(cfg: &SimConfig, reference: &ReferenceData) -> Vec<GeneAseTruth> {
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "ase", &cfg.sample_id, 0));
-    let mut genes: Vec<(String, String)> = reference
-        .transcripts
-        .iter()
-        .map(|t| (t.gene_id.clone(), t.chrom.clone()))
-        .collect();
-    genes.sort();
-    genes.dedup();
-
-    genes
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (gene_id, chrom))| {
-            let force_null = cfg.scenario == Some(ScenarioPreset::AseFdrNull);
-            let is_skewed = !force_null
-                && (idx == 0 || rng.gen_range(0.0..1.0) < cfg.ase_skew_fraction.clamp(0.0, 1.0));
-            let pi_truth = if !is_skewed {
-                sample_beta(&mut rng, 50.0, 50.0)
-            } else if idx % 2 == 0 {
-                sample_beta(&mut rng, 8.0, 3.0)
-            } else {
-                sample_beta(&mut rng, 3.0, 8.0)
-            };
-            GeneAseTruth {
-                gene_id,
-                chrom,
-                pi_truth: pi_truth.clamp(0.05, 0.95),
-                h1_reads: 0,
-                h2_reads: 0,
-                is_skewed,
-            }
-        })
-        .collect()
-}
-
-/// Build `FRASER 2.0`-style zero-sum splicing outlier cohort records.
-#[must_use]
-pub fn build_cohort_outliers(
-    cfg: &SimConfig,
-    junctions: &[JunctionTruth],
-) -> Vec<SpliceOutlierTruth> {
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "outliers", &cfg.sample_id, 0));
-    let mut rows = Vec::new();
-    let n_samples = cfg.cohort_samples.max(1);
-    let mut outlier_budget = cfg.cohort_outlier_count;
-
-    for s_idx in 0..n_samples {
-        let sample_id = if s_idx == 0 {
-            cfg.sample_id.clone()
-        } else {
-            format!("{}_COHORT_{:02}", cfg.sample_id, s_idx + 1)
-        };
-        for (j_idx, j) in junctions.iter().take(6).enumerate() {
-            let is_outlier = outlier_budget > 0 && s_idx == 0 && j_idx < cfg.cohort_outlier_count;
-            if is_outlier {
-                outlier_budget = outlier_budget.saturating_sub(1);
-            }
-            let delta = if is_outlier {
-                let mag = 0.35 + 0.10 * usize_to_f64(j_idx % 3);
-                if j.psi_truth > 0.5 { -mag } else { mag }
-            } else {
-                (sample_beta(&mut rng, 30.0, 30.0) - 0.5) * 0.06
-            };
-            let sample_psi = (j.psi_truth + delta).clamp(0.01, 0.99);
-            let nmd = if is_outlier {
-                sample_beta(&mut rng, 3.0, 7.0).clamp(0.15, 0.75)
-            } else {
-                1.0
-            };
-            rows.push(SpliceOutlierTruth {
-                sample_id: sample_id.clone(),
-                gene_id: j.gene_id.clone(),
-                junction_id: j.junction_id.clone(),
-                chrom: j.chrom.clone(),
-                intron_start_0b: j.intron_start_0b,
-                intron_end_0b: j.intron_end_0b,
-                baseline_psi: j.psi_truth,
-                sample_psi,
-                delta_psi: sample_psi - j.psi_truth,
-                nmd_attenuation: nmd,
-                is_outlier,
-            });
-        }
-    }
-    rows
-}
-
-/// Build `JunctionTruth` and `AsjTruth` tables from simulated reference-coordinate alignments.
-#[must_use]
-pub fn build_junction_and_asj_tables(
-    reference: &ReferenceData,
-    alignments: &[TruthAlignment],
-) -> (Vec<JunctionTruth>, Vec<AsjTruth>) {
-    let mut j_rows = Vec::new();
-    let mut asj_rows = Vec::new();
-
-    for tx in &reference.transcripts {
-        let Some(seq) = reference.chrom_seq(&tx.chrom) else {
-            continue;
-        };
-        for (intron_start, intron_end) in tx.introns() {
-            let j_id = format!(
-                "{}:{}-{}:{}",
-                tx.chrom,
-                intron_start,
-                intron_end,
-                tx.strand.as_char()
-            );
-            if j_rows.iter().any(|r: &JunctionTruth| r.junction_id == j_id) {
-                continue;
-            }
-            let (h1_cnt, h2_cnt) =
-                count_junction_haplotype_reads(alignments, &tx.chrom, intron_start, intron_end);
-            let motif = extract_intron_motif(seq, intron_start, intron_end, tx.strand);
-            j_rows.push(JunctionTruth {
-                junction_id: j_id.clone(),
-                gene_id: tx.gene_id.clone(),
-                tx_id: tx.tx_id.clone(),
-                chrom: tx.chrom.clone(),
-                intron_start_0b: intron_start,
-                intron_end_0b: intron_end,
-                strand: tx.strand,
-                motif,
-                event_kind: tx.event_kind,
-                is_annotated: tx.is_annotated,
-                psi_truth: tx.baseline_psi,
-                read_count: h1_cnt + h2_cnt,
-            });
-            let total = (h1_cnt + h2_cnt).max(1);
-            let psi_h1 = usize_to_f64(h1_cnt) / usize_to_f64(total);
-            let psi_h2 = usize_to_f64(h2_cnt) / usize_to_f64(total);
-            asj_rows.push(AsjTruth {
-                junction_id: j_id,
-                gene_id: tx.gene_id.clone(),
-                chrom: tx.chrom.clone(),
-                intron_start_0b: intron_start,
-                intron_end_0b: intron_end,
-                strand: tx.strand,
-                psi_h1,
-                psi_h2,
-                delta_psi: psi_h1 - psi_h2,
-                h1_reads: h1_cnt,
-                h2_reads: h2_cnt,
-            });
-        }
-    }
-    (j_rows, asj_rows)
-}
-
-fn count_junction_haplotype_reads(
-    alignments: &[TruthAlignment],
-    chrom: &str,
-    intron_start: usize,
-    intron_end: usize,
-) -> (usize, usize) {
-    let (mut h1_cnt, mut h2_cnt) = (0usize, 0usize);
-    for aln in alignments {
-        if aln.chrom == chrom
-            && extract_cigar_introns(aln.pos_0b, &aln.cigar).contains(&(intron_start, intron_end))
-        {
-            if aln.hp == 1 {
-                h1_cnt += 1;
-            } else {
-                h2_cnt += 1;
-            }
-        }
-    }
-    (h1_cnt, h2_cnt)
-}
-
-fn extract_intron_motif(seq: &[u8], start_0b: usize, end_0b: usize, strand: Strand) -> String {
-    if end_0b <= start_0b + 4 || end_0b > seq.len() {
-        return String::from("NN-NN");
-    }
-    match strand {
-        Strand::Plus => format!(
-            "{}{}-{}{}",
-            char::from(seq[start_0b]),
-            char::from(seq[start_0b + 1]),
-            char::from(seq[end_0b - 2]),
-            char::from(seq[end_0b - 1])
-        ),
-        Strand::Minus => {
-            let rc = |b: u8| match b {
-                b'A' => 'T',
-                b'T' => 'A',
-                b'C' => 'G',
-                b'G' => 'C',
-                _ => 'N',
-            };
-            format!(
-                "{}{}-{}{}",
-                rc(seq[end_0b - 1]),
-                rc(seq[end_0b - 2]),
-                rc(seq[start_0b + 1]),
-                rc(seq[start_0b])
-            )
-        }
     }
 }

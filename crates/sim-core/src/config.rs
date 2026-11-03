@@ -230,6 +230,12 @@ pub struct SimConfig {
     pub cohort_samples: usize,
     /// Number of outlier splice events injected across the cohort.
     pub cohort_outlier_count: usize,
+    /// Disable nonsense-mediated decay (`NMD`) degradation (e.g. cycloheximide mode).
+    pub nmd_inhibition: bool,
+    /// Number of genes regulated under parental imprinting / monoallelic expression.
+    pub monoallelic_gene_count: usize,
+    /// Number of non-toxic genes exhibiting case-vs-control differential expression.
+    pub de_gene_count: usize,
 }
 
 impl Default for SimConfig {
@@ -267,6 +273,9 @@ impl Default for SimConfig {
             uracil_alphabet: false,
             cohort_samples: 6,
             cohort_outlier_count: 2,
+            nmd_inhibition: false,
+            monoallelic_gene_count: 1,
+            de_gene_count: 2,
         }
     }
 }
@@ -338,6 +347,17 @@ impl SimConfig {
         let serialized = self.to_toml_string()?;
         let digest = Sha256::digest(serialized.as_bytes());
         Ok(hex_encode(&digest))
+    }
+
+    /// Apply learned empirical sequencing and fragment length parameters from `profile`.
+    pub fn apply_profile(&mut self, profile: &crate::profile::EmpiricalProfile) {
+        self.read_len = profile.read_len.max(30);
+        self.frag_len_mean = profile.frag_len_mean;
+        self.frag_len_sd = profile.frag_len_sd;
+        self.sub_rate = profile.sub_rate.clamp(0.0, 1.0);
+        self.ins_rate = profile.ins_rate.clamp(0.0, 1.0);
+        self.del_rate = profile.del_rate.clamp(0.0, 1.0);
+        self.homopolymer_indel_multiplier = profile.homopolymer_indel_multiplier.max(0.0);
     }
 
     /// Validate numerical ranges in the configuration.

@@ -109,8 +109,21 @@ pub struct Transcript {
     pub event_kind: SpliceEventKind,
     /// Baseline inclusion fraction `Psi` in `[0.0, 1.0]`.
     pub baseline_psi: f64,
+    /// Maternal `H1` inclusion probability `Psi_H1` in `[0.0, 1.0]`.
+    #[serde(default = "default_unit_prob")]
+    pub psi_h1: f64,
+    /// Paternal `H2` inclusion probability `Psi_H2` in `[0.0, 1.0]`.
+    #[serde(default = "default_unit_prob")]
+    pub psi_h2: f64,
+    /// Nonsense-mediated decay (`NMD`) survival fraction in `(0.0, 1.0]`.
+    #[serde(default = "default_unit_prob")]
+    pub nmd_survival: f64,
     /// Whether this isoform is present in the reference GTF annotation (`false` for novel skips).
     pub is_annotated: bool,
+}
+
+const fn default_unit_prob() -> f64 {
+    1.0
 }
 
 impl Transcript {
@@ -276,6 +289,9 @@ fn seed_canonical_genes(chr1: &mut [u8], chr2: &mut [u8], out: &mut Vec<Transcri
             exons,
             event_kind: SpliceEventKind::Annotated,
             baseline_psi: 0.70,
+            psi_h1: 0.70,
+            psi_h2: 0.70,
+            nmd_survival: 1.0,
             is_annotated: true,
         });
     }
@@ -309,6 +325,7 @@ fn inject_se_and_ri(cfg: &SimConfig, base_txs: &[Transcript], out: &mut Vec<Tran
         if base.exons.len() >= 3 {
             let mut exons = base.exons.clone();
             exons.remove(1);
+            let psi = if idx == 0 { 0.0 } else { 0.35 };
             out.push(Transcript {
                 tx_id: format!("{}.SE{}", base.gene_id, idx + 1),
                 gene_id: base.gene_id.clone(),
@@ -316,7 +333,10 @@ fn inject_se_and_ri(cfg: &SimConfig, base_txs: &[Transcript], out: &mut Vec<Tran
                 strand: base.strand,
                 exons,
                 event_kind: SpliceEventKind::ExonSkip,
-                baseline_psi: if idx == 0 { 0.0 } else { 0.35 },
+                baseline_psi: psi,
+                psi_h1: psi,
+                psi_h2: psi,
+                nmd_survival: 1.0,
                 is_annotated: idx != 0,
             });
         }
@@ -334,6 +354,9 @@ fn inject_se_and_ri(cfg: &SimConfig, base_txs: &[Transcript], out: &mut Vec<Tran
                 exons,
                 event_kind: SpliceEventKind::IntronRetention,
                 baseline_psi: 0.20,
+                psi_h1: 0.20,
+                psi_h2: 0.20,
+                nmd_survival: 1.0,
                 is_annotated: false,
             });
         }
@@ -365,6 +388,9 @@ fn inject_nagnag_and_microexons(
                 exons,
                 event_kind: SpliceEventKind::NagNag,
                 baseline_psi: 0.25,
+                psi_h1: 0.25,
+                psi_h2: 0.25,
+                nmd_survival: 1.0,
                 is_annotated: false,
             });
         }
@@ -396,6 +422,9 @@ fn inject_nagnag_and_microexons(
                 exons,
                 event_kind: SpliceEventKind::MicroExon,
                 baseline_psi: 0.30,
+                psi_h1: 0.30,
+                psi_h2: 0.30,
+                nmd_survival: 1.0,
                 is_annotated: true,
             });
         }
@@ -441,6 +470,9 @@ fn inject_canonical_events(
                 exons,
                 event_kind: kind,
                 baseline_psi: 0.25,
+                psi_h1: 0.25,
+                psi_h2: 0.25,
+                nmd_survival: 1.0,
                 is_annotated: false,
             });
         }
@@ -454,6 +486,7 @@ fn inject_cryptic_events(
     base_txs: &[Transcript],
     out: &mut Vec<Transcript>,
 ) {
+    let survival = if cfg.nmd_inhibition { 1.0 } else { 0.22 };
     for (idx, base) in base_txs
         .iter()
         .take(cfg.cryptic_pseudoexon_count)
@@ -461,7 +494,7 @@ fn inject_cryptic_events(
     {
         if base.exons.len() >= 3 {
             let pseudo_start = base.exons[1].end_0b + 140;
-            let pseudo_end = pseudo_start + 79; // 79-bp TIMMDC1-like pseudoexon
+            let pseudo_end = pseudo_start + 79; // 79-bp TIMMDC1-like frameshift toxic pseudoexon
             let mut exons = base.exons.clone();
             exons.insert(
                 2,
@@ -477,6 +510,7 @@ fn inject_cryptic_events(
             };
             stamp_intron_motif(seq, exons[1].end_0b, exons[2].start_0b, base.strand, false);
             stamp_intron_motif(seq, exons[2].end_0b, exons[3].start_0b, base.strand, false);
+            stamp_premature_stop_codon(seq, pseudo_start, pseudo_end, base.strand);
             out.push(Transcript {
                 tx_id: format!("{}.CRYPTIC{}", base.gene_id, idx + 1),
                 gene_id: base.gene_id.clone(),
@@ -485,8 +519,32 @@ fn inject_cryptic_events(
                 exons,
                 event_kind: SpliceEventKind::CrypticPseudoexon,
                 baseline_psi: 0.22,
+                psi_h1: 0.85,
+                psi_h2: 0.02,
+                nmd_survival: survival,
                 is_annotated: false,
             });
+        }
+    }
+}
+
+fn stamp_premature_stop_codon(
+    seq: &mut [u8],
+    pseudo_start: usize,
+    pseudo_end: usize,
+    strand: Strand,
+) {
+    if pseudo_end <= pseudo_start + 20 || pseudo_end > seq.len() {
+        return;
+    }
+    match strand {
+        Strand::Plus => {
+            // In-frame premature stop codon (`TGA`), 63 nt (> 50 nt EJC rule) upstream of junction
+            seq[pseudo_start + 13..pseudo_start + 16].copy_from_slice(b"TGA");
+        }
+        Strand::Minus => {
+            // Reverse-complement `TGA` (`TCA`), 63 nt (> 50 nt EJC rule) upstream on minus strand
+            seq[pseudo_end - 16..pseudo_end - 13].copy_from_slice(b"TCA");
         }
     }
 }

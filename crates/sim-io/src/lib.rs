@@ -10,9 +10,10 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sim_core::{
-    AsjTruth, EditingEnzyme, GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport,
-    RnaEditingSite, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
-    TruthAlignment, TruthReadRow, hex_encode,
+    AllelicRegime, AsjTruth, CohortRunOutput, DifferentialGeneTruth, EditingEnzyme,
+    EmpiricalProfile, GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite,
+    SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand, TruthAlignment,
+    TruthReadRow, hex_encode,
 };
 
 pub use parsers::{
@@ -66,6 +67,8 @@ pub struct LoadedTruthBundle {
     pub junction_truth: Vec<JunctionTruth>,
     /// Cohort splicing outlier truth (`truth_outliers.tsv`).
     pub outlier_truth: Vec<SpliceOutlierTruth>,
+    /// Differential gene expression and NMD truth (`truth_de.tsv`).
+    pub de_truth: Vec<DifferentialGeneTruth>,
 }
 
 /// Convert a `std::io::Error` + path into `SimError::Io`.
@@ -81,6 +84,24 @@ pub fn io_err(path: impl AsRef<Path>, source: std::io::Error) -> SimError {
 pub fn load_config_file(path: impl AsRef<Path>) -> Result<SimConfig, SimError> {
     let raw = fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
     SimConfig::from_toml_str(&raw)
+}
+
+/// Load an `EmpiricalProfile` from a `.toml` file on disk.
+pub fn load_profile_file(path: impl AsRef<Path>) -> Result<EmpiricalProfile, SimError> {
+    let raw = fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
+    EmpiricalProfile::from_toml_str(&raw)
+}
+
+/// Write an `EmpiricalProfile` to a `.toml` file on disk.
+pub fn write_profile_file(
+    path: impl AsRef<Path>,
+    profile: &EmpiricalProfile,
+) -> Result<(), SimError> {
+    if let Some(parent) = path.as_ref().parent() {
+        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
+    }
+    let text = profile.to_toml_string()?;
+    fs::write(path.as_ref(), text).map_err(|e| io_err(path, e))
 }
 
 /// Write all simulation outputs (`R1.fq`, `R2.fq`, `truth.sam`, `truth.bam`, truth TSVs/VCF, and sidecars).
@@ -125,8 +146,42 @@ pub fn write_simulation_outputs(
     write_asj_tsv(&out_dir.join("truth_asj.tsv"), &run.asj_truth)?;
     write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &run.junction_truth)?;
     write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &run.outlier_truth)?;
+    write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)?;
 
     write_sidecars(cfg, out_dir, &sam_text, run.alignments.len())
+}
+
+/// Write a complete Case-vs-Control cohort (`CTRL_*`, `CASE_*`, `truth_de.tsv`, `cohort_counts.tsv`).
+pub fn write_cohort_outputs(
+    out_dir: impl AsRef<Path>,
+    cohort: &CohortRunOutput,
+) -> Result<(), SimError> {
+    let root = out_dir.as_ref();
+    fs::create_dir_all(root).map_err(|e| io_err(root, e))?;
+    write_de_tsv(&root.join("truth_de.tsv"), &cohort.de_truth)?;
+
+    let mut counts_tsv =
+        String::from("sample_id\tgroup\tgene_id\ttotal_reads\th1_reads\th2_reads\n");
+    for sample in cohort.controls.iter().chain(cohort.cases.iter()) {
+        let mut s_cfg = sample.sample_cfg.clone();
+        s_cfg.out_dir = root.join(&sample.sample_id);
+        write_simulation_outputs(&s_cfg, &sample.output)?;
+        let grp = if sample.is_case { "CASE" } else { "CTRL" };
+        for g in &sample.output.ase_truth {
+            let _ = writeln!(
+                counts_tsv,
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                sample.sample_id,
+                grp,
+                g.gene_id,
+                g.h1_reads + g.h2_reads,
+                g.h1_reads,
+                g.h2_reads
+            );
+        }
+    }
+    let c_path = root.join("cohort_counts.tsv");
+    fs::write(&c_path, counts_tsv).map_err(|e| io_err(&c_path, e))
 }
 
 fn write_sidecars(
@@ -217,12 +272,44 @@ fn write_editing_tsv(path: &Path, sites: &[RnaEditingSite]) -> Result<(), SimErr
 }
 
 fn write_ase_tsv(path: &Path, rows: &[GeneAseTruth]) -> Result<(), SimError> {
-    let mut out = String::from("gene_id\tchrom\tpi_truth\th1_reads\th2_reads\tis_skewed\n");
+    let mut out = String::from("gene_id\tchrom\tregime\tpi_truth\th1_reads\th2_reads\tis_skewed\n");
     for r in rows {
         let _ = writeln!(
             out,
-            "{}\t{}\t{:.4}\t{}\t{}\t{}",
-            r.gene_id, r.chrom, r.pi_truth, r.h1_reads, r.h2_reads, r.is_skewed
+            "{}\t{}\t{}\t{:.4}\t{}\t{}\t{}",
+            r.gene_id,
+            r.chrom,
+            r.regime.as_str(),
+            r.pi_truth,
+            r.h1_reads,
+            r.h2_reads,
+            r.is_skewed
+        );
+    }
+    fs::write(path, out).map_err(|e| io_err(path, e))
+}
+
+fn write_de_tsv(path: &Path, rows: &[DifferentialGeneTruth]) -> Result<(), SimError> {
+    let mut out = String::from(
+        "gene_id\tchrom\tregime\tcontrol_tpm\tcase_tpm\tlog2_fc\tnmd_survival_h1\thas_toxic_exon\tcausal_variant_pos_0b\tis_de\n",
+    );
+    for r in rows {
+        let v_pos = r
+            .causal_variant_pos_0b
+            .map_or_else(|| String::from("*"), |p| p.to_string());
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{:.2}\t{:.2}\t{:.4}\t{:.4}\t{}\t{}\t{}",
+            r.gene_id,
+            r.chrom,
+            r.regime.as_str(),
+            r.control_tpm,
+            r.case_tpm,
+            r.log2_fc,
+            r.nmd_survival_h1,
+            r.has_toxic_exon,
+            v_pos,
+            r.is_de
         );
     }
     fs::write(path, out).map_err(|e| io_err(path, e))
@@ -311,6 +398,7 @@ pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundl
     let splice_asj_rows = read_asj_tsv(&dir.join("truth_asj.tsv"))?;
     let junction_truth = read_junctions_tsv(&dir.join("truth_junctions.tsv"))?;
     let outlier_truth = read_outliers_tsv(&dir.join("truth_outliers.tsv"))?;
+    let de_truth = read_de_tsv(&dir.join("truth_de.tsv")).unwrap_or_default();
     Ok(LoadedTruthBundle {
         alignments,
         variants,
@@ -319,6 +407,7 @@ pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundl
         asj_truth: splice_asj_rows,
         junction_truth,
         outlier_truth,
+        de_truth,
     })
 }
 
@@ -359,16 +448,50 @@ fn read_ase_tsv(path: &Path) -> Result<Vec<GeneAseTruth>, SimError> {
     let mut out = Vec::new();
     for line in raw.lines().skip(1) {
         let c: Vec<&str> = line.split('\t').collect();
-        if c.len() < 6 {
+        if c.len() >= 7 {
+            out.push(GeneAseTruth {
+                gene_id: String::from(c[0]),
+                chrom: String::from(c[1]),
+                regime: AllelicRegime::parse_str(c[2]),
+                pi_truth: c[3].parse().unwrap_or(0.5),
+                h1_reads: c[4].parse().unwrap_or(0),
+                h2_reads: c[5].parse().unwrap_or(0),
+                is_skewed: c[6] == "true",
+            });
+        } else if c.len() == 6 {
+            out.push(GeneAseTruth {
+                gene_id: String::from(c[0]),
+                chrom: String::from(c[1]),
+                regime: AllelicRegime::Balanced,
+                pi_truth: c[2].parse().unwrap_or(0.5),
+                h1_reads: c[3].parse().unwrap_or(0),
+                h2_reads: c[4].parse().unwrap_or(0),
+                is_skewed: c[5] == "true",
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn read_de_tsv(path: &Path) -> Result<Vec<DifferentialGeneTruth>, SimError> {
+    let raw = fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+    let mut out = Vec::new();
+    for line in raw.lines().skip(1) {
+        let c: Vec<&str> = line.split('\t').collect();
+        if c.len() < 10 {
             continue;
         }
-        out.push(GeneAseTruth {
+        out.push(DifferentialGeneTruth {
             gene_id: String::from(c[0]),
             chrom: String::from(c[1]),
-            pi_truth: c[2].parse().unwrap_or(0.5),
-            h1_reads: c[3].parse().unwrap_or(0),
-            h2_reads: c[4].parse().unwrap_or(0),
-            is_skewed: c[5] == "true",
+            regime: AllelicRegime::parse_str(c[2]),
+            control_tpm: c[3].parse().unwrap_or(150_000.0),
+            case_tpm: c[4].parse().unwrap_or(150_000.0),
+            log2_fc: c[5].parse().unwrap_or(0.0),
+            nmd_survival_h1: c[6].parse().unwrap_or(1.0),
+            has_toxic_exon: c[7] == "true",
+            causal_variant_pos_0b: if c[8] == "*" { None } else { c[8].parse().ok() },
+            is_de: c[9] == "true",
         });
     }
     Ok(out)
