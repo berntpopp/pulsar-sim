@@ -86,6 +86,23 @@ fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
             "--config" => cfg = load_config_file(val)?,
             "--scenario" => cfg = SimConfig::for_scenario(ScenarioPreset::parse_str(val)?),
             "--mode" => cfg = SimConfig::for_mode(ReadMode::parse_str(val)?),
+            _ => {}
+        }
+        idx += 2;
+    }
+    apply_simulate_overrides(&mut cfg, args)?;
+    Ok(cfg)
+}
+
+fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), SimError> {
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let flag = args[idx].as_str();
+        let val = args
+            .get(idx + 1)
+            .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
+        match flag {
+            "--config" | "--scenario" | "--mode" => {}
             "--out-dir" => cfg.out_dir = PathBuf::from(val),
             "--threads" => {
                 cfg.threads = val
@@ -113,7 +130,7 @@ fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
         }
         idx += 2;
     }
-    Ok(cfg)
+    Ok(())
 }
 
 fn run_score(args: &[String]) -> Result<String, SimError> {

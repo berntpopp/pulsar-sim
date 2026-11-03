@@ -153,16 +153,10 @@ fn write_sidecars(
     let prov_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| SimError::Serialization(e.to_string()))?;
 
-    let stem = out_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("truth");
-    for prefix in ["truth", stem] {
-        let cfg_p = out_dir.join(format!("{prefix}.config.toml"));
-        let prov_p = out_dir.join(format!("{prefix}.prov.json"));
-        fs::write(&cfg_p, &toml_str).map_err(|e| io_err(&cfg_p, e))?;
-        fs::write(&prov_p, &prov_json).map_err(|e| io_err(&prov_p, e))?;
-    }
+    let cfg_p = out_dir.join("truth.config.toml");
+    let prov_p = out_dir.join("truth.prov.json");
+    fs::write(&cfg_p, &toml_str).map_err(|e| io_err(&cfg_p, e))?;
+    fs::write(&prov_p, &prov_json).map_err(|e| io_err(&prov_p, e))?;
     Ok(manifest)
 }
 
