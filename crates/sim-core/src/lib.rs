@@ -1,10 +1,12 @@
 //! `sim-core` — Pure, synchronous, zero-I/O RNA-seq simulation engine and invariant verifier.
 
 pub mod cigar;
+pub mod cohort;
 pub mod config;
 pub mod genome;
 pub mod haplotype;
 pub mod math;
+pub mod profile;
 pub mod read_gen;
 pub mod realism;
 
@@ -13,15 +15,20 @@ pub use cigar::{
     cigar_ref_span, compose_and_verify_alignment, extract_cigar_introns, format_cigar, parse_cigar,
     verify_read_invariant,
 };
+pub use cohort::{
+    CohortRunOutput, CohortSampleRun, build_cohort_outliers, build_de_truth, build_gene_ase_priors,
+    simulate_case_control_cohort,
+};
 pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode};
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };
 pub use haplotype::{
-    AsjTruth, EditingEnzyme, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant, RnaEditingSite,
-    SpliceOutlierTruth, TxBase,
+    AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, GeneAseTruth, Haplotype,
+    JunctionTruth, PhasedVariant, RnaEditingSite, SpliceOutlierTruth, TxBase,
 };
-pub use read_gen::{FastqRecord, SimRunOutput, TruthReadRow, simulate_run};
+pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
+pub use read_gen::{FastqRecord, SimRunOutput, TruthReadRow, simulate_run, simulate_run_with_de};
 pub use realism::{ContinuousMetricRow, DiscreteMetricRow, RealismReport, evaluate_realism};
 
 #[cfg(test)]
@@ -94,5 +101,87 @@ mod tests {
             report.all_passed,
             "all H4 realism gates must pass: {report:#?}"
         );
+    }
+
+    #[test]
+    fn toxic_pseudoexon_nmd_and_zero_psi_skip_mechanistics() {
+        let mut cfg = SimConfig::for_scenario(ScenarioPreset::LongCassetteSkip);
+        cfg.read_count = 160;
+        let out = simulate_run(&cfg, None, None).expect("cassette skip");
+        assert!(
+            !out.truth_reads.iter().any(|r| r.tx_id == "GENE1.SE1"),
+            "Psi=0 isoform GENE1.SE1 must never emit reads"
+        );
+        let cryptic_tx = out
+            .reference
+            .transcripts
+            .iter()
+            .find(|t| t.event_kind == SpliceEventKind::CrypticPseudoexon)
+            .expect("cryptic tx");
+        let seq = out.reference.chrom_seq(&cryptic_tx.chrom).expect("chrom");
+        let pe = cryptic_tx.exons[2];
+        assert_eq!(&seq[pe.start_0b + 13..pe.start_0b + 16], b"TGA");
+        assert!(
+            out.variants
+                .iter()
+                .any(|v| v.chrom == cryptic_tx.chrom && v.pos_0b == pe.start_0b - 2 && v.h1_alt),
+            "causal H1 splice variant must be stamped at pseudo_start - 2"
+        );
+        let de1 = out
+            .de_truth
+            .iter()
+            .find(|d| d.gene_id == "GENE1")
+            .expect("GENE1 DE");
+        assert!(
+            de1.has_toxic_exon && de1.log2_fc < -0.4 && de1.regime == AllelicRegime::NmdDepleted
+        );
+
+        let mut chx_cfg = cfg.clone();
+        chx_cfg.nmd_inhibition = true;
+        let chx_out = simulate_run(&chx_cfg, None, None).expect("cycloheximide run");
+        let chx_de1 = chx_out
+            .de_truth
+            .iter()
+            .find(|d| d.gene_id == "GENE1")
+            .expect("GENE1 CHX");
+        assert!(chx_de1.log2_fc.abs() < 1e-6);
+    }
+
+    #[test]
+    fn case_control_cohort_and_profile_learning_roundtrip() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_count = 120;
+        let cohort = simulate_case_control_cohort(&cfg, 2, 2).expect("cohort run");
+        assert_eq!(cohort.controls.len(), 2);
+        assert_eq!(cohort.cases.len(), 2);
+        assert_eq!(cohort.controls[0].sample_id, "CTRL_01");
+        assert_eq!(cohort.cases[0].sample_id, "CASE_01");
+
+        let learned =
+            learn_profile_from_alignments("learned-sr", &cohort.cases[0].output.alignments);
+        let toml_s = learned.to_toml_string().expect("profile toml");
+        let parsed = EmpiricalProfile::from_toml_str(&toml_s).expect("parse profile");
+        assert_eq!(parsed.read_len, 150);
+
+        let mut replay_cfg = SimConfig::for_mode(ReadMode::Sr);
+        replay_cfg.apply_profile(&parsed);
+        replay_cfg.read_count = 120;
+        let replay = simulate_run(&replay_cfg, None, None).expect("replay sim");
+        let q_orig: Vec<f64> = cohort.cases[0]
+            .output
+            .r1_fastq
+            .iter()
+            .flat_map(|r| r.qual.iter().map(|&q| f64::from(q - 33)))
+            .take(500)
+            .collect();
+        let q_rep: Vec<f64> = replay
+            .r1_fastq
+            .iter()
+            .flat_map(|r| r.qual.iter().map(|&q| f64::from(q - 33)))
+            .take(500)
+            .collect();
+        assert!(math::ks_two_sample(&q_orig, &q_rep) <= 0.10);
+        assert!(math::wasserstein_iqr_norm(&q_orig, &q_rep) <= 0.10);
+        assert!(math::jsd_bits(&parsed.indel_len_probs, &[0.74, 0.14, 0.07, 0.05]) <= 0.02);
     }
 }

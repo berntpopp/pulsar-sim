@@ -95,6 +95,7 @@ mod tests {
             asj_truth: run.asj_truth,
             junction_truth: run.junction_truth,
             outlier_truth: run.outlier_truth,
+            de_truth: run.de_truth,
         }
     }
 

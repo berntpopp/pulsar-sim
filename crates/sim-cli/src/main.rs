@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sim_core::{
-    ReadMode, ScenarioPreset, SimConfig, SimError, evaluate_realism, format_cigar, simulate_run,
+    ReadMode, ScenarioPreset, SimConfig, SimError, evaluate_realism, format_cigar,
+    learn_profile_from_alignments, simulate_case_control_cohort, simulate_run,
 };
 use sim_io::{
-    io_err, load_config_file, load_external_reference, parse_vcf_file, write_realism_outputs,
+    io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
+    read_sam_or_bam, write_cohort_outputs, write_profile_file, write_realism_outputs,
     write_simulation_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
@@ -35,6 +37,8 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
     };
     match cmd {
         "simulate" => run_simulate(&args[1..]),
+        "cohort" => run_cohort(&args[1..]),
+        "learn-profile" => run_learn_profile(&args[1..]),
         "score" => run_score(&args[1..]),
         "realism" => run_realism(&args[1..]),
         "export-fixtures" => run_export_fixtures(&args[1..]),
@@ -51,7 +55,9 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim 0.1.0\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--nmd-inhibition]\n  \
+           pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--nmd-inhibition]\n  \
+           pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
            pulsar-sim realism [--seed <u64>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
            pulsar-sim export-fixtures --out-dir <dir>",
@@ -79,6 +85,11 @@ fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
+        if flag == "--nmd-inhibition" {
+            cfg.nmd_inhibition = true;
+            idx += 1;
+            continue;
+        }
         let val = args
             .get(idx + 1)
             .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
@@ -98,27 +109,24 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
+        if flag == "--nmd-inhibition" {
+            cfg.nmd_inhibition = true;
+            idx += 1;
+            continue;
+        }
         let val = args
             .get(idx + 1)
             .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
         match flag {
             "--config" | "--scenario" | "--mode" => {}
+            "--profile" => {
+                let prof = load_profile_file(val)?;
+                cfg.apply_profile(&prof);
+            }
             "--out-dir" => cfg.out_dir = PathBuf::from(val),
-            "--threads" => {
-                cfg.threads = val
-                    .parse()
-                    .map_err(|_| SimError::InvalidInput(format!("invalid --threads '{val}'")))?;
-            }
-            "--seed" => {
-                cfg.seed = val
-                    .parse()
-                    .map_err(|_| SimError::InvalidInput(format!("invalid --seed '{val}'")))?;
-            }
-            "--reads" => {
-                cfg.read_count = val
-                    .parse()
-                    .map_err(|_| SimError::InvalidInput(format!("invalid --reads '{val}'")))?;
-            }
+            "--threads" => cfg.threads = parse_num(val, "--threads")?,
+            "--seed" => cfg.seed = parse_num(val, "--seed")?,
+            "--reads" => cfg.read_count = parse_num(val, "--reads")?,
             "--fasta" => cfg.fasta_path = Some(PathBuf::from(val)),
             "--gtf" => cfg.gtf_path = Some(PathBuf::from(val)),
             "--vcf" => cfg.vcf_path = Some(PathBuf::from(val)),
@@ -131,6 +139,83 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
         idx += 2;
     }
     Ok(())
+}
+
+fn parse_num<T: std::str::FromStr>(val: &str, flag: &str) -> Result<T, SimError> {
+    val.parse()
+        .map_err(|_| SimError::InvalidInput(format!("invalid {flag} '{val}'")))
+}
+
+fn run_cohort(args: &[String]) -> Result<String, SimError> {
+    let mut cfg = SimConfig::default();
+    let mut n_controls = 3usize;
+    let mut n_cases = 3usize;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let flag = args[idx].as_str();
+        if flag == "--nmd-inhibition" {
+            cfg.nmd_inhibition = true;
+            idx += 1;
+            continue;
+        }
+        let val = args
+            .get(idx + 1)
+            .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
+        match flag {
+            "--out-dir" => cfg.out_dir = PathBuf::from(val),
+            "--controls" => n_controls = parse_num(val, "--controls")?,
+            "--cases" => n_cases = parse_num(val, "--cases")?,
+            "--reads" => cfg.read_count = parse_num(val, "--reads")?,
+            "--seed" => cfg.seed = parse_num(val, "--seed")?,
+            "--threads" => cfg.threads = parse_num(val, "--threads")?,
+            "--mode" => cfg.read_mode = ReadMode::parse_str(val)?,
+            "--profile" => cfg.apply_profile(&load_profile_file(val)?),
+            other => {
+                return Err(SimError::InvalidInput(format!(
+                    "unknown cohort flag '{other}'"
+                )));
+            }
+        }
+        idx += 2;
+    }
+    let cohort = simulate_case_control_cohort(&cfg, n_controls, n_cases)?;
+    write_cohort_outputs(&cfg.out_dir, &cohort)?;
+    Ok(format!(
+        "simulated cohort: {} controls, {} cases in {}",
+        cohort.controls.len(),
+        cohort.cases.len(),
+        cfg.out_dir.display()
+    ))
+}
+
+fn run_learn_profile(args: &[String]) -> Result<String, SimError> {
+    let mut sam_path: Option<PathBuf> = None;
+    let mut out_path: Option<PathBuf> = None;
+    let mut name = String::from("learned-empirical-profile");
+    let mut idx = 0usize;
+    while idx < args.len() {
+        let flag = args[idx].as_str();
+        let val = args
+            .get(idx + 1)
+            .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
+        match flag {
+            "--sam" => sam_path = Some(PathBuf::from(val)),
+            "--out" => out_path = Some(PathBuf::from(val)),
+            "--name" => name.clone_from(val),
+            other => {
+                return Err(SimError::InvalidInput(format!(
+                    "unknown learn-profile flag '{other}'"
+                )));
+            }
+        }
+        idx += 2;
+    }
+    let sam = sam_path.ok_or_else(|| SimError::InvalidInput(String::from("--sam is required")))?;
+    let out = out_path.ok_or_else(|| SimError::InvalidInput(String::from("--out is required")))?;
+    let alns = read_sam_or_bam(&sam)?;
+    let prof = learn_profile_from_alignments(&name, &alns);
+    write_profile_file(&out, &prof)?;
+    prof.to_toml_string()
 }
 
 fn run_score(args: &[String]) -> Result<String, SimError> {
@@ -304,6 +389,34 @@ mod tests {
         ];
         let score_out = dispatch(&score_args).expect("cli score");
         assert!(score_out.contains("mapping_f1"));
+
+        let prof_path = out_dir.join("learned.profile.toml");
+        let learn_args = vec![
+            String::from("learn-profile"),
+            String::from("--sam"),
+            out_dir.join("truth.sam").display().to_string(),
+            String::from("--out"),
+            prof_path.display().to_string(),
+        ];
+        let learn_out = dispatch(&learn_args).expect("cli learn-profile");
+        assert!(learn_out.contains("profile_name"));
+
+        let cohort_dir = out_dir.join("cohort_out");
+        let cohort_args = vec![
+            String::from("cohort"),
+            String::from("--out-dir"),
+            cohort_dir.display().to_string(),
+            String::from("--controls"),
+            String::from("1"),
+            String::from("--cases"),
+            String::from("1"),
+            String::from("--reads"),
+            String::from("10"),
+            String::from("--profile"),
+            prof_path.display().to_string(),
+        ];
+        let cohort_out = dispatch(&cohort_args).expect("cli cohort");
+        assert!(cohort_out.contains("1 controls, 1 cases"));
         let _ = fs::remove_dir_all(&out_dir);
     }
 }
