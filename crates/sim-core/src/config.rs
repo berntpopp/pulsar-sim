@@ -1,0 +1,444 @@
+//! Configuration, presets, error types, and deterministic seed derivation for `sim-core`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+/// Errors arising during configuration validation, simulation, or scoring.
+#[derive(Debug, Error)]
+pub enum SimError {
+    /// I/O error reading or writing simulation files.
+    #[error("I/O error at {path}: {source}")]
+    Io {
+        /// Path associated with the I/O failure.
+        path: String,
+        /// Underlying OS error.
+        source: std::io::Error,
+    },
+    /// TOML or JSON serialization/deserialization error.
+    #[error("config serialization error: {0}")]
+    Serialization(String),
+    /// Invalid configuration or input data.
+    #[error("invalid simulation input: {0}")]
+    InvalidInput(String),
+    /// Internal CIGAR, coordinate, or sequence replay invariant violation.
+    #[error("truth invariant violation on read {qname}: {detail}")]
+    InvariantViolation {
+        /// Read identifier that failed self-verification.
+        qname: String,
+        /// Detailed invariant failure message.
+        detail: String,
+    },
+}
+
+/// Supported sequencing read simulation modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReadMode {
+    /// Illumina paired-end short reads (`2x150 bp` default).
+    #[default]
+    Sr,
+    /// Oxford Nanopore cDNA long reads.
+    OntCdna,
+    /// Oxford Nanopore direct RNA (`dRNA004`) long reads.
+    OntDrna,
+    /// `PacBio` `HiFi` / Kinnex full-length long reads.
+    Hifi,
+}
+
+impl ReadMode {
+    /// Parse a CLI mode string (`sr`, `ont-cdna`, `ont-drna`, `hifi`).
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "sr" => Ok(Self::Sr),
+            "ont-cdna" => Ok(Self::OntCdna),
+            "ont-drna" => Ok(Self::OntDrna),
+            "hifi" => Ok(Self::Hifi),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown read_mode '{other}', expected sr|ont-cdna|ont-drna|hifi"
+            ))),
+        }
+    }
+
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sr => "sr",
+            Self::OntCdna => "ont-cdna",
+            Self::OntDrna => "ont-drna",
+            Self::Hifi => "hifi",
+        }
+    }
+
+    /// SAM `@RG PL:` platform tag for this read mode.
+    #[must_use]
+    pub const fn sam_platform(self) -> &'static str {
+        match self {
+            Self::Sr => "ILLUMINA",
+            Self::OntCdna | Self::OntDrna => "ONT",
+            Self::Hifi => "PACBIO",
+        }
+    }
+}
+
+/// Built-in adversarial scenario presets covering `#14` and `#22`–`#30`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ScenarioPreset {
+    /// Short-read `1..=5 bp` insertions and deletions near splice junctions (`#22`).
+    ShortIndelGrid,
+    /// Discordant / large-insert paired-end mates across multi-exon genes (`#23`).
+    ShortDiscordantMates,
+    /// Strict `NM:i` vs intron `N` semantics with SNVs + indels (`#24`).
+    ShortNmSemantics,
+    /// Long-read ultra-short micro-exons (`6..=27 bp`) flanked by nearby indels (`#25`).
+    LongMicroexonIndel,
+    /// Unannotated skipped cassette exon (`Psi = 0`) vs annotated reference (`#26`).
+    LongCassetteSkip,
+    /// Rare `NAGNAG` (`+-3 bp`) tandem acceptor usage (`#27`).
+    LongNagnagRare,
+    /// Strand-specific `ADAR` (`A->G`/`T->C`) and `APOBEC` (`C->T`/`G->A`) clusters (`#28`).
+    AdarEditingStrand,
+    /// Balanced (`Beta(50,50)`) vs skewed ASE null-FDR calibration (`#29`).
+    AseFdrNull,
+    /// Dense heterozygous SNV/indel hub for MEC haplotype phasing (`#30`).
+    MecHubPhase,
+    /// Multi-sample `FRASER 2.0`-style zero-sum splicing outlier cohort (`#14`).
+    CohortOutlier,
+}
+
+impl ScenarioPreset {
+    /// All 10 canonical adversarial presets.
+    pub const ALL: [Self; 10] = [
+        Self::ShortIndelGrid,
+        Self::ShortDiscordantMates,
+        Self::ShortNmSemantics,
+        Self::LongMicroexonIndel,
+        Self::LongCassetteSkip,
+        Self::LongNagnagRare,
+        Self::AdarEditingStrand,
+        Self::AseFdrNull,
+        Self::MecHubPhase,
+        Self::CohortOutlier,
+    ];
+
+    /// Parse a preset name from CLI input.
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "short-indel-grid" => Ok(Self::ShortIndelGrid),
+            "short-discordant-mates" => Ok(Self::ShortDiscordantMates),
+            "short-nm-semantics" => Ok(Self::ShortNmSemantics),
+            "long-microexon-indel" => Ok(Self::LongMicroexonIndel),
+            "long-cassette-skip" => Ok(Self::LongCassetteSkip),
+            "long-nagnag-rare" => Ok(Self::LongNagnagRare),
+            "adar-editing-strand" => Ok(Self::AdarEditingStrand),
+            "ase-fdr-null" => Ok(Self::AseFdrNull),
+            "mec-hub-phase" => Ok(Self::MecHubPhase),
+            "cohort-outlier" => Ok(Self::CohortOutlier),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown scenario preset '{other}'"
+            ))),
+        }
+    }
+
+    /// Canonical kebab-case preset name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ShortIndelGrid => "short-indel-grid",
+            Self::ShortDiscordantMates => "short-discordant-mates",
+            Self::ShortNmSemantics => "short-nm-semantics",
+            Self::LongMicroexonIndel => "long-microexon-indel",
+            Self::LongCassetteSkip => "long-cassette-skip",
+            Self::LongNagnagRare => "long-nagnag-rare",
+            Self::AdarEditingStrand => "adar-editing-strand",
+            Self::AseFdrNull => "ase-fdr-null",
+            Self::MecHubPhase => "mec-hub-phase",
+            Self::CohortOutlier => "cohort-outlier",
+        }
+    }
+}
+
+/// Complete deterministic configuration for a `pulsar-sim` run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SimConfig {
+    /// Master deterministic PRNG seed.
+    pub seed: u64,
+    /// Number of worker threads for parallel molecule simulation.
+    pub threads: usize,
+    /// Sample identifier written to VCF and SAM headers.
+    pub sample_id: String,
+    /// Sequencing platform mode (`sr`, `ont-cdna`, `ont-drna`, `hifi`).
+    pub read_mode: ReadMode,
+    /// Optional built-in adversarial scenario preset.
+    pub scenario: Option<ScenarioPreset>,
+    /// Total number of RNA molecules (fragments or long reads) to simulate.
+    pub read_count: usize,
+    /// Read length in bases for short-read paired-end mode (`2 x read_len`).
+    pub read_len: usize,
+    /// Mean cDNA fragment length for paired-end short reads.
+    pub frag_len_mean: f64,
+    /// Standard deviation of cDNA fragment length for paired-end short reads.
+    pub frag_len_sd: f64,
+    /// Optional path to a reference FASTA file.
+    pub fasta_path: Option<PathBuf>,
+    /// Optional path to a GTF annotation file.
+    pub gtf_path: Option<PathBuf>,
+    /// Optional path to a phased VCF file.
+    pub vcf_path: Option<PathBuf>,
+    /// Output directory where FASTQ and ground-truth files are written.
+    pub out_dir: PathBuf,
+    /// Whether to generate a built-in synthetic multi-gene genome and GTF.
+    pub synthetic_genome: bool,
+    /// Number of heterozygous SNPs to synthesize when no VCF is supplied.
+    pub synthetic_snp_count: usize,
+    /// Number of heterozygous `1-5 bp` indels to synthesize when no VCF is supplied.
+    pub synthetic_indel_count: usize,
+    /// Base substitution sequencing error rate per nucleotide.
+    pub sub_rate: f64,
+    /// Base insertion sequencing error rate per nucleotide.
+    pub ins_rate: f64,
+    /// Base deletion sequencing error rate per nucleotide.
+    pub del_rate: f64,
+    /// Multiplier applied to indel error rates inside homopolymers (`>= 4 bp`).
+    pub homopolymer_indel_multiplier: f64,
+    /// Fraction of expressed transcripts exhibiting skewed allele-specific expression.
+    pub ase_skew_fraction: f64,
+    /// Number of cassette exon-skipping isoforms (`SE`) to inject.
+    pub exon_skip_count: usize,
+    /// Number of `NAGNAG` (`+-3 nt`) tandem acceptor isoforms to inject.
+    pub nagnag_count: usize,
+    /// Number of micro-exon (`6..=27 nt`) isoforms to inject.
+    pub micro_exon_count: usize,
+    /// Number of novel canonical (`A5SS`/`A3SS`/`MXE`) splice isoforms to inject.
+    pub novel_canonical_count: usize,
+    /// Number of variant-activated deep-intronic cryptic pseudoexon isoforms to inject.
+    pub cryptic_pseudoexon_count: usize,
+    /// Number of retained-intron (`RI`) isoforms to inject.
+    pub intron_retention_count: usize,
+    /// Per-base ADAR `A-to-I` (`A->G` on `+`, `T->C` on `-`) editing rate on RNA.
+    pub adar_atoi_rate: f64,
+    /// Per-base APOBEC `C-to-U` (`C->T` on `+`, `G->A` on `-`) editing rate on RNA.
+    pub apobec_ctou_rate: f64,
+    /// Emit `U` instead of `T` in FASTQ sequences for direct RNA (`ont-drna`) when enabled.
+    pub uracil_alphabet: bool,
+    /// Number of cohort samples to simulate for `FRASER 2.0`-style outlier tables.
+    pub cohort_samples: usize,
+    /// Number of outlier splice events injected across the cohort.
+    pub cohort_outlier_count: usize,
+}
+
+impl Default for SimConfig {
+    fn default() -> Self {
+        Self {
+            seed: 42,
+            threads: 1,
+            sample_id: String::from("SIM001"),
+            read_mode: ReadMode::Sr,
+            scenario: None,
+            read_count: 200,
+            read_len: 150,
+            frag_len_mean: 320.0,
+            frag_len_sd: 35.0,
+            fasta_path: None,
+            gtf_path: None,
+            vcf_path: None,
+            out_dir: PathBuf::from("sim_out"),
+            synthetic_genome: true,
+            synthetic_snp_count: 24,
+            synthetic_indel_count: 8,
+            sub_rate: 0.002,
+            ins_rate: 0.0005,
+            del_rate: 0.0005,
+            homopolymer_indel_multiplier: 3.0,
+            ase_skew_fraction: 0.30,
+            exon_skip_count: 2,
+            nagnag_count: 2,
+            micro_exon_count: 2,
+            novel_canonical_count: 2,
+            cryptic_pseudoexon_count: 2,
+            intron_retention_count: 2,
+            adar_atoi_rate: 0.015,
+            apobec_ctou_rate: 0.005,
+            uracil_alphabet: false,
+            cohort_samples: 6,
+            cohort_outlier_count: 2,
+        }
+    }
+}
+
+impl SimConfig {
+    /// Construct a preset configuration tailored to a specific `ReadMode`.
+    #[must_use]
+    pub fn for_mode(mode: ReadMode) -> Self {
+        let mut cfg = Self {
+            read_mode: mode,
+            ..Self::default()
+        };
+        match mode {
+            ReadMode::Sr => {}
+            ReadMode::OntCdna => {
+                cfg.sub_rate = 0.010;
+                cfg.ins_rate = 0.005;
+                cfg.del_rate = 0.007;
+                cfg.homopolymer_indel_multiplier = 3.5;
+            }
+            ReadMode::OntDrna => {
+                cfg.sub_rate = 0.012;
+                cfg.ins_rate = 0.006;
+                cfg.del_rate = 0.009;
+                cfg.homopolymer_indel_multiplier = 4.0;
+            }
+            ReadMode::Hifi => {
+                cfg.sub_rate = 0.001;
+                cfg.ins_rate = 0.0004;
+                cfg.del_rate = 0.0004;
+                cfg.homopolymer_indel_multiplier = 2.0;
+            }
+        }
+        cfg
+    }
+
+    /// Construct a configuration for one of the 10 built-in adversarial presets.
+    #[must_use]
+    pub fn for_scenario(preset: ScenarioPreset) -> Self {
+        let mut cfg = match preset {
+            ScenarioPreset::LongMicroexonIndel
+            | ScenarioPreset::LongCassetteSkip
+            | ScenarioPreset::LongNagnagRare => Self::for_mode(ReadMode::OntDrna),
+            _ => Self::for_mode(ReadMode::Sr),
+        };
+        cfg.scenario = Some(preset);
+        cfg.sample_id = format!("SIM_{}", preset.as_str().replace('-', "_"));
+        apply_scenario_overrides(&mut cfg, preset);
+        cfg
+    }
+
+    /// Parse and validate a `SimConfig` from a TOML string.
+    pub fn from_toml_str(raw: &str) -> Result<Self, SimError> {
+        let cfg: Self = toml::from_str(raw).map_err(|e| SimError::Serialization(e.to_string()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Serialize the configuration to a canonical TOML string.
+    pub fn to_toml_string(&self) -> Result<String, SimError> {
+        toml::to_string_pretty(self).map_err(|e| SimError::Serialization(e.to_string()))
+    }
+
+    /// Compute the hex-encoded SHA-256 digest of the serialized TOML config.
+    pub fn config_sha256(&self) -> Result<String, SimError> {
+        let serialized = self.to_toml_string()?;
+        let digest = Sha256::digest(serialized.as_bytes());
+        Ok(hex_encode(&digest))
+    }
+
+    /// Validate numerical ranges in the configuration.
+    pub fn validate(&self) -> Result<(), SimError> {
+        if self.threads == 0 || self.read_count == 0 || self.cohort_samples == 0 {
+            return Err(SimError::InvalidInput(String::from(
+                "threads, read_count, and cohort_samples must be >= 1",
+            )));
+        }
+        if self.read_len < 30 {
+            return Err(SimError::InvalidInput(String::from(
+                "read_len must be >= 30",
+            )));
+        }
+        for (name, rate) in [
+            ("sub_rate", self.sub_rate),
+            ("ins_rate", self.ins_rate),
+            ("del_rate", self.del_rate),
+            ("ase_skew_fraction", self.ase_skew_fraction),
+            ("adar_atoi_rate", self.adar_atoi_rate),
+            ("apobec_ctou_rate", self.apobec_ctou_rate),
+        ] {
+            if !(0.0..=1.0).contains(&rate) {
+                return Err(SimError::InvalidInput(format!(
+                    "{name} must be in [0.0, 1.0], got {rate}"
+                )));
+            }
+        }
+        if self.homopolymer_indel_multiplier < 0.0 {
+            return Err(SimError::InvalidInput(String::from(
+                "homopolymer_indel_multiplier must be >= 0.0",
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn apply_scenario_overrides(cfg: &mut SimConfig, preset: ScenarioPreset) {
+    match preset {
+        ScenarioPreset::ShortIndelGrid => {
+            cfg.synthetic_indel_count = 16;
+            cfg.ins_rate = 0.003;
+            cfg.del_rate = 0.003;
+        }
+        ScenarioPreset::ShortDiscordantMates => {
+            cfg.frag_len_mean = 520.0;
+            cfg.frag_len_sd = 85.0;
+        }
+        ScenarioPreset::ShortNmSemantics => {
+            cfg.synthetic_snp_count = 32;
+            cfg.synthetic_indel_count = 12;
+        }
+        ScenarioPreset::LongMicroexonIndel => {
+            cfg.micro_exon_count = 4;
+            cfg.synthetic_indel_count = 14;
+        }
+        ScenarioPreset::LongCassetteSkip => {
+            cfg.exon_skip_count = 4;
+        }
+        ScenarioPreset::LongNagnagRare => {
+            cfg.nagnag_count = 4;
+        }
+        ScenarioPreset::AdarEditingStrand => {
+            cfg.adar_atoi_rate = 0.045;
+            cfg.apobec_ctou_rate = 0.015;
+        }
+        ScenarioPreset::AseFdrNull => {
+            cfg.ase_skew_fraction = 0.0;
+        }
+        ScenarioPreset::MecHubPhase => {
+            cfg.synthetic_snp_count = 48;
+            cfg.synthetic_indel_count = 12;
+        }
+        ScenarioPreset::CohortOutlier => {
+            cfg.cohort_samples = 8;
+            cfg.cohort_outlier_count = 3;
+        }
+    }
+}
+
+/// Format a byte slice as lowercase hexadecimal.
+#[must_use]
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const LUT: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(char::from(LUT[usize::from(b >> 4)]));
+        out.push(char::from(LUT[usize::from(b & 0x0F)]));
+    }
+    out
+}
+
+/// Derive a deterministic 32-byte `ChaCha8Rng` seed from `(master_seed, stage, sample_id, item_id)`.
+#[must_use]
+pub fn derive_rng_seed(master_seed: u64, stage: &str, sample_id: &str, item_id: u64) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(master_seed.to_le_bytes());
+    hasher.update(stage.as_bytes());
+    hasher.update([0xFF]);
+    hasher.update(sample_id.as_bytes());
+    hasher.update([0xFF]);
+    hasher.update(item_id.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&digest);
+    seed
+}

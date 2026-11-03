@@ -1,0 +1,29 @@
+# External Reference & Empirical Benchmark Datasets for `pulsar-sim`
+# Downloaded files go into `data/` (gitignored). Never commit external datasets to git.
+
+[[datasets]]
+id = "geuvadis_err188383_chr22_summary"
+description = "Geuvadis lymphoblastoid cell line (HG00096 / ERR188383) Illumina 2x75/2x150 bp paired-end RNA-seq empirical fragment, Phred quality, indel, and splice motif summary statistics"
+url = "https://www.ebi.ac.uk/ena/browser/view/ERR188383"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+bytes = 0
+license = "CC0-1.0 / ENA Public Domain"
+citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531)"
+
+[[datasets]]
+id = "sgnex_hct116_drna_chr22_summary"
+description = "SG-NEx Hct116 Oxford Nanopore direct RNA (dRNA) and direct cDNA empirical read-length, 3'->5' truncation, homopolymer indel, and Phred quality summary statistics"
+url = "https://registry.opendata.aws/sg-nex-data/"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+bytes = 0
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "giab_hg002_v4_2_1_chr22_subset"
+description = "Genome in a Bottle (GIAB) HG002/NA24385 v4.2.1 benchmark phased SNV and indel density priors on GRCh38 chr22"
+url = "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/AshkenazimTrio/HG002_NA24385_son/NISTv4.2.1/GRCh38/"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+bytes = 0
+license = "CC0-1.0 (NIST Public Domain)"
+citation = "Wagner et al., Cell Genomics 2022 (doi:10.1016/j.xgen.2022.100219)"
