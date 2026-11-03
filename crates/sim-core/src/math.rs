@@ -291,7 +291,7 @@ pub fn spearman_rho(x: &[f64], y: &[f64]) -> f64 {
     }
     let denom = (vx * vy).sqrt();
     if denom <= 1e-12 {
-        1.0
+        if (vx - vy).abs() <= 1e-12 { 1.0 } else { 0.0 }
     } else {
         (cov / denom).clamp(-1.0, 1.0)
     }
@@ -301,8 +301,17 @@ fn ranks(vals: &[f64]) -> Vec<f64> {
     let mut indexed: Vec<(usize, f64)> = vals.iter().copied().enumerate().collect();
     indexed.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut out = vec![0.0; vals.len()];
-    for (rank, (orig_idx, _)) in indexed.into_iter().enumerate() {
-        out[orig_idx] = usize_to_f64(rank + 1);
+    let mut i = 0usize;
+    while i < indexed.len() {
+        let mut j = i + 1;
+        while j < indexed.len() && (indexed[j].1 - indexed[i].1).abs() <= 1e-12 {
+            j += 1;
+        }
+        let avg_rank = f64::midpoint(usize_to_f64(i + 1), usize_to_f64(j));
+        for &(orig_idx, _) in &indexed[i..j] {
+            out[orig_idx] = avg_rank;
+        }
+        i = j;
     }
     out
 }
