@@ -30,8 +30,8 @@ log() { echo "[$(date +%T)] $*"; }
 log "build pulsar-sim $(git -C "$SIM_REPO" rev-parse --short HEAD 2>/dev/null || echo rsync)"
 (cd "$SIM_REPO" && CARGO_BUILD_JOBS=$T cargo build --release -q)
 
-PIDX=${H7_PIDX:-$OUT/grch38_gencode_v46.lowmem.pidx}
-[[ -s $PIDX ]] || { log "index"; "$PULSAR" index --fasta "$D/GRCh38.fa" --gtf "$D/gencode.v46.gtf" --low-mem -o "$PIDX"; }
+PIDX=${H7_PIDX:-$OUT/grch38_gencode_v46.primary.lowmem.pidx}
+[[ -s $PIDX ]] || { log "index"; "$PULSAR" index --fasta "$D/GRCh38.fa" --gtf "$D/gencode.v46.gtf" --primary-only --low-mem -o "$PIDX"; }
 
 cat >"$OUT/design.toml" <<EOF
 depth = $DEPTH
