@@ -439,6 +439,15 @@ impl SimConfig {
     pub fn with_platform(&self, mode: ReadMode) -> Self {
         let mut p = Self::for_mode(mode);
         p.set_drna_chemistry(self.drna_chemistry);
+        // Library artifact rates: a user override on the base config wins, else the platform's.
+        let base = Self::for_mode(self.read_mode);
+        let pick = |mine: f64, base_default: f64, platform: f64| {
+            if (mine - base_default).abs() < f64::EPSILON {
+                platform
+            } else {
+                mine
+            }
+        };
         Self {
             read_mode: mode,
             strandedness: p.strandedness,
@@ -446,6 +455,12 @@ impl SimConfig {
             ins_rate: p.ins_rate,
             del_rate: p.del_rate,
             homopolymer_indel_multiplier: p.homopolymer_indel_multiplier,
+            chimera_rate: pick(self.chimera_rate, base.chimera_rate, p.chimera_rate),
+            internal_priming_rate: pick(
+                self.internal_priming_rate,
+                base.internal_priming_rate,
+                p.internal_priming_rate,
+            ),
             ..self.clone()
         }
     }
@@ -629,6 +644,7 @@ mod tests {
         // Re-targeting keeps the chosen chemistry's rates; other modes are untouched.
         let back = SimConfig::for_mode(ReadMode::Sr).with_platform(ReadMode::OntDrna);
         assert!((back.sub_rate - rna004.sub_rate).abs() < 1e-12);
+        assert!((back.chimera_rate - rna004.chimera_rate).abs() < 1e-12);
         let mut sr = SimConfig::for_mode(ReadMode::Sr);
         sr.set_drna_chemistry(DrnaChemistry::Rna002);
         assert!((sr.sub_rate - SimConfig::for_mode(ReadMode::Sr).sub_rate).abs() < 1e-12);
