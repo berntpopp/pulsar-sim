@@ -1,23 +1,38 @@
 //! Parsers and writers for FASTA, GTF, VCF, and FASTQ/FASTQ.gz files.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sim_core::{
     Chrom, Exon, FastqRecord, PhasedVariant, ReferenceData, SimError, SpliceEventKind, Strand,
-    Transcript,
+    Transcript, derive_rng_seed,
 };
 
 use crate::io_err;
 
-/// Parse a FASTA file from disk into `Vec<Chrom>`.
+/// Read a text file, transparently decompressing gzip / BGZF (detected by magic bytes).
+pub fn read_text_file(path: impl AsRef<Path>) -> Result<String, SimError> {
+    let p = path.as_ref();
+    let bytes = std::fs::read(p).map_err(|e| io_err(p, e))?;
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut out = String::new();
+        flate2::read::MultiGzDecoder::new(bytes.as_slice())
+            .read_to_string(&mut out)
+            .map_err(|e| io_err(p, e))?;
+        return Ok(out);
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| SimError::InvalidInput(format!("{} is not UTF-8 text: {e}", p.display())))
+}
+
+/// Parse a FASTA (or `.fa.gz`) file from disk into `Vec<Chrom>`.
 pub fn parse_fasta_file(path: impl AsRef<Path>) -> Result<Vec<Chrom>, SimError> {
-    let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
-    parse_fasta_str(&raw)
+    parse_fasta_str(&read_text_file(path)?)
 }
 
 /// Parse FASTA text into `Vec<Chrom>`.
@@ -68,15 +83,15 @@ pub fn write_fasta_file(path: impl AsRef<Path>, chroms: &[Chrom]) -> Result<(), 
     std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
 }
 
-/// Parse a GTF file into `Vec<Transcript>`.
+/// Parse a GTF (or `.gtf.gz`) file into `Vec<Transcript>`.
 pub fn parse_gtf_file(path: impl AsRef<Path>) -> Result<Vec<Transcript>, SimError> {
-    let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
-    parse_gtf_str(&raw)
+    parse_gtf_str(&read_text_file(path)?)
 }
 
-/// Parse GTF exon lines into `Vec<Transcript>`.
+/// Parse GTF exon lines into `Vec<Transcript>` (input transcript order, exons sorted ascending).
 pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
     let mut txs: Vec<Transcript> = Vec::new();
+    let mut by_id: HashMap<String, usize> = HashMap::new();
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -98,10 +113,10 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
             start_0b: start_1b.saturating_sub(1),
             end_0b: end_1b,
         };
-        if let Some(existing) = txs.iter_mut().find(|t| t.tx_id == tx_id) {
-            existing.exons.push(exon);
-            existing.exons.sort_by_key(|e| e.start_0b);
+        if let Some(&i) = by_id.get(&tx_id) {
+            txs[i].exons.push(exon);
         } else {
+            by_id.insert(tx_id.clone(), txs.len());
             txs.push(Transcript {
                 tx_id,
                 gene_id,
@@ -113,9 +128,13 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
                 psi_h1: 1.0,
                 psi_h2: 1.0,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: true,
             });
         }
+    }
+    for tx in &mut txs {
+        tx.exons.sort_by_key(|e| e.start_0b);
     }
     if txs.is_empty() {
         return Err(SimError::InvalidInput(String::from(
@@ -161,13 +180,16 @@ pub fn write_gtf_file(path: impl AsRef<Path>, transcripts: &[Transcript]) -> Res
     std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
 }
 
-/// Parse a phased VCF file into `Vec<PhasedVariant>`.
+/// Parse a phased VCF (or `.vcf.gz`) file into `Vec<PhasedVariant>`.
 pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimError> {
-    let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
-    parse_vcf_str(&raw)
+    parse_vcf_str(&read_text_file(path)?)
 }
 
-/// Parse phased VCF lines (`GT:PS` or `0|1` / `1|0` / `1|1`) into `Vec<PhasedVariant>`.
+/// Parse single-sample VCF lines into `Vec<PhasedVariant>`.
+///
+/// Phased `GT` (`a|b`) is honoured with its `PS`; unphased hets (`a/b`) are assigned to a
+/// haplotype by a deterministic hash of `(CHROM, POS)` and get their own phase set (`POS`).
+/// Multi-allelic records emit one variant per carried ALT; symbolic / missing alleles are skipped.
 pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -181,36 +203,71 @@ pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
                 "invalid VCF line: {trimmed}"
             )));
         }
-        if !matches!(cols[6], "PASS" | ".") {
-            continue;
+        if matches!(cols[6], "PASS" | ".") {
+            out.extend(parse_vcf_record(&cols));
         }
-        let pos_1b: usize = cols[1].parse().unwrap_or(1);
-        let sample_col = cols[9];
-        let mut parts = sample_col.split(':');
-        let gt = parts.next().unwrap_or("0|1");
-        let ps: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-        let h1_alt = gt.starts_with('1');
-        let h2_alt = gt.ends_with('1');
-        out.push(PhasedVariant {
-            chrom: String::from(cols[0]),
-            pos_0b: pos_1b.saturating_sub(1),
-            ref_bases: cols[3].as_bytes().to_vec(),
-            alt_bases: cols[4].as_bytes().to_vec(),
-            h1_alt,
-            h2_alt,
-            phase_set: ps,
-        });
     }
     Ok(out)
 }
 
+fn parse_vcf_record(cols: &[&str]) -> Vec<PhasedVariant> {
+    let pos_1b: usize = cols[1].parse().unwrap_or(1);
+    let field = |key: &str| {
+        let i = cols[8].split(':').position(|k| k == key)?;
+        cols[9].split(':').nth(i)
+    };
+    let gt = field("GT").unwrap_or("0|1");
+    let phased = !gt.contains('/');
+    let alleles: Vec<Option<usize>> = gt.split(['|', '/']).map(|a| a.parse().ok()).collect();
+    let (Some(&Some(mut a1)), Some(&Some(mut a2))) = (alleles.first(), alleles.last()) else {
+        return Vec::new();
+    };
+    let mut phase_set: u32 = field("PS").and_then(|s| s.parse().ok()).unwrap_or(1);
+    if !phased && a1 != a2 {
+        if derive_rng_seed(0, "vcf_unphased", cols[0], pos_1b as u64)[0] & 1 == 1 {
+            std::mem::swap(&mut a1, &mut a2);
+        }
+        phase_set = u32::try_from(pos_1b).unwrap_or(u32::MAX);
+    }
+    let event_id = cols[7]
+        .split(';')
+        .find_map(|kv| kv.strip_prefix("EVENT="))
+        .map(String::from);
+    let alts: Vec<&str> = cols[4].split(',').collect();
+    let mut carried = vec![a1, a2];
+    carried.dedup();
+    carried
+        .into_iter()
+        .filter(|&k| k > 0)
+        .filter_map(|k| {
+            let alt = *alts.get(k - 1)?;
+            if alt.is_empty() || alt.contains(['<', '*', '.']) {
+                return None;
+            }
+            Some(PhasedVariant {
+                chrom: String::from(cols[0]),
+                pos_0b: pos_1b.saturating_sub(1),
+                ref_bases: cols[3].as_bytes().to_vec(),
+                alt_bases: alt.as_bytes().to_vec(),
+                h1_alt: a1 == k,
+                h2_alt: a2 == k,
+                phase_set,
+                event_id: event_id.clone(),
+            })
+        })
+        .collect()
+}
+
 /// Write phased germline variants to a VCF v4.3 file (`truth_variants.vcf`).
+///
+/// Causal event variants carry the event id in both `ID` and `INFO/EVENT`.
 pub fn write_vcf_file(
     path: impl AsRef<Path>,
     sample_id: &str,
     variants: &[PhasedVariant],
 ) -> Result<(), SimError> {
     let mut out = String::from("##fileformat=VCFv4.3\n##source=pulsar-sim\n");
+    out.push_str("##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n");
     out.push_str("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n");
     out.push_str("##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n");
     let _ = writeln!(
@@ -219,9 +276,12 @@ pub fn write_vcf_file(
     );
     for v in variants {
         let gt = format!("{}|{}", u8::from(v.h1_alt), u8::from(v.h2_alt));
+        let (id, info) = v.event_id.as_ref().map_or((".", String::from(".")), |e| {
+            (e.as_str(), format!("EVENT={e}"))
+        });
         let _ = writeln!(
             out,
-            "{}\t{}\t.\t{}\t{}\t60\tPASS\t.\tGT:PS\t{}:{}",
+            "{}\t{}\t{id}\t{}\t{}\t60\tPASS\t{info}\tGT:PS\t{}:{}",
             v.chrom,
             v.pos_0b + 1,
             String::from_utf8_lossy(&v.ref_bases),

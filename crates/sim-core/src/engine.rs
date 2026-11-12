@@ -9,6 +9,8 @@ use rayon::prelude::*;
 use crate::cigar::extract_cigar_introns;
 use crate::cohort::{build_de_truth, build_junction_and_asj_tables, build_tx_sampling_cdf};
 use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
+use crate::event_apply::apply_events;
+use crate::events::{DogTruth, EventOutcome, EventTruth, finalize_events, merge_causal_variants};
 use crate::genome::{ReferenceData, build_synthetic_reference};
 use crate::haplotype::{
     DifferentialGeneTruth, GeneAseTruth, Haplotype, PhasedVariant, RnaEditingSite, TxBase,
@@ -16,7 +18,7 @@ use crate::haplotype::{
     synthesize_editing_sites, synthesize_phased_variants,
 };
 use crate::library::sequence_molecule;
-use crate::molecules::{SampledMolecule, build_pre_mrna_window, sample_molecule};
+use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
 use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_transcripts};
 use crate::sites::SiteIndex;
 
@@ -36,6 +38,8 @@ pub struct RunPlan {
     pub ase_truth: Vec<GeneAseTruth>,
     /// Per-gene expression / DE truth.
     pub de_truth: Vec<DifferentialGeneTruth>,
+    /// Applied `[[event]]` specs (truth rows, causal variants, `DoG` regions).
+    pub events: EventOutcome,
     pub(crate) prepared: Vec<PreparedTx>,
     pub(crate) cdf: Vec<f64>,
     pub(crate) site_index: SiteIndex,
@@ -64,10 +68,13 @@ pub fn plan_run(
     external_de: Option<Vec<DifferentialGeneTruth>>,
 ) -> Result<RunPlan, SimError> {
     cfg.validate()?;
-    let reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
-    let variants = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
+    let mut reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
+    let base_vars = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
+    let mut events = apply_events(cfg, &mut reference)?;
+    let variants = merge_causal_variants(base_vars, &events.causal);
     let editing_sites = synthesize_editing_sites(cfg, &reference, &variants);
-    let ase_truth = build_gene_ase_priors(cfg, &reference);
+    let mut ase_truth = build_gene_ase_priors(cfg, &reference);
+    events.override_ase(&mut ase_truth);
     let de_truth =
         external_de.unwrap_or_else(|| build_de_truth(cfg, &reference, &variants, &ase_truth));
     let site_index = SiteIndex::new(&variants, &editing_sites);
@@ -76,7 +83,9 @@ pub fn plan_run(
         build_tx_sampling_cdf(&prepared, &ase_truth, &de_truth, cfg.gc_bias_strength);
     for (p, hp) in prepared.iter_mut().zip(hap_probs) {
         p.hap_prob_h1 = hp;
+        p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
     }
+    events.set_expectations(&prepared, &cdf, &mut ase_truth);
     let chrom_idx = reference
         .chroms
         .iter()
@@ -89,6 +98,7 @@ pub fn plan_run(
         editing_sites,
         ase_truth,
         de_truth,
+        events,
         prepared,
         cdf,
         site_index,
@@ -105,6 +115,7 @@ pub struct RunTally {
     pub alignments: usize,
     editing: Vec<(usize, usize)>,
     gene_hap: HashMap<String, (usize, usize)>,
+    tx_hap: HashMap<String, (usize, usize)>,
     junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
 }
 
@@ -118,8 +129,14 @@ impl RunTally {
                     slot.0 += usize::from(edited);
                 }
             }
-            let g = self.gene_hap.entry(mol.row.gene_id.clone()).or_default();
-            bump(g, mol.row.haplotype);
+            bump(
+                hap_slot(&mut self.gene_hap, &mol.row.gene_id),
+                mol.row.haplotype,
+            );
+            bump(
+                hap_slot(&mut self.tx_hap, &mol.row.tx_id),
+                mol.row.haplotype,
+            );
             for aln in &mol.alns {
                 self.alignments += 1;
                 for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
@@ -132,6 +149,13 @@ impl RunTally {
             }
         }
     }
+}
+
+fn hap_slot<'a>(map: &'a mut HashMap<String, (usize, usize)>, key: &str) -> &'a mut (usize, usize) {
+    if !map.contains_key(key) {
+        map.insert(String::from(key), (0, 0));
+    }
+    map.entry(String::from(key)).or_default()
 }
 
 const fn bump(slot: &mut (usize, usize), hp: u8) {
@@ -155,6 +179,10 @@ pub struct RunTruth {
     pub junction_truth: Vec<crate::haplotype::JunctionTruth>,
     /// Splicing outlier truth table.
     pub outlier_truth: Vec<crate::haplotype::SpliceOutlierTruth>,
+    /// Biological event truth with observed haplotype molecule counts.
+    pub event_truth: Vec<EventTruth>,
+    /// Downstream-of-gene readthrough truth.
+    pub dog_truth: Vec<DogTruth>,
 }
 
 /// Simulate one molecule from the plan (pure function of `(cfg.seed, sample_id, mol_idx)`).
@@ -174,7 +202,10 @@ fn simulate_molecule(
         mol.mol_idx as u64,
     ));
     let pre_ptx;
-    let (active, trace) = if mol.is_pre_mrna {
+    let (active, trace) = if let Some(decay_len) = base_ptx.dog_decay_len {
+        pre_ptx = build_dog_window(cfg, base_ptx, mol, decay_len);
+        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+    } else if mol.is_pre_mrna {
         pre_ptx = build_pre_mrna_window(cfg, base_ptx, mol, chrom_seq.len());
         (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
     } else {
@@ -247,7 +278,10 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
     let (junction_truth, asj_rows) =
         build_junction_and_asj_tables(&plan.reference, &tally.junction_hap);
     let outlier_truth = build_cohort_outliers(cfg, &junction_truth);
+    let (event_truth, dog_truth) = finalize_events(&plan.events, &tally.tx_hap, &tally.gene_hap);
     RunTruth {
+        event_truth,
+        dog_truth,
         editing_sites,
         ase_truth,
         asj_truth: asj_rows,
