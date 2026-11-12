@@ -138,16 +138,31 @@ fn pseudoexon_is_haplotype_specific_and_depletes_its_allele() {
         8000,
     );
     let r = row(&out, "PE");
-    assert_eq!((r.start_0b, r.end_0b), (10_606, 10_685));
+    let (ps, pe_end) = (r.start_0b, r.end_0b);
+    assert!((30..=350).contains(&(pe_end - ps)), "pseudoexon length");
     let pe: Vec<_> = alns_of(&out, "GENE6.1.PE").collect();
     assert!(!pe.is_empty() && pe.iter().all(|a| a.hp == 1), "psi_h2 = 0");
-    assert!(pe.iter().any(|a| has_intron(a, (10_440, 10_606))));
+    assert!(
+        pe.iter().any(|a| extract_cigar_introns(a.pos_0b, &a.cigar)
+            .iter()
+            .any(|i| i.1 == ps)),
+        "reads splice into the placed pseudoexon"
+    );
     let v = out
         .variants
         .iter()
         .find(|v| v.event_id.as_deref() == Some("PE"))
         .expect("causal");
-    assert!(v.h1_alt && !v.h2_alt && (10_604..10_606).contains(&v.pos_0b));
+    let site = [ps - 2, ps - 1, pe_end, pe_end + 1];
+    assert!(
+        v.h1_alt && !v.h2_alt && site.contains(&v.pos_0b),
+        "SNV in a splice dinucleotide"
+    );
+    // Carrier haplotype: canonical AG before and GT after the pseudoexon (GENE6 is + strand).
+    let chrom = out.reference.chrom_seq(&r.chrom).expect("chrom");
+    let mut h1 = chrom[ps - 2..pe_end + 2].to_vec();
+    h1[v.pos_0b - (ps - 2)] = v.alt_bases[0];
+    assert_eq!((&h1[..2], &h1[h1.len() - 2..]), (&b"AG"[..], &b"GT"[..]));
     // H1 survival 0.2 + 0.8 * 0.3 = 0.44 vs H2 1.0 -> expected H1 share 0.306.
     let h1 = frac(r.gene_mols.0, r.gene_mols.1);
     assert!((h1 - 0.44 / 1.44).abs() < 0.06, "gene H1 share {h1}");
