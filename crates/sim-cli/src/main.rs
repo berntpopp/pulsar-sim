@@ -13,9 +13,9 @@ use sim_core::{
     plan_run, simulate_case_control_cohort, simulate_run,
 };
 use sim_io::{
-    io_err, load_config_file, load_external_reference, load_profile_file, parse_fasta_file,
-    parse_vcf_file, read_fastq_file, read_primary_alignments, read_sam_or_bam, simulate_to_dir,
-    write_cohort_outputs, write_profile_file, write_realism_outputs,
+    io_err, load_config_file, load_events_file, load_external_reference, load_profile_file,
+    parse_fasta_file, parse_vcf_file, read_fastq_file, read_primary_alignments, read_sam_or_bam,
+    simulate_to_dir, write_cohort_outputs, write_profile_file, write_realism_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
 
@@ -61,7 +61,7 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
@@ -149,6 +149,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--fasta" => cfg.fasta_path = Some(PathBuf::from(val)),
             "--gtf" => cfg.gtf_path = Some(PathBuf::from(val)),
             "--vcf" => cfg.vcf_path = Some(PathBuf::from(val)),
+            "--events" => cfg.event.extend(load_events_file(val)?),
             "--pre-mrna" => cfg.pre_mrna_fraction = parse_num(val, "--pre-mrna")?,
             "--chimera-rate" => cfg.chimera_rate = parse_num(val, "--chimera-rate")?,
             "--pcr-dup-rate" => cfg.pcr_dup_rate = parse_num(val, "--pcr-dup-rate")?,

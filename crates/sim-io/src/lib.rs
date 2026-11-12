@@ -3,6 +3,7 @@
 pub mod bam;
 pub mod parsers;
 pub mod sam_bam;
+pub mod truth_events;
 pub mod writer;
 
 use std::collections::BTreeMap;
@@ -20,13 +21,14 @@ use sim_core::{
 
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_file, parse_vcf_str, read_fastq_file, write_fasta_file, write_fastq_file,
-    write_gtf_file, write_vcf_file,
+    parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file, write_fasta_file,
+    write_fastq_file, write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
     parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
     write_sam_file,
 };
+pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv};
 pub use writer::RunWriter;
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
@@ -151,6 +153,8 @@ pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), Sim
     write_asj_tsv(&out_dir.join("truth_asj.tsv"), &run.asj_truth)?;
     write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &run.junction_truth)?;
     write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &run.outlier_truth)?;
+    write_events_tsv(&out_dir.join("truth_events.tsv"), &run.event_truth)?;
+    write_dog_tsv(&out_dir.join("truth_dog.tsv"), &run.dog_truth)?;
     write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)
 }
 

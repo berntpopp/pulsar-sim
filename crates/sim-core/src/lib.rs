@@ -4,6 +4,9 @@ pub mod cigar;
 pub mod cohort;
 pub mod config;
 pub mod engine;
+mod event_apply;
+mod event_ops;
+pub mod events;
 pub mod genome;
 pub mod haplotype;
 pub mod library;
@@ -15,6 +18,9 @@ pub mod quality;
 pub mod read_gen;
 pub mod realism;
 pub mod sites;
+
+#[cfg(test)]
+mod event_tests;
 
 pub use cigar::{
     AlignmentMeta, CigarOp, ReadBaseStep, ReplayEdit, TruthAlignment, cigar_read_len,
@@ -29,6 +35,9 @@ pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed,
 pub use engine::{
     RunPlan, RunTally, RunTruth, finalize_truth, plan_run, simulate_matched_platforms,
     simulate_run, simulate_run_with_de, stream_run,
+};
+pub use events::{
+    AltSite, DogTruth, EventKind, EventSpec, EventTruth, merge_causal_variants, parse_events_toml,
 };
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,

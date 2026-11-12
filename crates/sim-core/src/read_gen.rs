@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::cigar::{AlignmentMeta, ReadBaseStep, TruthAlignment, format_cigar};
 use crate::config::{ReadMode, SimConfig, SimError};
 use crate::engine::{RunPlan, RunTruth};
+use crate::events::{DogTruth, EventTruth};
 use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
@@ -101,6 +102,8 @@ pub struct SimRunOutput {
     pub junction_truth: Vec<JunctionTruth>,
     pub outlier_truth: Vec<SpliceOutlierTruth>,
     pub de_truth: Vec<DifferentialGeneTruth>,
+    pub event_truth: Vec<EventTruth>,
+    pub dog_truth: Vec<DogTruth>,
 }
 
 impl SimRunOutput {
@@ -126,6 +129,8 @@ impl SimRunOutput {
             junction_truth: Vec::new(),
             outlier_truth: Vec::new(),
             de_truth: plan.de_truth.clone(),
+            event_truth: Vec::new(),
+            dog_truth: Vec::new(),
         }
     }
 
@@ -144,6 +149,8 @@ impl SimRunOutput {
         self.asj_truth = truth.asj_truth;
         self.junction_truth = truth.junction_truth;
         self.outlier_truth = truth.outlier_truth;
+        self.event_truth = truth.event_truth;
+        self.dog_truth = truth.dog_truth;
     }
 }
 
@@ -158,6 +165,8 @@ pub struct PreparedTx {
     pub phase_set: u32,
     /// GC fraction of the `H1` spliced sequence (`GC` bias).
     pub gc_frac: f64,
+    /// Exponential decay length `L` of a downstream-of-gene readthrough transcript.
+    pub dog_decay_len: Option<f64>,
 }
 
 /// All records emitted for one simulated molecule.
@@ -192,6 +201,7 @@ pub(crate) fn prepare_transcripts(
                 hap_prob_h1: 0.5,
                 phase_set: u32::try_from(idx.div_euclid(2) + 1).unwrap_or(1),
                 gc_frac: trace_gc_fraction(&h1),
+                dog_decay_len: None,
             })
         })
         .collect();

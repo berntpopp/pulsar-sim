@@ -71,6 +71,7 @@ pub fn perturb_editing_false_snp(
             h1_alt: true,
             h2_alt: false,
             phase_set: 1,
+            event_id: None,
         });
     }
     out

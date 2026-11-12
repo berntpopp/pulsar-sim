@@ -124,10 +124,18 @@ fn draw_biological(
     }
 }
 
+/// Unspliced window length: `4 x frag_len_mean` for short reads, `20 kb` for long reads.
+fn window_len(cfg: &SimConfig) -> usize {
+    if cfg.read_mode == ReadMode::Sr {
+        f64_to_usize(4.0 * cfg.frag_len_mean).max(cfg.read_len * 2 + 20)
+    } else {
+        20_000
+    }
+}
+
 /// Build a bounded unspliced pre-mRNA window over the gene body (`CAMPAREE` nascent RNA model).
 ///
-/// The window (`4 x frag_len_mean` for short reads, `20 kb` for long reads) keeps per-molecule
-/// cost independent of gene length.
+/// The window keeps per-molecule cost independent of gene length.
 #[must_use]
 pub fn build_pre_mrna_window(
     cfg: &SimConfig,
@@ -142,13 +150,8 @@ pub fn build_pre_mrna_window(
         .last()
         .map_or(chrom_len, |e| e.end_0b)
         .min(chrom_len);
-    let want = if cfg.read_mode == ReadMode::Sr {
-        f64_to_usize(4.0 * cfg.frag_len_mean).max(cfg.read_len * 2 + 20)
-    } else {
-        20_000
-    };
     let span = body_end.saturating_sub(body_start);
-    let win = want.min(span);
+    let win = window_len(cfg).min(span);
     let slack = span - win;
     let start = body_start + (slack * usize::from(mol.rel_start_permille)).div_euclid(1000);
     let mut pre = base.clone();
@@ -160,6 +163,37 @@ pub fn build_pre_mrna_window(
     pre.tx.event_kind = SpliceEventKind::IntronRetention;
     pre.tx.is_annotated = false;
     pre
+}
+
+/// Place a downstream-of-gene (`DoG`) window at distance `d` past the TES, with `d` drawn from
+/// the exponential `exp(-d / L)` truncated to the readthrough region, so coverage decays as
+/// `c(d) = c_TES * exp(-d / L)` (Vilborg et al. 2015 *Mol Cell* 59:449).
+#[must_use]
+pub fn build_dog_window(
+    cfg: &SimConfig,
+    base: &PreparedTx,
+    mol: &SampledMolecule,
+    decay_len: f64,
+) -> PreparedTx {
+    let region = base.tx.exons.first().copied().unwrap_or(Exon {
+        start_0b: 0,
+        end_0b: 0,
+    });
+    let win = window_len(cfg).min(region.len());
+    let slack = region.len() - win;
+    let u = (f64::from(mol.rel_start_permille) + 0.5) / 1001.0;
+    let tail = 1.0 - (-usize_to_f64(slack) / decay_len).exp();
+    let d = f64_to_usize(-decay_len * (1.0 - u * tail).ln()).min(slack);
+    let start = match base.tx.strand {
+        Strand::Plus => region.start_0b + d,
+        Strand::Minus => region.end_0b - d - win,
+    };
+    let mut dog = base.clone();
+    dog.tx.exons = vec![Exon {
+        start_0b: start,
+        end_0b: start + win,
+    }];
+    dog
 }
 
 /// Append a platform adapter + chimeric partner as soft-clipped bases (`Badread`/`TKSM` model):

@@ -185,14 +185,13 @@ fn build_toxic_de_row(
     let fc = f64::midpoint(surv_h1, surv_h2).max(0.05);
     let log2_fc = fc.log2();
     let case_tpm = control_tpm * fc;
+    let span =
+        c_tx.exons.first().map_or(0, |e| e.start_0b)..c_tx.exons.last().map_or(0, |e| e.end_0b);
+    let event_var = variants
+        .iter()
+        .find(|v| v.event_id.is_some() && v.chrom == ase.chrom && span.contains(&v.pos_0b));
     let expected_pos = c_tx.exons.get(2).map(|e| e.start_0b.saturating_sub(2));
-    let causal_variant_pos_0b = expected_pos
-        .filter(|&pos| {
-            variants
-                .iter()
-                .any(|v| v.chrom == ase.chrom && v.pos_0b == pos && v.h1_alt)
-        })
-        .or(expected_pos);
+    let causal_variant_pos_0b = event_var.map(|v| v.pos_0b).or(expected_pos);
 
     DifferentialGeneTruth {
         gene_id: ase.gene_id.clone(),
@@ -319,7 +318,8 @@ pub fn build_tx_sampling_cdf(
                 .get(p.tx.gene_id.as_str())
                 .map_or((0.0, 0.0), |g| tx_haplotype_weights(&p.tx, g));
             let m = gc_survival_multiplier(p.gc_frac, gc_bias_strength);
-            (w1 * m, w2 * m)
+            let (s1, s2) = p.tx.hap_survival;
+            (w1 * m * s1, w2 * m * s2)
         })
         .collect();
     let total: f64 = raw.iter().map(|(w1, w2)| w1 + w2).sum();
