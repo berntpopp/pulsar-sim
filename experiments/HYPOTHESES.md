@@ -82,3 +82,15 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
     --fasta GRCh38.fa --gtf gencode.v46.gtf --vcf HG002_GRCh38_v4.2.1_phased.vcf.gz \
     --reads 1000000 --threads 16 --gzip --no-sam --seed 42 --sample-id HG002_SIM --out-dir simwg/sr_1m
   ```
+
+---
+
+## `H7` — Real-Genome Rare-Disease Cohort: PULSAR + pulsar-analyses vs Simulated Truth
+
+- **Hypothesis:** On GRCh38 + GENCODE v46 with the GIAB HG002 genotype, a 24-sample NB cohort (20 controls, 4 cases; 3 latent factors, 2 batches, Student-t5 residuals, injected expression/splicing outliers) in which each case carries a private heterozygous deep-intronic pseudoexon (donor-gain model) and a private PTC, PULSAR run exactly as `pulsar-analyses` runs it (no truth VCF, `--primary-only --low-mem`) reproduces true junction and gene counts, and `discover_deep_intronic.py` recovers the private pseudoexons in their carriers.
+- **Quantitative Gates:** (1) per-sample annotated-junction recall >= 0.95 and split-count Pearson(log1p) >= 0.95; (2) novel pseudoexon junction recall >= 0.8; (3) `discover_deep_intronic.py` pseudoexon recall >= 0.75 at 10M fragments, precision >= 0.5.
+- **Verification Command (bih-hpc):**
+  ```bash
+  python3 -I scripts/cluster/pick_event_genes.py gencode.v46.gtf <1M-run>/truth_de.tsv 4 > events_cases.toml
+  sbatch scripts/cluster/h7_cohort_benchmark.sh events_cases.toml 24 4 10000000
+  ```
