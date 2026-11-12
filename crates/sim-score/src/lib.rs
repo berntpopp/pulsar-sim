@@ -11,7 +11,7 @@ pub use perturb::{
 };
 
 use serde::{Deserialize, Serialize};
-use sim_core::math::{auprc, spearman_rho, usize_to_f64};
+use sim_core::math::{spearman_rho, usize_to_f64};
 use sim_core::{
     CigarOp, PhasedVariant, RnaEditingSite, SimError, TruthAlignment, extract_cigar_introns,
 };
@@ -34,12 +34,14 @@ pub struct ScoreReport {
     pub junction_f1_0bp: f64,
     /// Splice junction discovery F1 at tolerant `+-10 bp` coordinate tolerance.
     pub junction_f1_10bp: f64,
-    /// Germline SNV F1 score.
-    pub snp_f1: f64,
-    /// Germline short-indel F1 score.
-    pub indel_f1: f64,
-    /// False-positive germline SNP rate at strand-aware RNA editing sites (`ADAR`/`APOBEC`).
-    pub editing_fpr: f64,
+    /// Germline SNV F1 of the candidate VCF (`null` when no `--vcf` was scored).
+    pub snp_f1: Option<f64>,
+    /// Germline short-indel F1 of the candidate VCF (`null` when no `--vcf` was scored).
+    pub indel_f1: Option<f64>,
+    /// Fraction of truth CIGAR indels reproduced by the candidate alignments.
+    pub cigar_indel_recall: f64,
+    /// False-positive SNP rate at RNA editing sites (`null` when no `--vcf` was scored).
+    pub editing_fpr: Option<f64>,
     /// Haplotype phasing switch error rate across phase blocks (`0.0` when exact).
     pub mec_switch_error: f64,
     /// Phase block N50 span in reference bases.
@@ -48,8 +50,6 @@ pub struct ScoreReport {
     pub ase_spearman_r: f64,
     /// F1 score for allele-specific junction (`ASJ`) shifts.
     pub asj_f1: f64,
-    /// Area Under the Precision-Recall Curve (`AUPRC`) for cohort splicing outliers.
-    pub cohort_outlier_auprc: f64,
 }
 
 /// Score a candidate SAM/BAM file (and optional VCF) against a simulation truth directory on disk.
@@ -60,11 +60,8 @@ pub fn score_from_paths(
 ) -> Result<ScoreReport, SimError> {
     let truth = load_truth_bundle(truth_dir)?;
     let cand_alns = read_sam_or_bam(cand_sam)?;
-    let cand_vars = match cand_vcf {
-        Some(vp) => parse_vcf_file(vp)?,
-        None => truth.variants.clone(),
-    };
-    Ok(score_bundle(&truth, &cand_alns, &cand_vars))
+    let cand_vars = cand_vcf.map(parse_vcf_file).transpose()?;
+    Ok(score_bundle(&truth, &cand_alns, cand_vars.as_deref()))
 }
 
 /// Write a `ScoreReport` as formatted JSON to `out_path`.
@@ -80,25 +77,29 @@ pub fn write_score_report(
     std::fs::write(out_path.as_ref(), text).map_err(|e| io_err(out_path, e))
 }
 
-/// Evaluate candidate alignments and variants in memory against a `LoadedTruthBundle`.
+/// Evaluate candidate alignments (and an optional candidate VCF) against a `LoadedTruthBundle`.
+///
+/// Without a candidate VCF, variant metrics are `None`; read-haplotype inference for phasing and
+/// ASE then uses the truth heterozygous sites (an alignment-level, not a caller-level, measure).
 #[must_use]
 pub fn score_bundle(
     truth: &LoadedTruthBundle,
     cand_alns: &[TruthAlignment],
-    cand_vars: &[PhasedVariant],
+    cand_vars: Option<&[PhasedVariant]>,
 ) -> ScoreReport {
     let mapped_cand = build_mapped_lookup(cand_alns);
-    let vars_by_chrom = build_vars_by_chrom(cand_vars);
+    let vars_by_chrom = build_vars_by_chrom(cand_vars.unwrap_or(&truth.variants));
     let (mapping_precision, mapping_recall, mapping_f1, base_cigar_accuracy, edit_diff) =
         eval_mapping_and_cigar(&truth.alignments, &mapped_cand);
     let (exact_junc_f1, tolerant_junc_f1) = eval_junctions(&truth.alignments, cand_alns);
-    let (snp_f1, indel_f1) =
-        eval_variants(&truth.variants, cand_vars, &truth.alignments, &mapped_cand);
-    let editing_fpr = eval_editing_fpr(&truth.editing_sites, cand_vars);
+    let (snp_f1, indel_f1) = cand_vars
+        .map(|cv| eval_variants(&truth.variants, cv))
+        .unzip();
+    let cigar_indel_recall = cigar_indel_recall(&truth.alignments, &mapped_cand);
+    let editing_fpr = cand_vars.map(|cv| eval_editing_fpr(&truth.editing_sites, cv));
     let (mec_switch_error, phase_block_n50) =
         eval_phasing(&truth.alignments, cand_alns, &mapped_cand, &vars_by_chrom);
     let (ase_spearman_r, asj_f1) = eval_ase_and_asj(truth, cand_alns, &vars_by_chrom);
-    let cohort_outlier_auprc = eval_outlier_auprc(truth, cand_alns);
 
     ScoreReport {
         mapping_precision,
@@ -110,12 +111,12 @@ pub fn score_bundle(
         junction_f1_10bp: tolerant_junc_f1,
         snp_f1,
         indel_f1,
+        cigar_indel_recall,
         editing_fpr,
         mec_switch_error,
         phase_block_n50,
         ase_spearman_r,
         asj_f1,
-        cohort_outlier_auprc,
     }
 }
 
@@ -270,20 +271,14 @@ fn count_matched_introns(
         .count()
 }
 
-fn eval_variants(
-    truth_vars: &[PhasedVariant],
-    cand_vars: &[PhasedVariant],
-    truth_alns: &[TruthAlignment],
-    mapped_cand: &AlnMap<'_>,
-) -> (f64, f64) {
+fn eval_variants(truth_vars: &[PhasedVariant], cand_vars: &[PhasedVariant]) -> (f64, f64) {
     let t_snps: Vec<&PhasedVariant> = truth_vars.iter().filter(|v| v.is_snv()).collect();
     let c_snps: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| v.is_snv()).collect();
     let t_indels: Vec<&PhasedVariant> = truth_vars.iter().filter(|v| !v.is_snv()).collect();
     let c_indels: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| !v.is_snv()).collect();
-    let cigar_ratio = cigar_indel_recall(truth_alns, mapped_cand);
     (
         variant_subset_f1(&t_snps, &c_snps),
-        variant_subset_f1(&t_indels, &c_indels) * cigar_ratio,
+        variant_subset_f1(&t_indels, &c_indels),
     )
 }
 
@@ -618,39 +613,6 @@ fn eval_asj_f1_internal(
         usize_to_f64(tp) / usize_to_f64(cand_sum.max(1)),
         usize_to_f64(tp) / usize_to_f64(truth_sum.max(1)),
     )
-}
-
-fn eval_outlier_auprc(truth: &LoadedTruthBundle, cand: &[TruthAlignment]) -> f64 {
-    let (t_juncs, c_juncs) = (unique_introns(&truth.alignments), unique_introns(cand));
-    let junc_rec = if t_juncs.is_empty() {
-        1.0
-    } else {
-        usize_to_f64(count_matched_introns(&t_juncs, &c_juncs, 10)) / usize_to_f64(t_juncs.len())
-    };
-    let pairs: Vec<(f64, bool)> = truth
-        .outlier_truth
-        .iter()
-        .map(|o| {
-            let base = o.delta_psi.abs() / o.nmd_attenuation.max(0.1);
-            let in_t = t_juncs.iter().any(|(c, s, e)| {
-                c == &o.chrom
-                    && s.abs_diff(o.intron_start_0b) <= 10
-                    && e.abs_diff(o.intron_end_0b) <= 10
-            });
-            let in_c = c_juncs.iter().any(|(c, s, e)| {
-                c == &o.chrom
-                    && s.abs_diff(o.intron_start_0b) <= 10
-                    && e.abs_diff(o.intron_end_0b) <= 10
-            });
-            let weight = if in_t {
-                if in_c { 1.0 } else { 0.0 }
-            } else {
-                junc_rec
-            };
-            (base * weight, o.is_outlier)
-        })
-        .collect();
-    auprc(&pairs)
 }
 
 fn f1_from_pr(p: f64, r: f64) -> f64 {
