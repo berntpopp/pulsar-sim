@@ -46,3 +46,34 @@ Alignment (CTRL_01 / CASE_01): mapping F1 0.984 / 0.985, exact junction F1 0.991
 PULSAR judges splice motifs on the reference sequence. A donor created by a deep-intronic variant is non-canonical on the reference (`AT`, `TT`, `GG`; also the minor-canonical `GC`), so its reads are not reported even with 105 supporting reads, and the canonical partner junction is under-counted (55/99). Because `discover_deep_intronic.py` requires both pseudoexon junctions with >= 3 split reads, donor-gain pseudoexons — a common deep-intronic mechanism (e.g. CFTR c.3718-2477C>T; TIMMDC1 c.596+2146A>G instead strengthens a cryptic exon with reference motifs) — are structurally undetectable in the `pulsar-analyses` configuration used on the 1,243-sample cohort (no per-sample VCF). Options: accept non-canonical novel junctions above a read-support threshold (STAR-style), pass the sample VCF so motifs are evaluated on the haplotype, or let the discovery script report one-sided pseudoexons with partner-junction rescue.
 
 Depth caveat: three of the four pseudoexons had only 1–4 junction reads at 10M fragments (pseudoexon isoform at psi 0.5 x NMD escape 0.3 in modestly expressed genes); CASE_02 alone is decisive.
+
+## Re-run with fixed PULSAR and pulsar-analyses (2026-11-12, job 31117586)
+
+Inputs: the same simulated cohort (`h7_cohort/sim`, identical reads and truth) and the same index. Software:
+- PULSAR `integration/h5-h7`, which merges `fix/long-short-reads` f5ab8a7 and `fix/variant-created-junctions` 8302536.
+- pulsar-analyses `fix/deep-intronic-stats` 67b4076, which adds per-sample PSI, a robust z-score, one-sided evidence, and accepts one variant-created (reference-non-canonical) site per pseudoexon.
+
+Command:
+
+```bash
+H7_OUT=<scratch>/h7_fixed H7_PIDX=<old pidx> H7_PULSAR=<integration build> H7_ANALYSES=<analyses fix> H7_NO_BUILD=1 sbatch scripts/cluster/h7_cohort_benchmark.sh events_cases.toml 24 4 10000000
+```
+
+Run time was 1 h 48 min.
+
+| Gate | Threshold | Before | After | Verdict |
+|---|---|---|---|---|
+| annotated junction recall (median of 24) | >= 0.95 | 0.985 | 0.985 (min 0.980) | PASS |
+| split-count Pearson log1p (median) | >= 0.95 | 0.976 | 0.976 | PASS |
+| novel pseudoexon junction recall | >= 0.8 | 0.50 (4/8) | **0.75 (6/8)** | FAIL (just under) |
+| `discover_deep_intronic.py` pseudoexon recall | >= 0.75 | 0.00 (0/4) | **0.50 (2/4)** | FAIL |
+| `discover_deep_intronic.py` precision | >= 0.5 | — (0 calls) | **0.67 (2/3)** | PASS |
+
+Calls:
+- **CASE_02, TLDC2:** both junctions found, with 55 + 45 split reads; z = 7.0; flagged `two_sided;ref_noncanonical`.
+- **CASE_01, KLHL3:** found as `one_sided;ref_noncanonical` with 4 + 2 reads; z = 19.5.
+- **False positive:** ASAH2 in CTRL_11, `one_sided` with 3 + 1 reads.
+
+What blocks the remaining gates:
+- **CASE_03 and CASE_04 cannot be recovered at this depth.** Their variant-created junctions have just one truth read each. No aligner found them in H10 (STAR, HISAT2, subjunc, PULSAR), and the discovery script needs at least 3 reads. The cases were designed with TPM 34–187 genes, but the pseudoexon's NMD-reduced share leaves only 1–2 reads at 10M fragments. So a recall of 0.75 is not reachable without more depth or more highly expressed targets. The gate is left as pre-declared.
+- **PULSAR still under-counts pseudoexon junctions,** both the created donor and its canonical partner, compared with STAR and HISAT2 (H10). Closing that gap is the next PULSAR improvement for this screen.
