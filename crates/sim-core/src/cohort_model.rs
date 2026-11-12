@@ -134,9 +134,14 @@ impl Default for CohortDesign {
 impl CohortDesign {
     /// Parse and validate a design from TOML.
     pub fn from_toml_str(raw: &str) -> Result<Self, SimError> {
-        let d: Self = toml::from_str(raw).map_err(|e| SimError::Serialization(e.to_string()))?;
+        let d = Self::parse_toml_str(raw)?;
         d.validate()?;
         Ok(d)
+    }
+
+    /// Parse without validating, so CLI overrides (`--samples`, `--cases`) apply first.
+    pub fn parse_toml_str(raw: &str) -> Result<Self, SimError> {
+        toml::from_str(raw).map_err(|e| SimError::Serialization(e.to_string()))
     }
 
     /// Serialize to TOML (written to `cohort/design.toml` for provenance).
