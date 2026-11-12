@@ -6,13 +6,20 @@ use rand::Rng;
 use crate::config::{ReadMode, SimConfig};
 use crate::genome::Strand;
 use crate::haplotype::TxBase;
-use crate::math::{f64_to_usize, sample_beta, sample_drna_truncation_fraction, usize_to_f64};
-use crate::read_gen::ReadArtifact;
+use crate::math::{
+    f64_to_usize, sample_beta, sample_drna_truncation_fraction, sample_lognormal, usize_to_f64,
+};
+use crate::read_gen::{ReadArtifact, is_rna004};
 
 /// Internal-priming window (`>= 6` consecutive A or `> 60%` A in 20 nt, transcript sense).
 const PRIME_WINDOW: usize = 20;
 /// Minimum emitted long-read length in bases.
 const MIN_LONG_READ: usize = 60;
+
+/// RNA004 3'-anchored survival length `X ~ LogNormal(mu, sigma)` in nt (read span =
+/// `min(available, X)`), matched to the Kaplan-Meier estimate on transcript-assigned reads of the
+/// pooled same-lab HAC runs (`h4c_cov.py --km`, H4c `C1`): long transcripts are truncated more.
+const RNA004_SURVIVAL_LN: (f64, f64) = (7.475, 1.114);
 
 /// Selected genome-ordered trace slice `[start, end)` for one long read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +33,7 @@ pub(crate) struct LongSpan {
 
 /// 5' truncation fraction removed from the 3'-anchored molecule.
 ///
-/// `ont-drna`: 3'->5' pore/degradation mixture. `ont-cdna`: RT drop-off mixture (75% near
+/// `ont-drna` (RNA002; RNA004 uses `RNA004_SURVIVAL_LN`): 3'->5' pore/degradation mixture. `ont-cdna`: RT drop-off mixture (75% near
 /// full-length). `hifi`: FLNC reads are ~92% full-length. `ponytail:` cDNA/HiFi mixtures are
 /// hand-set (no transcript-assigned local data); fit against `realism` read-length rows.
 fn sample_truncation<R: Rng + ?Sized>(rng: &mut R, mode: ReadMode) -> f64 {
@@ -109,9 +116,16 @@ pub(crate) fn select_long_read_span<R: Rng + ?Sized>(
             f64_to_usize(usize_to_f64(len) * rng.gen_range(0.2..0.8)).max(MIN_LONG_READ.min(len));
         artifact = ReadArtifact::KinnexTruncated;
     }
-    let trunc = sample_truncation(rng, cfg.read_mode);
-    let keep =
-        f64_to_usize((1.0 - trunc) * usize_to_f64(avail)).clamp(MIN_LONG_READ.min(avail), avail);
+    let keep = if is_rna004(cfg) {
+        f64_to_usize(sample_lognormal(
+            rng,
+            RNA004_SURVIVAL_LN.0,
+            RNA004_SURVIVAL_LN.1,
+        ))
+    } else {
+        f64_to_usize((1.0 - sample_truncation(rng, cfg.read_mode)) * usize_to_f64(avail))
+    }
+    .clamp(MIN_LONG_READ.min(avail), avail);
     let uncovered = 1.0 - usize_to_f64(keep) / usize_to_f64(len.max(1));
     let trunc_permille = u16::try_from(f64_to_usize((uncovered * 1000.0).round())).unwrap_or(0);
     let (start, end) = match strand {
@@ -177,6 +191,19 @@ mod tests {
             assert_eq!(span.artifact, ReadArtifact::InternalPriming);
             assert!(is_a_rich(&seq[span.end - PRIME_WINDOW..span.end]));
         }
+    }
+
+    #[test]
+    fn rna004_truncates_long_transcripts_more() {
+        let cfg = SimConfig::for_mode(ReadMode::OntDrna);
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let mut full_fraction = |repeats: usize| {
+            let tr = trace_of(&b"ACGT".repeat(repeats));
+            (0..400)
+                .filter(|_| select_long_read_span(&mut rng, &cfg, &tr, Strand::Plus).start == 0)
+                .count()
+        };
+        assert!(full_fraction(100) > 2 * full_fraction(2000)); // 400 nt vs 8 kb
     }
 
     #[test]
