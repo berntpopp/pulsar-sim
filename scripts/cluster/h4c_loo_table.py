@@ -12,9 +12,10 @@ import os
 import sys
 from statistics import fmean
 
-CHAIN = [("c2", "base"), ("c3b", "c2"), ("c3a", "c3b"), ("c1", "c3a")]
+CHAIN = [("c2", "base"), ("c3b", "c2"), ("c3a", "c3b"), ("c1", "c3a"), ("c3bonly", "base")]
 TARGET = {"c2": ["quality_last_10pct_cycles"], "c3b": ["mismatch_rate_per_read", "indel_rate_per_read"],
-          "c3a": ["mismatch_rate_per_read", "indel_rate_per_read"], "c1": ["read_length_bp"]}
+          "c3a": ["mismatch_rate_per_read", "indel_rate_per_read"],
+          "c3bonly": ["mismatch_rate_per_read", "indel_rate_per_read"], "c1": ["read_length_bp"]}
 FOLDS = {"1": ["loo_floor_ont-drna_2_vs_1", "loo_floor_ont-drna_U_vs_1"],
          "2": ["ont-drna_fit_vs_rna004_hg002_rep2", "loo_floor_ont-drna_U_vs_2"],
          "U": ["ont-drna_fit_vs_rna004_uhrr", "ont-drna_rna004_hg002_rep2_vs_rna004_uhrr"]}
@@ -59,7 +60,7 @@ def gate(res, child, parent):
 
 def main():
     raw, h4b = sys.argv[1], sys.argv[2]
-    variants = [v for v in ("base", "c2", "c3b", "c3a", "c1")
+    variants = [v for v in ("base", "c2", "c3b", "c3a", "c1", "c3bonly")
                 if os.path.exists(os.path.join(raw, f"H4c_{v}_vs_1.json"))]
     res = {v: {f: rows(os.path.join(raw, f"H4c_{v}_vs_{f}.json")) for f in FOLDS} for v in variants}
     floor = {f: {m: [fmean(c) for c in zip(*(rows(os.path.join(h4b, f"H4b_{p}.json"))[m] for p in ps))]

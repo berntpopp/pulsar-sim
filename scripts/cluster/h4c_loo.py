@@ -45,6 +45,8 @@ def main():
     for name, subs in patches.items():
         path = f"{src}/crates/sim-core/src/{name}.rs"
         text = open(path).read()
+        if name == "quality" and "RNA004_EDGE" not in text:
+            continue  # pre-C2 copula: keep the committed profile
         for pattern, repl in subs:
             text, n = re.subn(pattern, lambda _: repl, text, count=1, flags=re.S)
             if n:
