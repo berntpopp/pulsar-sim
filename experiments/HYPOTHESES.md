@@ -114,3 +114,23 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   ```bash
   scripts/cluster_run.sh --cpus 16 --mem 32G --time 1:00:00 -- bash -c 'cargo build --release -q && scripts/cluster/h9_event_matrix.sh'
   ```
+
+---
+
+## `H10` — Head-to-Head vs Established Aligners on Ground Truth
+
+- **Hypothesis:** on identical pulsar-sim truth (GRCh38 + GENCODE v46 + GIAB HG002, seed 42), PULSAR `0.17.0` matches established tools run in their documented RNA-seq mode with matched threads (16): STAR 2.7.11b (GTF sjdb index, per-sample `--twopassMode Basic`), HISAT2 2.2.1 (`--ss`/`--exon` index), subjunc 2.1.1 and Salmon 1.10.3 (decoy-aware, gene-level) for short reads; minimap2 2.31 (`splice -uf -k14` dRNA, `splice` cDNA, `splice:hq -uf` HiFi, all with GENCODE `--junc-bed`) for long reads. Fix branches `fix/variant-created-junctions` (`8302536`) and `fix/long-short-reads` (`f5ab8a7`) are benchmarked alongside `main` (`5707f5d`).
+- **Data:** 200k reads/pairs per platform (SR PE 2x150 dUTP, SR SE, SR PE 2x250, ONT dRNA RNA004, ONT cDNA, HiFi), plus H7 cohort `CTRL_01`, `CASE_01..04` (10M pairs each).
+- **Quantitative Gates (declared before any H10 number was seen; PULSAR = `main` unless stated):**
+  1. **SR mapping:** PULSAR `mapping_f1` >= best competitor - 0.01 on `sr_pe`, `sr_se` and every H7 sample.
+  2. **Long-read mapping:** PULSAR `mapping_f1` >= minimap2 - 0.02 on `ont_drna`, `ont_cdna`, `hifi`.
+  3. **Variant-created junctions:** pooled fragment recall of the variant-created pseudoexon junctions in `CASE_01..04` >= best competitor (reported for `main` and `fix/variant-created-junctions`).
+  4. **Gene counts:** median Pearson log1p of PULSAR `--out-counts` vs `truth_counts` over the 5 H7 samples >= best competitor (featureCounts on each BAM, Salmon) - 0.01.
+  5. **Indels:** PULSAR `cigar_indel_recall` >= best competitor - 0.02 on `sr_pe` and H7 `CTRL_01`; >15 bp recall reported, not gated.
+  6. **Cost:** PULSAR wall time and peak RSS <= STAR's on every H7 sample (10M pairs, 16 threads).
+  7. **2x250:** `fix/long-short-reads` completes `sr_pe250` with `mapping_f1` >= best competitor - 0.01.
+- **Verification Command (bih-hpc):**
+  ```bash
+  # copy competitor_bench.sh, h10_tools.py, h8_indel_diag.py to $SCRATCH/competitor_bench/scripts first
+  $SCRATCH/competitor_bench/scripts/competitor_bench.sh submit
+  ```
