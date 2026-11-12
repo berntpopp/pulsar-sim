@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cohort_outliers::{SplicingOutlier, inject_expression_outliers, plan_splicing_outliers};
 use crate::config::{SimConfig, SimError, derive_rng_seed};
+use crate::events::{EventSpec, validate_specs};
 use crate::expression::{
     ExprUnits, ExpressionPlan, TpmTable, baseline_expression, gene_mean_effective_length,
     sample_de_log2_fc,
@@ -74,6 +75,34 @@ pub struct CohortDesign {
     pub splicing_delta_min: f64,
     /// Maximum `|Delta Psi|`.
     pub splicing_delta_max: f64,
+    /// Proband-private events (`[[sample_event]]`), each applied to one sample only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sample_event: Vec<SampleEvent>,
+}
+
+/// `[[sample_event]]`: an `[[event]]` (same fields) plus the `sample` id it applies to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SampleEvent {
+    /// Target sample id (`CTRL_NN` / `CASE_NN`).
+    pub sample: String,
+    /// The private event.
+    #[serde(flatten)]
+    pub event: EventSpec,
+}
+
+// Manual impl: `#[serde(flatten)]` would silently drop misspelt event fields.
+impl<'de> Deserialize<'de> for SampleEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let mut table = toml::Table::deserialize(d)?;
+        let Some(toml::Value::String(sample)) = table.remove("sample") else {
+            return Err(D::Error::custom(
+                "[[sample_event]] needs sample = \"<sample_id>\"",
+            ));
+        };
+        let event = table.try_into().map_err(D::Error::custom)?;
+        Ok(Self { sample, event })
+    }
 }
 
 impl Default for CohortDesign {
@@ -97,6 +126,7 @@ impl Default for CohortDesign {
             splicing_outlier_freq: 1e-3,
             splicing_delta_min: 0.2,
             splicing_delta_max: 0.8,
+            sample_event: Vec::new(),
         }
     }
 }
@@ -148,7 +178,52 @@ impl CohortDesign {
         {
             return bad("need 0 < splicing_delta_min <= splicing_delta_max <= 1");
         }
-        Ok(())
+        self.validate_sample_events()
+    }
+
+    /// Sample ids in output order (`CTRL_01..`, then `CASE_01..`).
+    #[must_use]
+    pub fn sample_ids(&self) -> Vec<String> {
+        let n_ctrl = self.samples.saturating_sub(self.cases);
+        (0..self.samples)
+            .map(|i| match i.checked_sub(n_ctrl) {
+                Some(c) => format!("CASE_{:02}", c + 1),
+                None => format!("CTRL_{:02}", i + 1),
+            })
+            .collect()
+    }
+
+    /// Private event specs of `sample_id` in file order.
+    #[must_use]
+    pub fn private_events(&self, sample_id: &str) -> Vec<EventSpec> {
+        self.sample_event
+            .iter()
+            .filter(|e| e.sample == sample_id)
+            .map(|e| e.event.clone())
+            .collect()
+    }
+
+    /// Private events must target existing samples; ids must be unique across `shared` + private.
+    pub fn validate_sample_events_against(&self, shared: &[EventSpec]) -> Result<(), SimError> {
+        let all: Vec<EventSpec> = shared
+            .iter()
+            .cloned()
+            .chain(self.sample_event.iter().map(|e| e.event.clone()))
+            .collect();
+        validate_specs(&all)
+    }
+
+    fn validate_sample_events(&self) -> Result<(), SimError> {
+        let ids = self.sample_ids();
+        if let Some(e) = self.sample_event.iter().find(|e| !ids.contains(&e.sample)) {
+            return Err(SimError::InvalidInput(format!(
+                "cohort design: [[sample_event]] '{}' targets unknown sample '{}' (samples: {})",
+                e.event.id,
+                e.sample,
+                ids.join(", ")
+            )));
+        }
+        self.validate_sample_events_against(&[])
     }
 }
 
@@ -273,6 +348,7 @@ pub fn plan_cohort(
     table: Option<&TpmTable>,
 ) -> Result<CohortPlan, SimError> {
     design.validate()?;
+    design.validate_sample_events_against(&cfg.event)?;
     let (tpm, base_tx_scale) = baseline_expression(cfg, reference, table);
     let eff = gene_mean_effective_length(cfg, reference, &base_tx_scale);
     let genes = draw_genes(cfg, design, &tpm, &eff);
@@ -346,14 +422,12 @@ fn draw_genes(
 
 fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
     let n_ctrl = design.samples - design.cases;
-    (0..design.samples)
-        .map(|i| {
+    design
+        .sample_ids()
+        .into_iter()
+        .enumerate()
+        .map(|(i, sample_id)| {
             let is_case = i >= n_ctrl;
-            let sample_id = if is_case {
-                format!("CASE_{:02}", i - n_ctrl + 1)
-            } else {
-                format!("CTRL_{:02}", i + 1)
-            };
             let mut rng =
                 ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_sample", &sample_id, 0));
             let library_size = sample_normal(&mut rng, design.depth.ln(), design.depth_sdlog).exp();

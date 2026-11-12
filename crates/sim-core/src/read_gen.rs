@@ -184,6 +184,25 @@ pub struct MoleculeResult {
     pub edited_site_hits: Vec<(usize, bool)>,
 }
 
+/// Prepare `reference.transcripts[idx]` (`None` when either haplotype is shorter than 40 bp).
+pub(crate) fn prepare_one(
+    reference: &ReferenceData,
+    idx: usize,
+    sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
+) -> Option<PreparedTx> {
+    let tx = reference.transcripts.get(idx)?;
+    let seq = reference.chrom_seq(&tx.chrom)?;
+    let h1 = build_haplotype_transcript(tx, seq, Haplotype::H1, sites);
+    let h2_len = build_haplotype_transcript(tx, seq, Haplotype::H2, sites).len();
+    (h1.len() >= 40 && h2_len >= 40).then(|| PreparedTx {
+        tx: tx.clone(),
+        hap_prob_h1: 0.5,
+        phase_set: u32::try_from(idx.div_euclid(2) + 1).unwrap_or(1),
+        gc_frac: trace_gc_fraction(&h1),
+        dog_decay_len: None,
+    })
+}
+
 pub(crate) fn prepare_transcripts(
     reference: &ReferenceData,
     sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
@@ -192,18 +211,7 @@ pub(crate) fn prepare_transcripts(
         .transcripts
         .par_iter()
         .enumerate()
-        .map(|(idx, tx)| {
-            let seq = reference.chrom_seq(&tx.chrom)?;
-            let h1 = build_haplotype_transcript(tx, seq, Haplotype::H1, sites);
-            let h2_len = build_haplotype_transcript(tx, seq, Haplotype::H2, sites).len();
-            (h1.len() >= 40 && h2_len >= 40).then(|| PreparedTx {
-                tx: tx.clone(),
-                hap_prob_h1: 0.5,
-                phase_set: u32::try_from(idx.div_euclid(2) + 1).unwrap_or(1),
-                gc_frac: trace_gc_fraction(&h1),
-                dog_decay_len: None,
-            })
-        })
+        .map(|(idx, _)| prepare_one(reference, idx, sites))
         .collect();
     let out: Vec<PreparedTx> = prepared.into_iter().flatten().collect();
     if out.is_empty() {

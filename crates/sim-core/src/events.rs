@@ -165,6 +165,10 @@ pub fn validate_specs(specs: &[EventSpec]) -> Result<(), SimError> {
     Ok(())
 }
 
+fn cat<T: Clone>(a: &[T], b: Vec<T>) -> Vec<T> {
+    a.iter().cloned().chain(b).collect()
+}
+
 /// Ground-truth row of `truth_events.tsv`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventTruth {
@@ -243,6 +247,16 @@ pub struct EventOutcome {
 }
 
 impl EventOutcome {
+    /// `self` followed by `other` (shared events, then a sample's private events).
+    pub(crate) fn extended(&self, other: Self) -> Self {
+        Self {
+            truth: cat(&self.truth, other.truth),
+            dog: cat(&self.dog, other.dog),
+            causal: cat(&self.causal, other.causal),
+            ase: cat(&self.ase, other.ase),
+        }
+    }
+
     /// Apply gene `pi` overrides to the drawn ASE priors.
     pub(crate) fn override_ase(&self, ase: &mut [GeneAseTruth]) {
         for (gene, pi, regime) in &self.ase {
