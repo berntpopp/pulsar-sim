@@ -87,3 +87,34 @@ pub fn write_dog_tsv(path: &Path, rows: &[DogTruth]) -> Result<(), SimError> {
     }
     fs::write(path, out).map_err(|e| io_err(path, e))
 }
+
+/// `cohort/truth_sample_events.tsv` body: `(sample_id, row)` pairs of proband-private events as
+/// simulated in that sample (`observed_aaf` = carrier-haplotype share of in-scope molecules).
+pub(crate) fn sample_events_tsv(rows: &[(String, EventTruth)]) -> String {
+    let mut out = String::from(
+        "sample_id\tevent_id\tkind\tgene_id\tchrom\tstart_0b\tend_0b\thaplotype\texpected_aaf\texpected_obs_share\tobs_mols_h1\tobs_mols_h2\tobserved_aaf\tgene_mols_h1\tgene_mols_h2\n",
+    );
+    for (sample, r) in rows {
+        let (o1, o2) = r.obs_mols;
+        let carrier = if r.haplotype == 2 { o2 } else { o1 };
+        let observed = (o1 + o2 > 0)
+            .then(|| sim_core::math::usize_to_f64(carrier) / sim_core::math::usize_to_f64(o1 + o2));
+        let _ = writeln!(
+            out,
+            "{sample}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{o1}\t{o2}\t{}\t{}\t{}",
+            r.event_id,
+            r.kind.as_str(),
+            r.gene_id,
+            r.chrom,
+            r.start_0b,
+            r.end_0b,
+            r.haplotype,
+            opt(r.expected_aaf),
+            opt(r.expected_obs_share),
+            opt(observed),
+            r.gene_mols.0,
+            r.gene_mols.1
+        );
+    }
+    out
+}

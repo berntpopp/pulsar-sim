@@ -2,6 +2,8 @@
 
 pub mod bam;
 pub mod cohort_io;
+#[cfg(test)]
+mod cohort_private_tests;
 pub mod parsers;
 pub mod sam_bam;
 pub mod truth_events;
@@ -14,10 +16,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sim_core::{
-    AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, GeneAseTruth,
-    JunctionTruth, PhasedVariant, RealismReport, ReferenceData, RnaEditingSite, RunPlan, RunTally,
-    RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
-    TruthAlignment, finalize_truth, stream_run,
+    AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
+    GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, ReferenceData, RnaEditingSite,
+    RunPlan, RunTally, RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind,
+    SpliceOutlierTruth, Strand, TruthAlignment, finalize_truth, stream_run,
 };
 
 pub use cohort_io::{load_cohort_design, parse_tpm_table, simulate_cohort_to_dir};
@@ -131,16 +133,17 @@ pub fn write_simulation_outputs(
 
 /// Stream a run straight to disk: bounded memory regardless of `read_count`.
 pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
-    let (manifest, _) = stream_sample_to_dir(cfg, plan, true)?;
+    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true)?;
     Ok(manifest)
 }
 
-/// Stream one sample to `cfg.out_dir`; returns the manifest and the streamed truth tally.
+/// Stream one sample to `cfg.out_dir`; returns the manifest, the streamed truth tally, and the
+/// finalised event truth rows.
 pub(crate) fn stream_sample_to_dir(
     cfg: &SimConfig,
     plan: &RunPlan,
     standalone: bool,
-) -> Result<(ProvenanceManifest, RunTally), SimError> {
+) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
     let mut writer = RunWriter::create(cfg, &plan.reference)?;
     let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
     let digests = writer.finish()?;
@@ -151,7 +154,7 @@ pub(crate) fn stream_sample_to_dir(
     let de = standalone.then_some(plan.de_truth.as_slice());
     write_tables(cfg, &plan.variants, &truth, de)?;
     let manifest = write_sidecars(cfg, digests, tally.alignments)?;
-    Ok((manifest, tally))
+    Ok((manifest, tally, truth.event_truth))
 }
 
 /// Write reference, annotation, and all non-read truth tables for a run.
