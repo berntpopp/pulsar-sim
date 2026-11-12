@@ -111,7 +111,7 @@ impl EmpiricalProfile {
                 sub_rate: 0.000_5,
                 ins_rate: 0.000_56,
                 del_rate: 0.000_29,
-                homopolymer_indel_multiplier: 40.6,
+                homopolymer_indel_multiplier: 11.2,
                 polya_mean_len: 16.0,
                 ..base
             },

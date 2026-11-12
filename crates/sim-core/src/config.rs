@@ -407,13 +407,14 @@ impl SimConfig {
             // PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (minimap2 `splice:hq`,
             // GRCh38, 30k fit-half reads): 0.106% mismatches of which ~0.06% are HG002 germline
             // (`ponytail:` estimate, not masked with a VCF), 0.056% ins, 0.162% del events;
-            // p_del at hp 1..>=6 = 0.029/0.15/0.32/0.55/0.81/1.45% (linear LSQ multiplier 40.6 on
-            // the hp-1 rate); 2.1% supplementary/primary (residual Kinnex concatemers / chimeras).
+            // p_del at hp 1..>=6 = 0.029/0.15/0.32/0.55/0.81/1.45%. The linear multiplier is set to
+            // 11.2 so the MEAN del rate matches (LSQ on the curve, 40.6, gave 5x too many indels
+            // in H4; the hp >= 6 tail is under-modelled); 2.1% supplementary/primary.
             ReadMode::Hifi => {
                 cfg.sub_rate = 0.000_5;
                 cfg.ins_rate = 0.000_56;
                 cfg.del_rate = 0.000_29;
-                cfg.homopolymer_indel_multiplier = 40.6;
+                cfg.homopolymer_indel_multiplier = 11.2;
                 cfg.chimera_rate = 0.021;
             }
         }
