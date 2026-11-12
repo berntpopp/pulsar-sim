@@ -34,7 +34,8 @@ pub use cigar::{
 };
 pub use cohort::{build_de_truth, build_gene_ase_priors};
 pub use cohort_model::{
-    CohortDesign, CohortGene, CohortPlan, CohortSample, ExpressionOutlier, Residuals, plan_cohort,
+    CohortDesign, CohortGene, CohortPlan, CohortSample, ExpressionOutlier, Residuals, SampleEvent,
+    plan_cohort,
 };
 pub use cohort_outliers::SplicingOutlier;
 pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode};

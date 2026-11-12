@@ -211,3 +211,45 @@ fn outlier_truth_only_references_simulated_samples_and_genes() {
     let again = plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
     assert_eq!(cohort, again, "cohort plan must be deterministic");
 }
+
+#[test]
+fn sample_event_validation_rejects_unknown_samples_ids_and_fields() {
+    let ev = |sample: &str, id: &str, extra: &str| {
+        format!(
+            "samples = 3\ncases = 1\n[[sample_event]]\nsample = \"{sample}\"\nid = \"{id}\"\n\
+             kind = \"ptc_nmd\"\ngene = \"GENE3\"\n{extra}"
+        )
+    };
+    let ok = CohortDesign::from_toml_str(&ev("CASE_01", "P", "")).expect("valid");
+    assert_eq!(ok.private_events("CASE_01").len(), 1);
+    assert_eq!(ok.private_events("CTRL_01").len(), 0);
+    let err = CohortDesign::from_toml_str(&ev("CASE_02", "P", "")).expect_err("unknown sample");
+    assert!(
+        err.to_string().contains("unknown sample 'CASE_02'"),
+        "{err}"
+    );
+    assert!(CohortDesign::from_toml_str(&ev("CASE_01", "P", "nmd_escap = 0.2\n")).is_err());
+    let dup = format!(
+        "{}[[sample_event]]\nsample = \"CTRL_01\"\nid = \"P\"\nkind = \"monoallelic\"\ngene = \"GENE2\"\n",
+        ev("CASE_01", "P", "")
+    );
+    assert!(
+        CohortDesign::from_toml_str(&dup).is_err(),
+        "duplicate private id"
+    );
+    // Private ids must not collide with shared `[[event]]` ids either.
+    let cfg = SimConfig {
+        event: crate::events::parse_events_toml(
+            "[[event]]\nid = \"P\"\nkind = \"monoallelic\"\ngene = \"GENE2\"\n",
+        )
+        .expect("events"),
+        ..SimConfig::default()
+    };
+    let plan = plan_run(&cfg, None, None, None).expect("plan");
+    assert!(plan_cohort(&cfg, &ok, &plan.reference, None).is_err());
+    assert!(
+        ok.to_toml_string()
+            .expect("toml")
+            .contains("[[sample_event]]")
+    );
+}

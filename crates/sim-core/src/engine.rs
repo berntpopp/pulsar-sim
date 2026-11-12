@@ -10,7 +10,9 @@ use crate::cigar::extract_cigar_introns;
 use crate::cohort::{build_de_truth, build_junction_and_asj_tables, build_tx_sampling_cdf};
 use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
 use crate::event_apply::apply_events;
-use crate::events::{DogTruth, EventOutcome, EventTruth, finalize_events, merge_causal_variants};
+use crate::events::{
+    DogTruth, EventOutcome, EventSpec, EventTruth, finalize_events, merge_causal_variants,
+};
 use crate::expression::{ExprUnits, ExpressionPlan, TpmTable, baseline_expression};
 use crate::genome::{ReferenceData, build_synthetic_reference};
 use crate::haplotype::{
@@ -20,7 +22,7 @@ use crate::haplotype::{
 };
 use crate::library::sequence_molecule;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
-use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_transcripts};
+use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_one, prepare_transcripts};
 use crate::sites::SiteIndex;
 
 /// Molecules simulated per ordered parallel chunk (bounds peak memory independent of `read_count`).
@@ -73,6 +75,111 @@ impl RunPlan {
         self.cdf = cdf;
         self.events
             .set_expectations(&self.prepared, &self.cdf, &mut self.ase_truth);
+    }
+}
+
+impl RunPlan {
+    /// Fork a plan with `specs` (a sample's private `[[event]]`s) applied on top of this plan's
+    /// events. The chromosome sequences are *moved* into the fork (no genome copy) and must be
+    /// returned with [`RunPlan::rejoin`]; transcripts untouched by the private events and their
+    /// causal variants reuse their prepared entries. Call [`RunPlan::set_expression`] before
+    /// streaming the fork.
+    pub fn fork_with_events(
+        &mut self,
+        cfg: &SimConfig,
+        specs: &[EventSpec],
+    ) -> Result<Self, SimError> {
+        let mut reference = ReferenceData {
+            chroms: std::mem::take(&mut self.reference.chroms),
+            transcripts: self.reference.transcripts.clone(),
+        };
+        let ev_cfg = SimConfig {
+            event: specs.to_vec(),
+            ..cfg.clone()
+        };
+        let private = match apply_events(&ev_cfg, &mut reference) {
+            Ok(p) => p,
+            Err(e) => {
+                self.reference.chroms = reference.chroms;
+                return Err(e);
+            }
+        };
+        let variants = merge_causal_variants(self.variants.clone(), &private.causal);
+        let hit = |chrom: &str, pos: usize| {
+            private
+                .causal
+                .iter()
+                .any(|c| c.chrom == chrom && c.pos_0b == pos)
+        };
+        let editing_sites: Vec<RnaEditingSite> = self
+            .editing_sites
+            .iter()
+            .filter(|e| !hit(&e.chrom, e.pos_0b))
+            .cloned()
+            .collect();
+        let site_index = SiteIndex::new(&variants, &editing_sites);
+        let mut ase_truth = self.ase_truth.clone();
+        private.override_ase(&mut ase_truth);
+        let sites = (&*variants, &*editing_sites, &site_index);
+        let mut prepared = self.reprepare(&reference, &private.causal, sites);
+        let events = self.events.extended(private);
+        for p in &mut prepared {
+            p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
+        }
+        Ok(Self {
+            reference,
+            variants,
+            editing_sites,
+            ase_truth,
+            de_truth: self.de_truth.clone(),
+            events,
+            prepared,
+            cdf: Vec::new(),
+            site_index,
+            chrom_idx: self.chrom_idx.clone(),
+        })
+    }
+
+    /// Take back the chromosome sequences lent to a [`RunPlan::fork_with_events`] fork.
+    pub fn rejoin(&mut self, fork: Self) {
+        self.reference.chroms = fork.reference.chroms;
+    }
+
+    /// Prepared transcripts for a forked `reference`: reuse entries whose transcript is unchanged
+    /// and does not overlap a new causal variant; prepare the rest.
+    fn reprepare(
+        &self,
+        reference: &ReferenceData,
+        causal: &[PhasedVariant],
+        sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
+    ) -> Vec<PreparedTx> {
+        let shared: HashMap<&str, &PreparedTx> = self
+            .prepared
+            .iter()
+            .map(|p| (p.tx.tx_id.as_str(), p))
+            .collect();
+        let touched = |tx: &crate::genome::Transcript| {
+            let (start, end) = (
+                tx.exons.first().map_or(0, |e| e.start_0b),
+                tx.exons.last().map_or(0, |e| e.end_0b),
+            );
+            causal
+                .iter()
+                .any(|c| c.chrom == tx.chrom && c.pos_0b < end && start < c.pos_0b + c.ref_len())
+        };
+        reference
+            .transcripts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tx)| {
+                let same = self.reference.transcripts.get(idx) == Some(tx) && !touched(tx);
+                if same {
+                    shared.get(tx.tx_id.as_str()).map(|p| (*p).clone())
+                } else {
+                    prepare_one(reference, idx, sites)
+                }
+            })
+            .collect()
     }
 }
 
