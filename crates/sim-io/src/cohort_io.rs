@@ -5,8 +5,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use sim_core::{CohortDesign, CohortPlan, RunPlan, SimConfig, SimError, TpmTable};
+use sim_core::{
+    CohortDesign, CohortPlan, EventTruth, RunPlan, RunTally, SimConfig, SimError, TpmTable,
+};
 
+use crate::truth_events::sample_events_tsv;
 use crate::{io_err, stream_sample_to_dir, write_reference_files};
 
 /// Load and validate a `cohort.toml` design.
@@ -81,10 +84,10 @@ pub fn simulate_cohort_to_dir(
         junctions: vec![vec![0; n]; cohort.splicing_outliers.len()],
         molecules: vec![0; n],
     };
+    let mut private_rows = Vec::new();
     for i in 0..n {
-        let s_cfg = cohort.sample_config(cfg, i);
-        plan.set_expression(&s_cfg, &cohort.sample_expression(i));
-        let (_, tally) = stream_sample_to_dir(&s_cfg, plan, false)?;
+        let (tally, rows) = simulate_sample(cfg, plan, cohort, i)?;
+        private_rows.extend(rows);
         for (g, gene) in cohort.genes.iter().enumerate() {
             real.counts[g][i] = tally.gene_molecules(&gene.gene_id);
         }
@@ -94,6 +97,10 @@ pub fn simulate_cohort_to_dir(
         }
         real.molecules[i] = tally.molecules;
     }
+    write(
+        &root.join("truth_sample_events.tsv"),
+        &sample_events_tsv(&private_rows),
+    )?;
     write(&root.join("design.toml"), &cohort.design.to_toml_string()?)?;
     write(&root.join("samples.tsv"), &samples_tsv(cohort, &real))?;
     write(&root.join("truth_counts.tsv"), &counts_tsv(cohort, &real))?;
@@ -106,6 +113,35 @@ pub fn simulate_cohort_to_dir(
         &root.join("truth_splicing_outliers.tsv"),
         &splicing_outliers_tsv(cohort, &real),
     )
+}
+
+/// Stream sample `i`: the shared plan, or (with `[[sample_event]]`s) a fork carrying them.
+/// Returns the tally and the sample's private event truth rows.
+fn simulate_sample(
+    cfg: &SimConfig,
+    plan: &mut RunPlan,
+    cohort: &CohortPlan,
+    i: usize,
+) -> Result<(RunTally, Vec<(String, EventTruth)>), SimError> {
+    let s_cfg = cohort.sample_config(cfg, i);
+    let expr = cohort.sample_expression(i);
+    let specs = cohort.design.private_events(&s_cfg.sample_id);
+    if specs.is_empty() {
+        plan.set_expression(&s_cfg, &expr);
+        let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false)?;
+        return Ok((tally, Vec::new()));
+    }
+    let mut fork = plan.fork_with_events(&s_cfg, &specs)?;
+    fork.set_expression(&s_cfg, &expr);
+    let run = stream_sample_to_dir(&s_cfg, &fork, false);
+    plan.rejoin(fork);
+    let (_, tally, truth) = run?;
+    let rows = truth
+        .into_iter()
+        .filter(|r| specs.iter().any(|s| s.id == r.event_id))
+        .map(|r| (s_cfg.sample_id.clone(), r))
+        .collect();
+    Ok((tally, rows))
 }
 
 fn write(path: &Path, body: &str) -> Result<(), SimError> {
