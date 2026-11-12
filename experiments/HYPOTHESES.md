@@ -94,3 +94,14 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   python3 -I scripts/cluster/pick_event_genes.py gencode.v46.gtf <1M-run>/truth_de.tsv 4 > events_cases.toml
   sbatch scripts/cluster/h7_cohort_benchmark.sh events_cases.toml 24 4 10000000
   ```
+
+---
+
+## `H8` — CIGAR Indel Recall: Scoring Artefact vs Real Aligner Misses
+
+- **Hypothesis:** PULSAR's low `cigar_indel_recall` (0.72 on H7 `CTRL_01`) is partly a scorer artefact: equivalent placements of an indel inside a homopolymer/tandem repeat more than 10 bp from the truth placement are counted as misses.
+- **Quantitative Gate:** classify every missed truth indel (unmapped/elsewhere, soft-clip, repeat shift, equivalent score, near junction, genuine miss) on a >= 500k-pair subsample; if repeat shifts are >= 10 % of misses, make the scorer representation-invariant and report old/new recall for PULSAR and minimap2 `-ax sr`.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  sbatch -p short -c 8 --mem 32G -t 2:00:00 scripts/cluster/h8_indel_diag.sh
+  ```
