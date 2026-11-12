@@ -93,7 +93,7 @@ impl std::fmt::Debug for RunWriter {
     }
 }
 
-const TRUTH_READS_HEADER: &str = "qname\tsample_id\tgene_id\ttx_id\tchrom\tstrand\thaplotype\tphase_set\tr1_pos_0b\tr1_cigar\tr1_nm\tr2_pos_0b\tr2_cigar\tr2_nm\tevent_kind\tedited_loci_count\ttrunc_permille\n";
+const TRUTH_READS_HEADER: &str = "qname\tsample_id\tgene_id\ttx_id\tchrom\tstrand\thaplotype\tphase_set\tr1_pos_0b\tr1_cigar\tr1_nm\tr2_pos_0b\tr2_cigar\tr2_nm\tevent_kind\tedited_loci_count\ttrunc_permille\tartifact\n";
 
 impl RunWriter {
     /// Create `R1.fq[.gz]`, `R2.fq[.gz]` (paired short reads), `truth.bam`, optional `truth.sam`.
@@ -214,7 +214,7 @@ fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
         .map_or_else(|| String::from("*"), |p| p.to_string());
     let _ = writeln!(
         out,
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         r.qname,
         r.sample_id,
         r.gene_id,
@@ -231,6 +231,7 @@ fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
         r.r2_nm,
         r.event_kind.as_str(),
         r.edited_loci_count,
-        r.trunc_permille
+        r.trunc_permille,
+        r.artifact.as_str()
     );
 }

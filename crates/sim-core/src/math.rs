@@ -4,8 +4,6 @@ use std::cmp::Ordering;
 
 use rand::Rng;
 
-use crate::config::ReadMode;
-
 /// Convert a bounded `usize` count or coordinate to `f64`.
 #[must_use]
 #[allow(
@@ -132,10 +130,11 @@ pub fn sample_beta_binomial<R: Rng + ?Sized>(rng: &mut R, n: usize, pi: f64, rho
 
 /// Sample ONT direct RNA (`dRNA`) 3'->5' truncation fraction in `[0.0, 0.85]`.
 ///
-/// Models a two-component mixture: 45% near-full-length transcripts (`Beta(1.2, 8.5)`)
-/// and 55% 3'-anchored pore/degradation truncations (`Beta(2.2, 2.8)`).
+/// Models a two-component mixture (weights tuned against SG-NEx `K562_directRNA_replicate6`
+/// read lengths on chr22): 70% near-full-length transcripts (`Beta(1.2, 8.5)`)
+/// and 30% 3'-anchored pore/degradation truncations (`Beta(2.2, 2.8)`).
 pub fn sample_drna_truncation_fraction<R: Rng + ?Sized>(rng: &mut R) -> f64 {
-    if rng.gen_bool(0.45) {
+    if rng.gen_bool(0.70) {
         sample_beta(rng, 1.2, 8.5).clamp(0.0, 0.85)
     } else {
         sample_beta(rng, 2.2, 2.8).clamp(0.0, 0.85)
@@ -159,24 +158,6 @@ pub fn sample_empirical_indel_len<R: Rng + ?Sized>(rng: &mut R) -> usize {
     } else {
         4
     }
-}
-
-/// Sample a Phred+33 ASCII quality byte (`'!'..='J'`) conditioned on `ReadMode` and cycle position.
-pub fn sample_phred_ascii<R: Rng + ?Sized>(
-    rng: &mut R,
-    mode: ReadMode,
-    pos: usize,
-    len: usize,
-) -> u8 {
-    let rel = usize_to_f64(pos) / usize_to_f64(len.max(1));
-    let q_float = match mode {
-        ReadMode::Sr => sample_normal(rng, 35.5 - 3.5 * rel * rel, 2.2),
-        ReadMode::OntDrna => sample_normal(rng, 18.5, 3.1),
-        ReadMode::OntCdna => sample_normal(rng, 19.5, 3.0),
-        ReadMode::Hifi => sample_normal(rng, 38.0, 1.5),
-    };
-    let q = u8::try_from(f64_to_usize(q_float.round()).clamp(8, 41)).unwrap_or(35);
-    q + 33
 }
 
 /// Compute the two-sample Kolmogorov-Smirnov distance `D_KS = sup_x |F_sim(x) - F_real(x)|`.
@@ -210,7 +191,7 @@ pub fn ks_two_sample(sim: &[f64], real: &[f64]) -> f64 {
     max_d
 }
 
-/// Compute IQR-normalized 1-Wasserstein distance `W_1(sim, real) / IQR(real)`.
+/// Compute IQR-normalized 1-Wasserstein distance `W_1(sim, real) / IQR(real)` (range if `IQR = 0`).
 #[must_use]
 pub fn wasserstein_iqr_norm(sim: &[f64], real: &[f64]) -> f64 {
     if sim.is_empty() || real.is_empty() {
@@ -229,8 +210,14 @@ pub fn wasserstein_iqr_norm(sim: &[f64], real: &[f64]) -> f64 {
         w1_sum += (qa - qb).abs();
     }
     let w1 = w1_sum / usize_to_f64(steps);
-    let iqr = (quantile_sorted(&b, 0.75) - quantile_sorted(&b, 0.25)).max(1e-6);
-    w1 / iqr
+    let iqr = quantile_sorted(&b, 0.75) - quantile_sorted(&b, 0.25);
+    // Degenerate IQR (e.g. HiFi Q93 plateau): normalise by the real range instead.
+    let scale = if iqr > 1e-9 {
+        iqr
+    } else {
+        b[b.len() - 1] - b[0]
+    };
+    w1 / scale.max(1e-6)
 }
 
 fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {

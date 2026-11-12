@@ -12,11 +12,9 @@ use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
     RnaEditingSite, SpliceOutlierTruth, TxBase, build_haplotype_transcript,
 };
-use crate::math::{
-    f64_to_usize, sample_drna_truncation_fraction, sample_empirical_indel_len, sample_lognormal,
-    sample_phred_ascii, sample_polya_len, usize_to_f64,
-};
+use crate::math::{sample_empirical_indel_len, sample_polya_len};
 use crate::molecules::trace_gc_fraction;
+use crate::quality::{phred_error_prob, sample_quality_track};
 use crate::sites::SiteIndex;
 
 /// Single FASTQ read record.
@@ -50,6 +48,42 @@ pub struct TruthReadRow {
     pub event_kind: SpliceEventKind,
     pub edited_loci_count: usize,
     pub trunc_permille: u16,
+    /// Library/sequencing artifact injected into this molecule (`none` if clean).
+    pub artifact: ReadArtifact,
+}
+
+/// Library-prep / sequencing artifact recorded per molecule in `truth_reads.tsv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadArtifact {
+    /// Clean molecule.
+    #[default]
+    None,
+    /// Illumina insert shorter than the read: adapter (+ poly-G) soft-clipped at the 3' end.
+    AdapterReadthrough,
+    /// dUTP second-strand leakage: a reverse-stranded library fragment read sense.
+    Antisense,
+    /// Oligo-dT internal priming: read 3' end placed at an A-rich transcript stretch.
+    InternalPriming,
+    /// Ligation chimera / dRNA internal adapter / Kinnex unsplit segment (soft-clipped partner).
+    Chimera,
+    /// Kinnex/MAS-seq truncated array: segment lost its 3' end and poly(A).
+    KinnexTruncated,
+}
+
+impl ReadArtifact {
+    /// Canonical `snake_case` label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::AdapterReadthrough => "adapter_readthrough",
+            Self::Antisense => "antisense",
+            Self::InternalPriming => "internal_priming",
+            Self::Chimera => "chimera",
+            Self::KinnexTruncated => "kinnex_truncated",
+        }
+    }
 }
 
 /// Complete output bundle produced by a `pulsar-sim` simulation run.
@@ -197,10 +231,10 @@ pub(crate) fn build_pair_truth_row(
     cfg: &SimConfig,
     p_tx: &PreparedTx,
     mate_pair: (&TruthAlignment, Option<&TruthAlignment>),
-    meta: (Haplotype, usize, u16),
+    meta: (Haplotype, usize, u16, ReadArtifact),
 ) -> TruthReadRow {
     let (first_aln, second_aln) = mate_pair;
-    let (hap, edited_loci_count, trunc_permille) = meta;
+    let (hap, edited_loci_count, trunc_permille, artifact) = meta;
     TruthReadRow {
         qname: String::from(qname),
         sample_id: cfg.sample_id.clone(),
@@ -219,33 +253,8 @@ pub(crate) fn build_pair_truth_row(
         event_kind: p_tx.tx.event_kind,
         edited_loci_count,
         trunc_permille,
+        artifact,
     }
-}
-
-pub(crate) fn select_long_read_span<R: Rng + ?Sized>(
-    rng: &mut R,
-    mode: ReadMode,
-    tx_len: usize,
-    strand: Strand,
-) -> (usize, usize, u16) {
-    if mode == ReadMode::OntDrna {
-        let trunc_frac = sample_drna_truncation_fraction(rng);
-        let keep_len = f64_to_usize((1.0 - trunc_frac) * usize_to_f64(tx_len)).clamp(60, tx_len);
-        let actual_trunc = 1.0 - (usize_to_f64(keep_len) / usize_to_f64(tx_len));
-        let permille = u16::try_from(f64_to_usize((actual_trunc * 1000.0).round())).unwrap_or(0);
-        return match strand {
-            Strand::Plus => (tx_len - keep_len, tx_len, permille),
-            Strand::Minus => (0, keep_len, permille),
-        };
-    }
-    let target = f64_to_usize(sample_lognormal(rng, 6.25, 0.25)).clamp(80, tx_len);
-    let max_start = tx_len.saturating_sub(target);
-    let start = if max_start == 0 {
-        0
-    } else {
-        rng.gen_range(0..=max_start)
-    };
-    (start, start + target, 0)
 }
 
 pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
@@ -257,7 +266,8 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
     let polya_len = sample_polya_len(rng).min(24);
     let qual = match mode {
         ReadMode::OntDrna | ReadMode::OntCdna => b'5',
-        ReadMode::Sr | ReadMode::Hifi => b'I',
+        ReadMode::Sr => b'I',
+        ReadMode::Hifi => b'~',
     };
     let tail_step = |base: u8| ReadBaseStep {
         ref_pos_0b: None,
@@ -276,17 +286,24 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
     }
 }
 
+/// Apply per-base sequencing errors to a haplotype slice; returns genome-ordered read steps.
+///
+/// `read = (slice, reverse, mate2)`: `reverse` reads right-to-left in genome order (cycle 0 is the
+/// last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn from the
+/// emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
 pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
-    read: (&[TxBase], bool),
+    read: (&[TxBase], bool, bool),
     editing_sites: &[RnaEditingSite],
     ed_hits: &mut Vec<(usize, bool)>,
 ) -> Vec<ReadBaseStep> {
-    // `reverse`: the read is sequenced right-to-left in genome order, so cycle 0 is the last base.
-    let (slice, reverse) = read;
-    let mut out = Vec::with_capacity(slice.len() + 8);
+    let (slice, reverse, mate2) = read;
     let total = slice.len();
+    let track = sample_quality_track(rng, cfg, mate2, total);
+    let scale = per_read_error_scale(rng, cfg.read_mode);
+    let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
+    let mut out = Vec::with_capacity(total + 8);
     let mut skip_del = 0usize;
     for (idx, item) in slice.iter().enumerate() {
         if skip_del > 0 && idx + 3 < total && item.ref_pos_0b.is_some() {
@@ -294,45 +311,34 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             continue;
         }
         let at_end = idx < 4 || idx + 6 >= total;
-        let hp_mult = if is_homopolymer_context(slice, idx) {
-            cfg.homopolymer_indel_multiplier
-        } else {
-            1.0
-        };
-        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < cfg.del_rate * hp_mult
-        {
+        let hp_mult = homopolymer_multiplier(
+            cfg.homopolymer_indel_multiplier,
+            homopolymer_len(slice, idx),
+        );
+        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < del_rate * hp_mult {
             skip_del = sample_empirical_indel_len(rng) - 1;
             continue;
         }
-        let mut base = item.base;
-        if let Some(ed_idx) = item.editing_site_idx {
-            let edited = rng.gen_range(0.0..1.0) < editing_sites[ed_idx].phi_truth;
-            if edited {
-                base = editing_sites[ed_idx].edited_base;
-            }
-            ed_hits.push((ed_idx, edited));
-        }
-        if rng.gen_range(0.0..1.0) < cfg.sub_rate {
-            base = substitute_base(base, rng.gen_range(0..3));
-        }
-        let cycle = if reverse { total - 1 - idx } else { idx };
-        let qual = sample_phred_ascii(rng, cfg.read_mode, cycle, total);
-        out.push(ReadBaseStep {
-            ref_pos_0b: item.ref_pos_0b,
+        let qual = track[if reverse { total - 1 - idx } else { idx }];
+        let base = emit_base(
+            rng,
+            (cfg, scale),
+            item,
+            qual,
+            (editing_sites, &mut *ed_hits),
+        );
+        let step = |ref_pos_0b| ReadBaseStep {
+            ref_pos_0b,
             base,
             qual,
             is_soft_clip: false,
-        });
-        if !at_end && rng.gen_range(0.0..1.0) < cfg.ins_rate * hp_mult {
-            let ins_len = sample_empirical_indel_len(rng);
-            for _ in 0..ins_len {
-                out.push(ReadBaseStep {
-                    ref_pos_0b: None,
-                    base,
-                    qual,
-                    is_soft_clip: false,
-                });
-            }
+        };
+        out.push(step(item.ref_pos_0b));
+        if !at_end && rng.gen_range(0.0..1.0) < ins_rate * hp_mult {
+            out.extend(std::iter::repeat_n(
+                step(None),
+                sample_empirical_indel_len(rng),
+            ));
         }
     }
     if out.iter().all(|s| s.ref_pos_0b.is_none()) && !slice.is_empty() {
@@ -346,11 +352,69 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     out
 }
 
-fn is_homopolymer_context(slice: &[TxBase], idx: usize) -> bool {
-    idx + 4 <= slice.len()
-        && slice[idx + 1..idx + 4]
-            .iter()
-            .all(|t| t.base == slice[idx].base)
+/// RNA editing then a sequencing substitution (quality-calibrated in `sr`, flat rate otherwise).
+fn emit_base<R: Rng + ?Sized>(
+    rng: &mut R,
+    rate: (&SimConfig, f64),
+    item: &TxBase,
+    qual: u8,
+    editing: (&[RnaEditingSite], &mut Vec<(usize, bool)>),
+) -> u8 {
+    let (editing_sites, ed_hits) = editing;
+    let (cfg, scale) = rate;
+    let mut base = item.base;
+    if let Some(ed_idx) = item.editing_site_idx {
+        let edited = rng.gen_range(0.0..1.0) < editing_sites[ed_idx].phi_truth;
+        if edited {
+            base = editing_sites[ed_idx].edited_base;
+        }
+        ed_hits.push((ed_idx, edited));
+    }
+    let p_sub = if cfg.read_mode == ReadMode::Sr {
+        phred_error_prob(qual)
+    } else {
+        (cfg.sub_rate * scale).min(1.0)
+    };
+    if rng.gen_range(0.0..1.0) < p_sub {
+        base = substitute_base(base, rng.gen_range(0..3));
+    }
+    base
+}
+
+/// Mean-one log-normal per-read error-rate multiplier (read-to-read accuracy heterogeneity).
+///
+/// `sigma` = observed per-read log-SD of mismatch rate minus binomial noise: SG-NEx
+/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58.
+fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, mode: ReadMode) -> f64 {
+    let sigma: f64 = match mode {
+        ReadMode::OntDrna => 0.43,
+        ReadMode::OntCdna => 0.58,
+        ReadMode::Sr | ReadMode::Hifi => return 1.0,
+    };
+    crate::math::sample_lognormal(rng, -0.5 * sigma * sigma, sigma)
+}
+
+/// Length (capped at 8) of the homopolymer run containing `slice[idx]`.
+fn homopolymer_len(slice: &[TxBase], idx: usize) -> usize {
+    let b = slice[idx].base;
+    let right = slice[idx + 1..]
+        .iter()
+        .take(7)
+        .take_while(|t| t.base == b)
+        .count();
+    let left = slice[..idx]
+        .iter()
+        .rev()
+        .take(7)
+        .take_while(|t| t.base == b)
+        .count();
+    (1 + left + right).min(8)
+}
+
+/// Indel multiplier growing linearly from `1` at run length 1 to `max_mult` at run length >= 6.
+fn homopolymer_multiplier(max_mult: f64, run_len: usize) -> f64 {
+    let steps = crate::math::usize_to_f64(run_len.saturating_sub(1).min(5));
+    1.0 + (max_mult - 1.0) * steps / 5.0
 }
 
 const fn substitute_base(base: u8, choice: u8) -> u8 {
@@ -359,5 +423,59 @@ const fn substitute_base(base: u8, choice: u8) -> u8 {
         (b'A', 1) | (b'C', 0) | (b'T', 2) => b'G',
         (b'A' | b'C', _) | (b'G', 2) => b'T',
         _ => b'A',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    fn trace_of(seq: &[u8]) -> Vec<TxBase> {
+        seq.iter()
+            .enumerate()
+            .map(|(i, &base)| TxBase {
+                ref_pos_0b: Some(i),
+                base,
+                editing_site_idx: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sr_substitutions_are_calibrated_to_emitted_quality() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.quality_binning = true;
+        cfg.ins_rate = 0.0;
+        cfg.del_rate = 0.0;
+        let trace = trace_of(&b"ACGTTGCAAGCT".repeat(20));
+        let mut rng = ChaCha8Rng::seed_from_u64(11);
+        let (mut observed, mut expected) = (0.0, 0.0);
+        for i in 0..600 {
+            let steps = mutate_slice_to_steps(
+                &mut rng,
+                &cfg,
+                (&trace, i % 2 == 0, i % 3 == 0),
+                &[],
+                &mut Vec::new(),
+            );
+            for (s, t) in steps.iter().zip(&trace) {
+                observed += f64::from(u8::from(s.base != t.base));
+                expected += phred_error_prob(s.qual);
+            }
+        }
+        let rel = (observed - expected).abs() / expected;
+        assert!(rel < 0.08, "observed {observed} vs expected {expected}");
+    }
+
+    #[test]
+    fn deletions_grow_with_homopolymer_length() {
+        let m: Vec<f64> = (1..=8).map(|h| homopolymer_multiplier(2.75, h)).collect();
+        assert!(m.windows(2).all(|w| w[1] >= w[0]));
+        assert!((m[0] - 1.0).abs() < 1e-12 && (m[5] - 2.75).abs() < 1e-12);
+        let trace = trace_of(b"ACGAAAAAAAACGT");
+        assert_eq!(homopolymer_len(&trace, 5), 8);
+        assert_eq!(homopolymer_len(&trace, 1), 1);
     }
 }
