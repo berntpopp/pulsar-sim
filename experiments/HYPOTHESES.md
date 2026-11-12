@@ -138,6 +138,33 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
 
 ---
 
+## `H4d` — `sr` Structural Realism by Mechanism (pre-registered 2026-11-12, before any H4d run)
+
+- **Why:** after H4b (`7226ef8`) the `sr` model still misses all four Geuvadis chrX subsets on first/last-cycle quality, TLEN, indel length, spliced fraction and junction motif, while the four runs agree with each other. A pooled refit of the indel-length law already lost LOO (H4b) and is not repeated.
+- **Diagnosis (on the H4b data, before any H4d simulation):**
+  - Quality: real per-cycle distributions change *shape*, not just location: HiSeq cycles 1-3 top out at Q34, cycles 4+ at Q37, later ones at Q41, and the last cycles carry Q2 tails. The current model shifts one shared marginal by a cycle offset, which turns a lower early mean into a heavy low tail (15% < Q20 at cycle 1 against 1% real).
+  - Indels: 60-70% of real indels sit in homopolymers of 6+ bp, at the same sites in all four individuals, with a per-crossing rate that rises from ~0.4% at 6 bp to ~20% at 11 bp in every run. That is polymerase slippage, not germline variation. The simulator has a flat 3x ramp capped at 6 bp and produces almost none; its indel mix is one synthetic 1 bp germline deletion that landed in the most-expressed transcript (101 of 130 events).
+  - Spliced fraction, junction motif, TLEN tail: the random expression draw gives 22% of reads to the single-exon pseudogene `AL590763.5` (whose annotated GG-AT gap is the "other" motif), while the real runs are dominated by `TMSB4X`, `PGK1`, `RPS4X`, `RPL10`. Within shared genes the per-gene spliced fraction agrees. The real TLEN tail is mostly mates with an annotated intron between them (14-16% of unspliced pairs, 3% simulated); the non-intronic tail agrees. Soft clipping already passes (H4b update).
+- **Changes under test:**
+  - **C1** (model): `sr` quality uses one marginal quantile table per cycle anchor `k/20` with the existing AR(1) copula (no offset).
+  - **C2** (model): `sr` homopolymer runs of 6-12 bp get indels with per-crossing probability `logistic(a + b L)` and a fitted insertion share; shorter runs keep the current ramp; length law unchanged.
+  - **C3** (harness, not a model default): `--expression-tsv` with gene TPMs counted on the training runs.
+  - **Amendment (2026-11-12, after a local smoke run and before any H4d LOO result):** `sr` reads gained or lost a base per indel, so C2's extra indels would break the fixed 75-cycle `read_length_bp`. Part of C2: Illumina mates are now fixed-cycle (indels shift the read along the template; a too-short insert reads into adapter). The first LOO submission was cancelled during its build.
+  - **Amendment 2 (2026-11-12, after the `205b330` LOO, before any C4 run):** **C4** (model): `sr` substitutions for Q2 and Q3-Q10 bases are drawn at the per-base mismatch rate measured on aligned bases of the training runs (germline sites with >= 2 mismatching reads and >= 20% of covering reads excluded), not at Phred `p` (Q2 = 0.63; measured 0.09-0.17). Gate: `mismatches_per_read` passes the H4b gate on 4/4 held-out runs in `model` and `full`, and no metric loses a passing cell or gets worse in mean distance by more than 0.01 `D_KS` / 0.002 `JSD` compared with the `205b330` LOO. Same harness, seeds and output layout (new output dir).
+- **LOO design:** for each held-out run, C1/C2 constants and the C3 table are fitted on the other three runs only (`scripts/cluster/h4d_sr.py`). Arms: `base` (`1d1edb3`, random expression), `expr` (`base` + C3), `model` (C1+C2, random expression), `full` (C1+C2+C3). 4000 pairs, `--read-len 75 --frag-mean 185 --frag-sd 90`, seeds 42/43/44 (distances averaged). Floor = mean real-vs-real distance of the three training runs to the held-out run.
+- **Quantitative gates (a change is accepted only if it passes its gate):**
+  1. **C1:** on `quality_first_10pct_cycles` and `quality_last_10pct_cycles`, `model` has lower `D_KS` than `base` on >= 3/4 folds and lower mean `D_KS` and `W_1/IQR`; mean `D_KS` of `quality_r1`/`quality_r2` is not worse by more than 0.01.
+  2. **C2:** on `indel_length_class`, `full` has lower `JSD` than `expr` on >= 3/4 folds and a lower mean.
+  3. **C3:** on `spliced_read`, `junction_motif` and `unspliced_tlen_bp`, `expr` beats `base` (first component) on >= 3/4 folds each. Accepted as the recommended `sr` validation harness, not as a default.
+  4. Reported, not gated: H4b-gate pass counts per metric and arm over the four folds.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  sbatch -p short -c 8 --mem 16G -t 3:00:00 --exclude=hpc-node scripts/cluster/h4d_loo.sh
+  python3 -I scripts/cluster/h4d_table.py $SCRATCH/h4d_sr/raw > results/raw/H4d_table.md
+  ```
+
+---
+
 ## `H10` — Head-to-Head vs Established Aligners on Ground Truth
 
 - **Hypothesis:** on identical pulsar-sim truth (GRCh38 + GENCODE v46 + GIAB HG002, seed 42), PULSAR `0.17.0` matches established tools run in their documented RNA-seq mode with matched threads (16): STAR 2.7.11b (GTF sjdb index, per-sample `--twopassMode Basic`), HISAT2 2.2.1 (`--ss`/`--exon` index), subjunc 2.1.1 and Salmon 1.10.3 (decoy-aware, gene-level) for short reads; minimap2 2.31 (`splice -uf -k14` dRNA, `splice` cDNA, `splice:hq -uf` HiFi, all with GENCODE `--junc-bed`) for long reads. Fix branches `fix/variant-created-junctions` (`8302536`) and `fix/long-short-reads` (`f5ab8a7`) are benchmarked alongside `main` (`5707f5d`).

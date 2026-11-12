@@ -17,19 +17,22 @@ pub fn perturb_shift_junction(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
     out
 }
 
-/// Perturbation 2: drop an indel (`I` or `D`) from a read (`H3`).
+/// Perturbation 2: drop the indels (`I`/`D`) of the first read that has any (`H3`).
 #[must_use]
 pub fn perturb_drop_indel(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
     let mut out = alns.to_vec();
-    for a in &mut out {
-        if let Some(pos) = a
-            .cigar
+    // Every indel of that read: a surviving same-length indel on the read could still match the
+    // dropped one along a shifted diagonal (`same_indel_event`).
+    if let Some(a) = out.iter_mut().find(|a| {
+        a.cigar
             .iter()
-            .position(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
-        {
-            a.cigar[pos] = CigarOp::M(a.cigar[pos].len());
-            a.nm = a.nm.saturating_add(1);
-            break;
+            .any(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
+    }) {
+        for op in &mut a.cigar {
+            if matches!(op, CigarOp::I(_) | CigarOp::D(_)) {
+                *op = CigarOp::M(op.len());
+                a.nm = a.nm.saturating_add(1);
+            }
         }
     }
     out

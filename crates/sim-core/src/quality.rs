@@ -4,6 +4,7 @@
 //! `z_t = offset(cycle / len) + sqrt(read_var) * u_read + w_t`, `w_t = lag1 * w_{t-1} + innovation`,
 //! `Q_t = F^{-1}(Phi(z_t))`. Because `F^{-1}` is monotone, `Q_t` given `Q_{t-1}` and the cycle is a
 //! first-order Markov chain over quality values whose marginal matches the fitted dataset.
+//! `sr` uses one marginal per cycle anchor instead (`Q_t = F_t^{-1}(Phi(z_t))`, no offset).
 
 use rand::Rng;
 
@@ -19,30 +20,158 @@ pub(crate) struct QualityProfile {
     lag1: f64,
 }
 
-// Fitted on `ERR188383.Aligned.out.bam` (Geuvadis, HiSeq 2000 2x75, STAR; 4000 primary R1 reads).
-const ILLUMINA_R1: QualityProfile = QualityProfile {
+/// `sr` profile: one marginal quantile table per cycle anchor `k/20` (rows) with the same latent
+/// AR(1) copula. Illumina calibration tables are per cycle, so the marginal changes shape along
+/// the read (`HiSeq` cycles 1-3 top out at Q34, later ones at Q41, the last ones carry Q2 tails),
+/// which a location offset on one shared marginal cannot represent (H4d).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CycleProfile {
+    quantiles: [[u8; 21]; 21],
+    read_var: f64,
+    lag1: f64,
+}
+
+// Fitted on the first 4000 R1 reads of each of four Geuvadis HiSeq 2000 2x75 runs, equal weight
+// (`ERR188383`, `ERR188428`, `ERR188454`, `ERR204916`; `scripts/cluster/h4d_sr.py quality`).
+const ILLUMINA_R1: CycleProfile = CycleProfile {
     quantiles: [
-        2, 2, 7, 9, 15, 20, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+        [
+            2, 2, 2, 2, 2, 2, 16, 25, 27, 30, 30, 31, 31, 31, 31, 34, 34, 34, 34, 34, 34,
+        ],
+        [
+            2, 2, 2, 10, 10, 16, 16, 23, 28, 30, 31, 32, 34, 35, 35, 37, 37, 37, 37, 37, 37,
+        ],
+        [
+            2, 10, 15, 17, 17, 26, 29, 30, 32, 33, 35, 35, 37, 37, 37, 37, 39, 39, 39, 39, 39,
+        ],
+        [
+            2, 2, 2, 2, 10, 17, 23, 27, 31, 33, 35, 35, 37, 39, 39, 39, 39, 39, 39, 39, 39,
+        ],
+        [
+            2, 10, 11, 17, 23, 26, 29, 31, 32, 33, 36, 37, 38, 40, 40, 41, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 10, 11, 17, 22, 26, 29, 31, 32, 34, 36, 37, 38, 40, 40, 41, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 8, 10, 10, 17, 23, 27, 29, 31, 33, 35, 37, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 6, 8, 10, 16, 24, 27, 30, 31, 33, 35, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 8, 9, 15, 23, 26, 29, 31, 33, 35, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 8, 9, 19, 25, 27, 30, 32, 34, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 14, 23, 25, 30, 31, 34, 35, 37, 38, 40, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 8, 15, 21, 24, 28, 30, 33, 34, 37, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 8, 15, 23, 26, 29, 31, 33, 35, 37, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 7, 13, 22, 25, 28, 30, 33, 34, 36, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 12, 22, 25, 28, 30, 33, 34, 36, 37, 38, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 8, 20, 24, 28, 29, 32, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 7, 18, 23, 26, 28, 31, 33, 35, 36, 37, 38, 40, 40, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 15, 22, 26, 28, 31, 32, 34, 35, 36, 38, 39, 40, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 12, 20, 25, 27, 30, 32, 34, 35, 35, 36, 38, 39, 40, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 7, 18, 24, 26, 29, 31, 33, 34, 35, 35, 37, 38, 40, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 6, 15, 22, 26, 29, 30, 33, 34, 35, 35, 36, 37, 39, 40, 41,
+        ],
     ],
-    offset: [
-        -1.057, -0.574, -0.188, -0.246, 0.411, 0.528, 0.501, 0.463, 0.409, 0.334, 0.245, 0.172,
-        0.069, -0.113, -0.076, -0.023, -0.135, -0.284, -0.418, -0.592, -0.685,
-    ],
-    read_var: 0.348,
-    lag1: 0.519,
+    read_var: 0.515,
+    lag1: 0.486,
 };
 
-// Fitted on `ERR188383.Aligned.out.bam` R2 mates (4000 primary reads).
-const ILLUMINA_R2: QualityProfile = QualityProfile {
+// The R2 mates of the same reads.
+const ILLUMINA_R2: CycleProfile = CycleProfile {
     quantiles: [
-        2, 7, 8, 9, 15, 21, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+        [
+            2, 10, 10, 10, 16, 23, 26, 26, 28, 30, 31, 31, 31, 31, 33, 34, 34, 34, 34, 34, 34,
+        ],
+        [
+            2, 8, 10, 10, 16, 23, 26, 28, 30, 31, 31, 33, 34, 35, 36, 37, 37, 37, 37, 37, 37,
+        ],
+        [
+            2, 8, 10, 10, 17, 23, 27, 30, 32, 33, 35, 35, 37, 37, 37, 37, 39, 39, 39, 39, 39,
+        ],
+        [
+            2, 8, 10, 10, 17, 23, 27, 29, 32, 33, 35, 35, 37, 39, 39, 39, 39, 39, 39, 39, 39,
+        ],
+        [
+            2, 8, 10, 10, 16, 22, 27, 29, 32, 33, 35, 37, 38, 39, 40, 41, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 8, 10, 11, 19, 26, 27, 31, 33, 35, 37, 38, 39, 40, 41, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 8, 9, 10, 18, 25, 27, 31, 32, 35, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 6, 8, 10, 18, 25, 27, 30, 32, 35, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 8, 9, 17, 24, 27, 30, 32, 34, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 6, 9, 16, 24, 26, 30, 31, 34, 36, 38, 39, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 8, 15, 23, 25, 29, 31, 33, 35, 38, 38, 40, 40, 41, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 7, 12, 21, 24, 28, 30, 33, 35, 37, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 9, 20, 24, 27, 30, 33, 34, 37, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 9, 19, 23, 27, 30, 32, 34, 36, 38, 39, 40, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 8, 18, 22, 26, 28, 31, 33, 35, 37, 38, 39, 40, 40, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 7, 18, 22, 26, 28, 31, 33, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 5, 17, 22, 26, 28, 31, 33, 35, 36, 37, 39, 40, 41, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 14, 21, 26, 28, 31, 33, 35, 35, 36, 38, 39, 40, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 10, 20, 25, 28, 31, 32, 34, 35, 35, 37, 38, 39, 41, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 7, 18, 24, 26, 30, 31, 34, 35, 35, 36, 37, 39, 40, 41, 41,
+        ],
+        [
+            2, 2, 2, 2, 2, 2, 2, 15, 23, 26, 29, 31, 33, 34, 35, 35, 36, 37, 39, 40, 41,
+        ],
     ],
-    offset: [
-        -1.081, -0.584, -0.244, -0.074, 0.478, 0.464, 0.44, 0.405, 0.366, 0.316, 0.255, 0.181,
-        0.111, 0.019, -0.095, -0.13, -0.182, -0.289, -0.396, -0.569, -0.657,
-    ],
-    read_var: 0.376,
-    lag1: 0.506,
+    read_var: 0.55,
+    lag1: 0.459,
 };
 
 // Fitted on SG-NEx `K562_directRNA_replicate6.bam` (RNA002 chemistry, 567 primary reads).
@@ -120,19 +249,50 @@ const QUANTILE_GRID: [f64; 21] = [
     0.7, 0.8, 0.9, 0.95, 1.0,
 ];
 
-const fn profile_for(cfg: &SimConfig, mate2: bool) -> &'static QualityProfile {
+/// A platform's marginal: one shared table plus cycle offsets, or one table per cycle anchor.
+#[derive(Clone, Copy)]
+enum Profile {
+    Shared(&'static QualityProfile),
+    PerCycle(&'static CycleProfile),
+}
+
+impl Profile {
+    /// `(read_var, lag1)` of the latent copula.
+    const fn copula(self) -> (f64, f64) {
+        match self {
+            Self::Shared(p) => (p.read_var, p.lag1),
+            Self::PerCycle(p) => (p.read_var, p.lag1),
+        }
+    }
+
+    /// Phred score at relative cycle position `rel` for latent residual `z` (read effect + AR term).
+    fn phred(self, rel: f64, z: f64) -> u8 {
+        match self {
+            Self::Shared(p) => quantile_phred(
+                &p.quantiles,
+                std_normal_cdf(interp_offset(&p.offset, rel) + z),
+            ),
+            Self::PerCycle(p) => {
+                let row = f64_to_usize((rel.clamp(0.0, 1.0) * 20.0).round()).min(20);
+                quantile_phred(&p.quantiles[row], std_normal_cdf(z))
+            }
+        }
+    }
+}
+
+const fn profile_for(cfg: &SimConfig, mate2: bool) -> Profile {
     match (cfg.read_mode, mate2) {
-        (ReadMode::Sr, false) => &ILLUMINA_R1,
-        (ReadMode::Sr, true) => &ILLUMINA_R2,
-        (ReadMode::OntDrna, _) => match cfg.drna_chemistry {
+        (ReadMode::Sr, false) => Profile::PerCycle(&ILLUMINA_R1),
+        (ReadMode::Sr, true) => Profile::PerCycle(&ILLUMINA_R2),
+        (ReadMode::OntDrna, _) => Profile::Shared(match cfg.drna_chemistry {
             DrnaChemistry::Rna002 => &ONT_DRNA_RNA002,
             DrnaChemistry::Rna004 => &ONT_DRNA_RNA004,
-        },
-        (ReadMode::OntCdna, _) => &ONT_CDNA,
-        (ReadMode::Hifi, _) => match cfg.hifi_quality_bins {
+        }),
+        (ReadMode::OntCdna, _) => Profile::Shared(&ONT_CDNA),
+        (ReadMode::Hifi, _) => Profile::Shared(match cfg.hifi_quality_bins {
             HifiQualityBins::RevioQ40 => &HIFI_Q40,
             HifiQualityBins::RevioQ50 => &HIFI_Q50,
-        },
+        }),
     }
 }
 
@@ -194,19 +354,19 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
     len: usize,
 ) -> Vec<u8> {
     let p = profile_for(cfg, mate2);
+    let (read_var, lag1) = p.copula();
     let binned = cfg.quality_binning && cfg.read_mode == ReadMode::Sr;
-    let read_effect = p.read_var.sqrt() * sample_std_normal(rng);
-    let within_sd = (1.0 - p.read_var).max(0.0).sqrt();
-    let innov_sd = within_sd * (1.0 - p.lag1 * p.lag1).max(0.0).sqrt();
+    let read_effect = read_var.sqrt() * sample_std_normal(rng);
+    let within_sd = (1.0 - read_var).max(0.0).sqrt();
+    let innov_sd = within_sd * (1.0 - lag1 * lag1).max(0.0).sqrt();
     let mut w = within_sd * sample_std_normal(rng);
     let denom = usize_to_f64(len.saturating_sub(1).max(1));
     (0..len)
         .map(|cycle| {
             if cycle > 0 {
-                w = p.lag1 * w + innov_sd * sample_std_normal(rng);
+                w = lag1 * w + innov_sd * sample_std_normal(rng);
             }
-            let z = interp_offset(&p.offset, usize_to_f64(cycle) / denom) + read_effect + w;
-            let q = quantile_phred(&p.quantiles, std_normal_cdf(z));
+            let q = p.phred(usize_to_f64(cycle) / denom, read_effect + w);
             let q = match cfg.read_mode {
                 ReadMode::Sr if binned => rta3_bin(q),
                 ReadMode::Hifi => revio_bin(q, cfg.hifi_quality_bins),
