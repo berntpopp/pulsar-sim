@@ -347,11 +347,8 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             continue;
         }
         let at_end = idx < 4 || idx + 6 >= total;
-        let hp_mult = homopolymer_multiplier(
-            cfg.homopolymer_indel_multiplier,
-            homopolymer_len(slice, idx),
-        );
-        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < del_rate * hp_mult {
+        let (del_mult, ins_mult) = homopolymer_mults(cfg, homopolymer_len(slice, idx));
+        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < del_rate * del_mult {
             skip_del = sample_indel_len(rng, len_cdf) - 1;
             continue;
         }
@@ -370,7 +367,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             is_soft_clip: false,
         };
         out.push(step(item.ref_pos_0b));
-        if !at_end && rng.gen_range(0.0..1.0) < ins_rate * hp_mult {
+        if !at_end && rng.gen_range(0.0..1.0) < ins_rate * ins_mult {
             out.extend(std::iter::repeat_n(
                 step(None),
                 sample_indel_len(rng, len_cdf),
@@ -427,7 +424,10 @@ fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> f64 {
         ReadMode::OntDrna if cfg.drna_chemistry == DrnaChemistry::Rna004 => 0.75,
         ReadMode::OntDrna => 0.43,
         ReadMode::OntCdna => 0.58,
-        ReadMode::Sr | ReadMode::Hifi => return 1.0,
+        // Kinnex FLNC per-read log mismatch SD is 0.98 (`fit_platforms`); `ponytail:` that includes
+        // HG002 germline-SNV variation, so 0.9 is used for sequencing error alone (not separated).
+        ReadMode::Hifi => 0.9,
+        ReadMode::Sr => return 1.0,
     };
     crate::math::sample_lognormal(rng, -0.5 * sigma * sigma, sigma)
 }
@@ -450,6 +450,31 @@ fn homopolymer_len(slice: &[TxBase], idx: usize) -> usize {
 }
 
 /// Indel multiplier growing linearly from `1` at run length 1 to `max_mult` at run length >= 6.
+/// Measured deletion probability at homopolymer length 1..=6+ relative to length 1
+/// (`fit_platforms` minimap2 alignments of public HG002 reads; `p_del_by_hp_1_to_6plus`).
+const RNA004_HP_DEL: [f64; 6] = [1.0, 1.13, 1.6, 2.6, 4.05, 7.75];
+const HIFI_HP_DEL: [f64; 6] = [1.0, 5.17, 10.97, 18.9, 28.0, 50.1];
+
+/// `(deletion, insertion)` rate multipliers for a base in a homopolymer run of `run_len`.
+///
+/// RNA004 and `HiFi` use their measured deletion curve, and their insertion rate is already the
+/// measured all-base average (no boost). Other modes keep the linear `homopolymer_indel_multiplier`
+/// ramp on both. `ponytail:` the measured curves ignore a user `homopolymer_indel_multiplier`.
+fn homopolymer_mults(cfg: &SimConfig, run_len: usize) -> (f64, f64) {
+    let curve = match (cfg.read_mode, cfg.drna_chemistry) {
+        (ReadMode::OntDrna, DrnaChemistry::Rna004) => Some(&RNA004_HP_DEL),
+        (ReadMode::Hifi, _) => Some(&HIFI_HP_DEL),
+        _ => None,
+    };
+    curve.map_or_else(
+        || {
+            let m = homopolymer_multiplier(cfg.homopolymer_indel_multiplier, run_len);
+            (m, m)
+        },
+        |c| (c[run_len.clamp(1, 6) - 1], 1.0),
+    )
+}
+
 fn homopolymer_multiplier(max_mult: f64, run_len: usize) -> f64 {
     let steps = crate::math::usize_to_f64(run_len.saturating_sub(1).min(5));
     1.0 + (max_mult - 1.0) * steps / 5.0
@@ -505,6 +530,16 @@ mod tests {
         }
         let rel = (observed - expected).abs() / expected;
         assert!(rel < 0.08, "observed {observed} vs expected {expected}");
+    }
+
+    #[test]
+    fn measured_hp_curves_apply_to_rna004_and_hifi_deletions_only() {
+        let hifi = SimConfig::for_mode(ReadMode::Hifi);
+        assert_eq!(homopolymer_mults(&hifi, 9), (50.1, 1.0));
+        assert_eq!(homopolymer_mults(&hifi, 1), (1.0, 1.0));
+        let sr = SimConfig::for_mode(ReadMode::Sr);
+        let (d, i) = homopolymer_mults(&sr, 6);
+        assert!((d - sr.homopolymer_indel_multiplier).abs() < 1e-12 && (d - i).abs() < 1e-12);
     }
 
     #[test]

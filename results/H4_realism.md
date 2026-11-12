@@ -211,3 +211,27 @@ HiFi still passes 5 of 10; read length misses the strict gate (`D_KS <= 0.10` an
 - the late-cycle quality shape.
 
 Gate: **FAIL**.
+
+### Update: Revio quality bins, measured homopolymer curves, HiFi per-read error spread
+
+Three changes, all using parameters measured on the fit half of the same HG002 runs:
+- **Quality bins:** `hifi` qualities snap to the 8 Revio bins (3/10/17/22/27/35/40/50).
+- **Homopolymer deletions:** RNA004 and HiFi use their measured deletion-vs-run-length curve instead of the linear ramp. Their insertion rate is already a measured all-base average, so it no longer gets a homopolymer boost.
+- **HiFi error spread:** HiFi reads now draw a per-read log-normal error scale (σ 0.9; the measured 0.98 includes HG002 germline variation).
+
+| Metric (`D_KS` / `W_1/IQR`) | Before | After |
+|---|---|---|
+| RNA004 `indel_rate_per_read` | 0.215 / 0.758 | 0.175 / 0.349 |
+| HiFi `indel_rate_per_read` | 0.338 / 0.513 | **0.077 / 0.117** |
+| HiFi `mismatch_rate_per_read` | 0.105 / 0.392 | 0.082 / 0.335 |
+| HiFi `quality_r1` | 0.086 / 0.192 | 0.038 / 0.181 |
+
+The pass counts are unchanged (RNA004 4/10, HiFi 5/10), but every error-rate metric moved toward the gate. HiFi indel rate per read is now just over it (`W_1/IQR` 0.117 against 0.10).
+
+What still fails:
+- quality-score `W_1/IQR` on both platforms (HiFi's binned qualities have a tiny IQR, so the metric is very sensitive);
+- HiFi late-cycle quality;
+- RNA004 read length (836 vs 1041 bp);
+- per-read mismatch spread.
+
+Gate: **FAIL**.
