@@ -56,7 +56,8 @@ def main():
     rng = random.Random(int(sys.argv[5]) if len(sys.argv) > 5 else 42)
     with open(de_path) as fh:
         header = fh.readline().rstrip("\n").split("\t")
-        col = header.index("control_tpm")
+        # single-sample runs write `control_tpm`, cohort runs `baseline_tpm`
+        col = header.index("control_tpm" if "control_tpm" in header else "baseline_tpm")
         tpm = {r[0]: float(r[col]) for r in (l.rstrip("\n").split("\t") for l in fh)}
     txs = longest_transcripts(gtf)
     pool = sorted(g for g, (_, ex, _) in txs.items() if tpm.get(g, 0) >= min_tpm and len(ex) >= 6)
