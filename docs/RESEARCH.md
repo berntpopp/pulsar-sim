@@ -158,3 +158,21 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 | Truth formats | `truth.vcf` + catalogues for ExpansionHunter/TRGT/LongTR/straglr/strkit | truth BAM/SAM, VCF, junction/event/ASE/outlier/DE TSVs | equivalent in spirit; formats differ by domain |
 | Packaging | static musl binary, container, CITATION.cff, bioconda draft, one ADR per dependency | none of these | open maturity item (release work, no model impact) |
 | Repeat loci | Markov-chain repeat units conditioned on exact length | not modelled | idea: repeat expansions that act through RNA (DMPK 3' UTR CTG, C9orf72 intronic G4C2 retention, FGF14 GAA) could take tralala haplotypes as the template for transcription; deferred until PULSAR has a repeat-aware track |
+
+## 7. GeneFoundry / PubTator3 literature sweep (2026-11-13)
+
+Queried through the GeneFoundry MCP (`pubtator_search_literature`, `pubtator_get_publication_passages`; corpus snapshot 2026-11-12). New relative to §1–§4.3:
+
+| Paper (recommended citation) | Relevance | Action |
+|---|---|---|
+| Kozlova A et al. TNRSim - a simulator of truncated oxford nanopore direct RNA long reads for isoform analysis. Front Bioinform. 2026. PMID:42871251. doi:10.3389/fbinf.2026.1694068. | dRNA read truncation is "a key feature" existing simulators miss; benchmarks isoform quantifiers (oarfish best) | pulsar-sim already models 3'-anchored dRNA truncation (`sample_drna_truncation_fraction`); H4c shows the remaining RNA004 length gap comes from the expression model (transcripts too short), not truncation. Use TNRSim's empirical read-length comparisons as an external check |
+| Varabyou A et al. Effects of transcriptional noise on estimates of gene and transcript expression in RNA sequencing experiments. Genome Res. 2020. PMID:33361112. doi:10.1101/gr.266213.120. | Simulations without noisy transcripts (erroneous splicing, intronic/intergenic transcription) overstate quantifier and assembler accuracy | **Gap:** pulsar-sim has `pre_mrna_fraction` (default 0) but no low-level stochastic splicing noise. Planned: per-intron noise junctions at nearby GT-AG sites, recorded in truth, calibrated on the unannotated-junction fraction of the Geuvadis runs |
+| Misceo D et al. A Homozygous Deep Intronic SNX14 Variant Activates Pseudo-Exon Inclusion in a Patient with SCAR20. Genes (Basel). 2026. PMID:42074495. doi:10.3390/genes17040378. | Real DROP (OUTRIDER + FRASER 2.0) diagnosis of a homozygous deep-intronic pseudoexon with reduced transcript levels | Candidate validated preset next to TIMMDC1 (homozygous: both haplotypes, joint expression + splicing outlier) |
+| Brooks TG et al. BEERS2: RNA-Seq simulation through high fidelity in silico modeling. Brief Bioinform. 2024. PMID:38605641. doi:10.1093/bib/bbae164. | Already in §1 (GPL, paper only) | — |
+| Mestre-Tomás J et al. SQANTI-SIM: a simulator of controlled transcript novelty for lrRNA-seq benchmark. Genome Biol. 2023. PMID:38082294. doi:10.1186/s13059-023-03127-0. | Already in §1 | — |
+| Hafezqorani S et al. Trans-NanoSim characterizes and simulates nanopore RNA-sequencing data. Gigascience. 2020. PMID:32520350. doi:10.1093/gigascience/giaa061. | Already in §1 | — |
+| Su Y et al. Comprehensive assessment of mRNA isoform detection methods for long-read sequencing data. Nat Commun. 2024. PMID:38730241. doi:10.1038/s41467-024-48117-3. | Benchmark design: simulated + sequins + real per platform | Same three-tier design as H4/H5/H7 |
+| Xie S et al. NanoSimFormer: an end-to-end Transformer-based nanopore signal simulator with basecaller guidance. Bioinformatics. 2026. PMID:42302398. doi:10.1093/bioinformatics/btag402. | Signal-level (POD5) simulation | Out of scope (§4.2) |
+| Calvo-Roitberg E et al. SPARK: in silico simulations for benchmarking nascent RNA sequencing experiments. bioRxiv. 2025. PMID:41279502. doi:10.1101/2025.11.06.687082. | Nascent RNA (PRO-/TT-seq) | Out of scope; DoG/readthrough model already covers downstream transcription |
+
+Searches with no on-topic hits: aberrant-splicing outlier simulation benchmarks, ASE + NMD simulation, readthrough simulation. Simulating outliers into reads at the read level for FRASER/OUTRIDER-style tools stays uncommon in the literature, so this remains pulsar-sim's niche.
