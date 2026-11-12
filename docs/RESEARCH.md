@@ -74,7 +74,7 @@ All default distributions in `pulsar-sim` are grounded in published population a
    - Crucially, every edited site is emitted in `truth_editing.tsv` (`chrom, pos_0b, strand, enzyme, motif, phi, edited_reads, total_reads`) and **excluded** from `truth_variants.vcf` so variant/phasing evaluators penalize false SNP calls at RNA editing sites (`berntpopp/PULSAR#28`).
 3. **Splicing Events & Adversarial Alignment Scenarios (`#22`–`#30`):**
    - Classical events (`SE`, `A5SS`, `A3SS`, `MXE`, `RI` intron retention), plus **NAGNAG tandem acceptors** ($\Delta = \pm 3\text{ bp}$, $\Psi \sim \text{Beta}(1.5, 1.5)$; Bradley et al. 2012 *PLoS Genet* `10.1371/journal.pgen.1002639`) and **ultra-short micro-exons** ($3\text{–}27\text{ bp}$, frame-preserving $3k$ enriched ~75%; Irimia et al. 2014 *Cell* `10.1016/j.cell.2014.11.035`).
-   - **Cohort Outlier Injection (`FRASER 2.0` / `OUTRIDER` semantics):** Matches `FRASER::injectOutliers` (Mertes et al. 2021 *AJHG* `10.1016/j.ajhg.2020.11.013`; Scheller et al. 2023 *Nat Commun* `10.1038/s41467-023-40519-1`): for primary junction $j$ in outlier sample $s$ with baseline $\mu_{j,s}$ and $|\Delta\Psi_{j,s}| \sim \text{Uniform}(0.20, 0.80)$, split counts are shifted zero-sum across competing junctions ($\Delta k_{j,s} = \text{round}(N_s \cdot \Delta\Psi_{j,s})$), alongside optional rare splice-disrupting (`\pm 1,2` GT-AG) or deep-intronic pseudoexon-activating variants + NMD attenuation ($\alpha_{\text{NMD}} \sim \text{Beta}(3, 7)$, mean ~0.30; Lindeboom et al. 2016 *Nat Genet* `10.1038/ng.3664`).
+   - **Cohort Outlier Injection (`FRASER 2.0` / `OUTRIDER` semantics):** Matches `FRASER::injectOutliers` (Mertes et al. 2021 *AJHG* `10.1016/j.ajhg.2020.11.013`; Scheller et al. 2023 *AJHG* 110:2056 `10.1016/j.ajhg.2023.10.014`, PMID 38006880 — splicing outliers on the Intron Jaccard Index): for primary junction $j$ in outlier sample $s$ with baseline $\mu_{j,s}$ and $|\Delta\Psi_{j,s}| \sim \text{Uniform}(0.20, 0.80)$, split counts are shifted zero-sum across competing junctions ($\Delta k_{j,s} = \text{round}(N_s \cdot \Delta\Psi_{j,s})$), alongside optional rare splice-disrupting (`\pm 1,2` GT-AG) or deep-intronic pseudoexon-activating variants + NMD attenuation ($\alpha_{\text{NMD}} \sim \text{Beta}(3, 7)$, mean ~0.30; Lindeboom et al. 2016 *Nat Genet* `10.1038/ng.3664`).
 
 ---
 
@@ -102,6 +102,33 @@ All default distributions in `pulsar-sim` are grounded in published population a
 - **Inter-chromosomal gene fusions & circular RNAs (circRNA backsplicing):** Deferred to a future version so `v0.1.0` maintains strict collinear genomic coordinate invariants.
 
 ---
+
+## 4.3 `v0.2` Landscape Update (2026) and Adopted Models
+
+Additional tools and resources reviewed for `v0.2` (papers only for GPL tools; licences marked *verify* were not confirmed):
+
+| Tool / resource | Citation | Licence | Idea adopted or planned |
+|---|---|---|---|
+| holodeck (fulcrumgenomics) | crates.io `holodeck` 0.3 | MIT | Throughput baseline (~170K pairs/s with golden BAM); `pulsar-sim v0.2` streams ~200K pairs/s with BGZF BAM + FASTQ.gz (16 threads) |
+| Tresor | Sun & Cribbs, bioRxiv 2025 `10.1101/2025.03.15.643015` | verify | PCR as a tree; per-stage (synthesis/PCR/sequencing) error rates |
+| InSilicoSeq 2.0 | Gourlé et al. 2019 `10.1093/bioinformatics/bty630` | MIT | Per-cycle quality KDE / Markov models |
+| seqgendiff | Gerard 2020 `10.1186/s12859-020-3450-9` | GPL (paper only) | Binomial thinning of real counts for plasmode DE |
+| SPsimSeq / compcodeR / ComBat-seq | Assefa 2020; Soneson 2014; Zhang 2020 `10.1093/nargab/lqaa078` | GPL (paper only) | Copula gene correlation; FC = 1.5 + Exp(1); NB batch shifts mean + dispersion |
+| countsimQC / SimBench | Soneson & Robinson 2018 `10.1093/bioinformatics/btx631`; Cao 2021 `10.1038/s41467-021-27130-w` | oracle | Count-level realism (mean–dispersion, library size, zero fraction) |
+| DeepChopper / Breakinator | Li 2026 `10.1038/s41467-026-68571-5`; bioRxiv 2025 `10.1101/2025.07.15.664946` | verify | dRNA internal-adapter chimeras; foldback artifacts |
+| Longbow | Al'Khafaji 2024 `10.1038/s41587-023-01815-7` | BSD-3 (verify) | Kinnex/MAS-seq failure classes (skipped adapters, truncated arrays) |
+| LongBench | bioRxiv 2025 `10.1101/2025.09.11.675724` | open data | Matched ONT dRNA/cDNA, Kinnex, Illumina + spike-ins for fitting/validation |
+| saseR | Segers 2026 `10.1186/s13059-026-03973-8` | verify | Second outlier oracle next to FRASER 2.0 / OUTRIDER |
+
+Model decisions taken in `v0.2` (sources above and §3):
+
+- **Counts:** multinomial molecule draws per sample (`v0.1` used deterministic stratified quantiles, i.e. no Poisson noise); cohort counts follow `NB(mu, alpha(mu))` with `alpha(mu) = a0 + a1/mu` (DESeq2 parametric trend), library size and latent confounders (`h_i ~ N(0, I_q)`), DE fold change `1.5 + Exp(1)` with random sign.
+- **Outliers are injected into reads, never only into truth tables:** OUTRIDER-style expression outliers (`|z|` sweep 2–6) and FRASER 2.0 Intron-Jaccard splicing outliers are realised as per-sample molecule weights before sampling; truth rows are written from what was simulated.
+- **NMD and allelic imbalance:** PTC > 50–55 nt upstream of the last exon junction triggers NMD (Lindeboom 2016); remaining fraction `r` gives alt-allele fraction `r / (1 + r)`; poison exons `Psi_obs = Psi r / (Psi r + 1 - Psi)`.
+- **Readthrough:** DoG coverage `c(d) = c_TES exp(-d/L)`, `L ~ LogNormal(ln 10 kb, 0.8)`; readthrough chimeras splice the upstream penultimate exon to downstream exon 2 at 1–5% of the upstream gene.
+- **Libraries:** dUTP (`reverse`) / `forward` / `unstranded` strand protocols and single-end; ONT cDNA reads are unstranded, dRNA and HiFi FLNC sense.
+
+Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked with the literature): generative-twin circularity (simulating exactly the NB/Beta-Binomial likelihood a caller fits — add heavy-tailed residuals), closed-world GTF (simulate unannotated isoforms the aligner's GTF lacks), literal CIGAR equivalence at NAGNAG/tandem repeats, uncoupled outlier layers (a cryptic donor should jointly produce FRASER, ASE and OUTRIDER signal), and scoring metrics that consume truth (removed from `sim-score` in `v0.2`: VCF self-scoring and truth-ranked outlier AUPRC).
 
 ## 5. Licence & Clean-Room Compliance Notes
 
