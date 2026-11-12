@@ -328,3 +328,17 @@ fn events_are_deterministic_roundtrip_and_validated() {
     assert!(plan_run(&missing, None, None, None).is_err());
     assert_eq!(EventKind::ReadthroughDog.as_str(), "readthrough_dog");
 }
+
+#[test]
+fn version_less_gene_ids_match_versioned_annotation() {
+    let cfg = cfg_with(
+        "[[event]]\nid = \"V\"\nkind = \"exon_skip\"\ngene = \"GENE3\"\nexon = 2\npsi = 0.4\n",
+        200,
+    );
+    let mut reference = crate::genome::build_synthetic_reference(&cfg);
+    for t in &mut reference.transcripts {
+        t.gene_id.push_str(".7");
+    }
+    let out = simulate_run(&cfg, Some(reference), None).expect("versioned ids resolve");
+    assert_eq!(row(&out, "V").gene_id, "GENE3.7");
+}

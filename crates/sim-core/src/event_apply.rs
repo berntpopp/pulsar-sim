@@ -14,6 +14,29 @@ use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{AllelicRegime, PhasedVariant};
 use crate::math::{f64_to_usize, sample_beta, sample_lognormal};
 
+/// Map version-less gene ids (`ENSG00000075624`) to the annotation's versioned ids
+/// (`ENSG00000075624.18`, GENCODE) so event files work across annotation releases.
+fn canonical_gene_ids(reference: &ReferenceData, spec: &EventSpec) -> EventSpec {
+    let canon = |g: &Option<String>| {
+        g.as_ref().map(|g| {
+            let exact = reference.transcripts.iter().any(|t| &t.gene_id == g);
+            let versioned = reference
+                .transcripts
+                .iter()
+                .find(|t| t.gene_id.split_once('.').is_some_and(|(base, _)| base == g));
+            match (exact, versioned) {
+                (false, Some(t)) => t.gene_id.clone(),
+                _ => g.clone(),
+            }
+        })
+    };
+    EventSpec {
+        gene: canon(&spec.gene),
+        downstream_gene: canon(&spec.downstream_gene),
+        ..spec.clone()
+    }
+}
+
 /// Apply `cfg.event` in order to `reference`, returning truth rows, causal variants, and
 /// allelic-expression overrides. The reference sequence itself is never modified.
 pub fn apply_events(
@@ -21,7 +44,12 @@ pub fn apply_events(
     reference: &mut ReferenceData,
 ) -> Result<EventOutcome, SimError> {
     let mut out = EventOutcome::default();
-    for spec in &cfg.event {
+    let specs: Vec<EventSpec> = cfg
+        .event
+        .iter()
+        .map(|s| canonical_gene_ids(reference, s))
+        .collect();
+    for spec in &specs {
         match spec.kind {
             EventKind::ExonSkip | EventKind::IntronRetention | EventKind::AltSs => {
                 structural_event(spec, reference, &mut out)?;
