@@ -169,6 +169,25 @@ fn pseudoexon_is_haplotype_specific_and_depletes_its_allele() {
 }
 
 #[test]
+fn homozygous_pseudoexon_puts_the_causal_variant_on_both_haplotypes() {
+    let out = sim(
+        "[[event]]\nid = \"PE\"\nkind = \"pseudoexon\"\ngene = \"GENE6\"\nhaplotype = 1\npsi_h1 = 0.5\npsi_h2 = 0.5\n",
+        4000,
+    );
+    let v = out
+        .variants
+        .iter()
+        .find(|v| v.event_id.as_deref() == Some("PE"))
+        .expect("causal");
+    assert!(
+        v.h1_alt && v.h2_alt,
+        "psi on both haplotypes needs a homozygous variant"
+    );
+    let pe: Vec<_> = alns_of(&out, "GENE6.1.PE").collect();
+    assert!(pe.iter().any(|a| a.hp == 1) && pe.iter().any(|a| a.hp == 2));
+}
+
+#[test]
 fn sqtl_sets_haplotype_specific_isoform_usage() {
     let ev = "[[event]]\nid = \"SK6\"\nkind = \"exon_skip\"\ngene = \"GENE6\"\nexon = 3\npsi = 0.5\n\n\
               [[event]]\nid = \"Q\"\nkind = \"sqtl\"\ntx = \"GENE6.1\"\npsi_h1 = 0.9\npsi_h2 = 0.1\n";

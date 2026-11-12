@@ -379,7 +379,7 @@ fn pseudoexon_event(
     let hap = spec.haplotype.unwrap_or(1);
     let requested = pseudoexon_interval(spec, &parent)?;
     let seq = chrom_seq(reference, spec, &parent.chrom)?;
-    let (pe, var) = place_with_variant(spec, &parent, requested, seq, hap)?;
+    let (pe, mut var) = place_with_variant(spec, &parent, requested, seq, hap)?;
     let mut exons = parent.exons.clone();
     let at = exons.partition_point(|e| e.start_0b < pe.start_0b);
     exons.insert(at, pe);
@@ -394,6 +394,9 @@ fn pseudoexon_event(
         spec.psi_h1.unwrap_or(if hap == 1 { carrier } else { 0.0 }),
         spec.psi_h2.unwrap_or(if hap == 2 { carrier } else { 0.0 }),
     );
+    // The pseudoexon is variant-activated: every haplotype that includes it carries the variant.
+    var.h1_alt |= psi.0 > 0.0;
+    var.h2_alt |= psi.1 > 0.0;
     let r = if cfg.nmd_inhibition {
         1.0
     } else {
