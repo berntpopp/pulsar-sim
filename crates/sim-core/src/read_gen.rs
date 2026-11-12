@@ -451,9 +451,10 @@ fn homopolymer_len(slice: &[TxBase], idx: usize) -> usize {
 
 /// Indel multiplier growing linearly from `1` at run length 1 to `max_mult` at run length >= 6.
 /// Measured deletion probability at homopolymer length 1..=6+ relative to length 1
-/// (`fit_platforms` minimap2 alignments of public HG002 reads; `p_del_by_hp_1_to_6plus`).
+/// (`fit_platform.py` `p_del_by_hp_1_to_6plus`). RNA004: HG002 (a pooled same-lab fit lost in
+/// H4b leave-one-out); `HiFi`: mean of the HG002, SCRI heart and UHRR Kinnex Revio runs.
 const RNA004_HP_DEL: [f64; 6] = [1.0, 1.13, 1.6, 2.6, 4.05, 7.75];
-const HIFI_HP_DEL: [f64; 6] = [1.0, 5.17, 10.97, 18.9, 28.0, 50.1];
+const HIFI_HP_DEL: [f64; 6] = [1.0, 5.11, 10.57, 18.0, 26.69, 51.58];
 
 /// `(deletion, insertion)` rate multipliers for a base in a homopolymer run of `run_len`.
 ///
@@ -535,7 +536,7 @@ mod tests {
     #[test]
     fn measured_hp_curves_apply_to_rna004_and_hifi_deletions_only() {
         let hifi = SimConfig::for_mode(ReadMode::Hifi);
-        assert_eq!(homopolymer_mults(&hifi, 9), (50.1, 1.0));
+        assert_eq!(homopolymer_mults(&hifi, 9), (51.58, 1.0));
         assert_eq!(homopolymer_mults(&hifi, 1), (1.0, 1.0));
         let sr = SimConfig::for_mode(ReadMode::Sr);
         let (d, i) = homopolymer_mults(&sr, 6);

@@ -7,7 +7,7 @@
 
 use rand::Rng;
 
-use crate::config::{DrnaChemistry, ReadMode, SimConfig};
+use crate::config::{DrnaChemistry, HifiQualityBins, ReadMode, SimConfig};
 use crate::math::{f64_to_usize, sample_std_normal, usize_to_f64};
 
 /// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`).
@@ -87,7 +87,7 @@ const ONT_CDNA: QualityProfile = QualityProfile {
 
 // Fitted on PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (Revio-binned
 // Q3..Q50; 5000 primary reads of the minimap2 fit half, `scripts/cluster/fit_platform.py`).
-const HIFI: QualityProfile = QualityProfile {
+const HIFI_Q50: QualityProfile = QualityProfile {
     quantiles: [
         3, 3, 3, 10, 10, 17, 17, 22, 27, 35, 35, 40, 40, 40, 40, 40, 50, 50, 50, 50, 50,
     ],
@@ -97,6 +97,21 @@ const HIFI: QualityProfile = QualityProfile {
     ],
     read_var: 0.442,
     lag1: -0.057,
+};
+
+// Fitted on the pooled Q40-binned Kinnex Revio runs, SCRI heart control `flnc.bam` + UHRR
+// `flnc-1.bam` (5000 primary reads each, `scripts/cluster/h4b_loo.sh`). H4b leave-one-out: a
+// held-out Q40 run is 0.03 `D_KS` from a profile fitted on the other one, the HG002 Q50 fit 0.36.
+const HIFI_Q40: QualityProfile = QualityProfile {
+    quantiles: [
+        3, 3, 3, 10, 10, 17, 17, 22, 27, 35, 35, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+    ],
+    offset: [
+        -0.098, -0.086, -0.08, -0.074, -0.072, -0.073, -0.072, -0.072, -0.069, -0.07, -0.071,
+        -0.071, -0.071, -0.071, -0.071, -0.071, -0.072, -0.073, -0.073, -0.071, -0.069,
+    ],
+    read_var: 0.268,
+    lag1: -0.009,
 };
 
 /// Tail-dense probability grid of the marginal quantile tables (keeps low-Q mass calibrated).
@@ -114,7 +129,10 @@ const fn profile_for(cfg: &SimConfig, mate2: bool) -> &'static QualityProfile {
             DrnaChemistry::Rna004 => &ONT_DRNA_RNA004,
         },
         (ReadMode::OntCdna, _) => &ONT_CDNA,
-        (ReadMode::Hifi, _) => &HIFI,
+        (ReadMode::Hifi, _) => match cfg.hifi_quality_bins {
+            HifiQualityBins::RevioQ40 => &HIFI_Q40,
+            HifiQualityBins::RevioQ50 => &HIFI_Q50,
+        },
     }
 }
 
@@ -158,9 +176,10 @@ const fn rta3_bin(q: u8) -> u8 {
 /// `PacBio` Revio quality bins observed in the Kinnex FLNC fit data (`fit_platform.py`).
 const REVIO_BINS: [u8; 8] = [3, 10, 17, 22, 27, 35, 40, 50];
 
-/// Snap a Phred score to the nearest Revio bin (ties go to the lower bin).
-fn revio_bin(q: u8) -> u8 {
-    REVIO_BINS
+/// Snap a Phred score to the nearest Revio bin of `regime` (ties go to the lower bin).
+fn revio_bin(q: u8, regime: HifiQualityBins) -> u8 {
+    let top = usize::from(regime == HifiQualityBins::RevioQ50);
+    REVIO_BINS[..7 + top]
         .iter()
         .copied()
         .min_by_key(|&b| (b.abs_diff(q), b))
@@ -190,7 +209,7 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
             let q = quantile_phred(&p.quantiles, std_normal_cdf(z));
             let q = match cfg.read_mode {
                 ReadMode::Sr if binned => rta3_bin(q),
-                ReadMode::Hifi => revio_bin(q),
+                ReadMode::Hifi => revio_bin(q, cfg.hifi_quality_bins),
                 _ => q,
             };
             q + 33
@@ -247,12 +266,25 @@ mod tests {
     }
 
     #[test]
-    fn hifi_qualities_land_on_revio_bins() {
-        let cfg = SimConfig::for_mode(ReadMode::Hifi);
-        let mut rng = ChaCha8Rng::seed_from_u64(3);
-        let track = sample_quality_track(&mut rng, &cfg, false, 2000);
-        assert!(track.iter().all(|q| REVIO_BINS.contains(&(q - 33))));
-        assert_eq!(revio_bin(37), 35);
-        assert_eq!(revio_bin(45), 40);
+    fn hifi_qualities_land_on_revio_bins_of_the_chosen_regime() {
+        let top_q = |regime| {
+            let mut cfg = SimConfig::for_mode(ReadMode::Hifi);
+            cfg.hifi_quality_bins = regime;
+            let mut rng = ChaCha8Rng::seed_from_u64(3);
+            let track = sample_quality_track(&mut rng, &cfg, false, 20_000);
+            assert!(track.iter().all(|q| REVIO_BINS.contains(&(q - 33))));
+            track.iter().map(|q| q - 33).max().unwrap_or(0)
+        };
+        assert_eq!(
+            SimConfig::for_mode(ReadMode::Hifi).hifi_quality_bins,
+            HifiQualityBins::RevioQ40
+        );
+        assert_eq!(top_q(HifiQualityBins::RevioQ40), 40);
+        assert_eq!(top_q(HifiQualityBins::RevioQ50), 50);
+        assert_eq!(revio_bin(37, HifiQualityBins::RevioQ50), 35);
+        assert_eq!(revio_bin(45, HifiQualityBins::RevioQ50), 40);
+        assert_eq!(revio_bin(50, HifiQualityBins::RevioQ40), 40);
+        assert!(HifiQualityBins::parse_str("revio-q50").is_ok());
+        assert!(HifiQualityBins::parse_str("q50").is_err());
     }
 }

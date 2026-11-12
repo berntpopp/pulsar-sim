@@ -97,9 +97,34 @@ impl ReadMode {
 pub enum DrnaChemistry {
     /// `SQK-RNA002` (R9.4.1 pore), fitted on `SG-NEx`.
     Rna002,
-    /// `SQK-RNA004` (`RNA` pore), fitted on ONT open data `UHRR_HG002_2026.06`.
+    /// `SQK-RNA004` (`RNA` pore), fitted on ONT open data `UHRR_HG002_2026.06` (Dorado HAC). Other
+    /// labs' basecaller setups differ from it by more than the simulator error (`H4b`).
     #[default]
     Rna004,
+}
+
+/// `PacBio` Revio quality binning regime (a run/software property, `H4b`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HifiQualityBins {
+    /// Bins up to `Q40` (2 of 3 public Kinnex Revio runs; default by leave-one-out).
+    #[default]
+    RevioQ40,
+    /// Bins up to `Q50` (the HG002 Kinnex Revio run).
+    RevioQ50,
+}
+
+impl HifiQualityBins {
+    /// Parse `revio-q40` / `revio-q50`.
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "revio-q40" => Ok(Self::RevioQ40),
+            "revio-q50" => Ok(Self::RevioQ50),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown hifi_quality_bins '{other}', expected revio-q40|revio-q50"
+            ))),
+        }
+    }
 }
 
 impl DrnaChemistry {
@@ -312,6 +337,8 @@ pub struct SimConfig {
     pub kinnex_truncation_rate: f64,
     /// `ont-drna` chemistry (`rna002` | `rna004`); selects error rates and the quality profile.
     pub drna_chemistry: DrnaChemistry,
+    /// `hifi` Revio quality binning (`revio-q40` | `revio-q50`); selects the quality profile.
+    pub hifi_quality_bins: HifiQualityBins,
     /// Spec-driven biological events (`[[event]]` tables), applied in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event: Vec<EventSpec>,
@@ -372,6 +399,7 @@ impl Default for SimConfig {
             internal_priming_rate: 0.0,
             kinnex_truncation_rate: 0.0,
             drna_chemistry: DrnaChemistry::Rna004,
+            hifi_quality_bins: HifiQualityBins::RevioQ40,
             event: Vec::new(),
         }
     }
@@ -404,16 +432,16 @@ impl SimConfig {
                 cfg.internal_priming_rate = 0.02;
             }
             ReadMode::OntDrna => cfg.set_drna_chemistry(DrnaChemistry::Rna004),
-            // PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (minimap2 `splice:hq`,
-            // GRCh38, 30k fit-half reads): 0.106% mismatches of which ~0.06% are HG002 germline
-            // (`ponytail:` estimate, not masked with a VCF), 0.056% ins, 0.162% del events;
-            // p_del at hp 1..>=6 = 0.029/0.15/0.32/0.55/0.81/1.45%. The linear multiplier is set to
-            // 11.2 so the MEAN del rate matches (LSQ on the curve, 40.6, gave 5x too many indels
-            // in H4; the hp >= 6 tail is under-modelled); 2.1% supplementary/primary.
+            // PacBio Kinnex full-length RNA Revio FLNC (minimap2 `splice:hq`, GRCh38): HG002 0.106%
+            // mismatches of which ~0.06% are germline (`ponytail:` estimate, not VCF-masked).
+            // Indels are the equal-weight mean of 3 independent Revio runs (HG002, SCRI heart, UHRR;
+            // H4b leave-one-out beat the HG002-only fit): 0.066% ins, p_del at hp 1 = 0.0217%
+            // (curve in `read_gen::HIFI_HP_DEL`); HG002 alone deletes ~1.6x more. The linear
+            // multiplier (unused by the curve) stays 11.2; 2.1% supplementary/primary (HG002).
             ReadMode::Hifi => {
                 cfg.sub_rate = 0.000_5;
-                cfg.ins_rate = 0.000_56;
-                cfg.del_rate = 0.000_29;
+                cfg.ins_rate = 0.000_66;
+                cfg.del_rate = 0.000_217;
                 cfg.homopolymer_indel_multiplier = 11.2;
                 cfg.chimera_rate = 0.021;
             }

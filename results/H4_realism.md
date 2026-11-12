@@ -13,8 +13,10 @@ The previous `results/realism.md` (all `PASS`) was circular: its "Geuvadis / SG-
 ```bash
 D=/home/bernt-popp/development/PULSAR/data/raw   # real data, read-only, not in git
 # Illumina (Geuvadis ERR188383, HiSeq 2000 2x75, STAR, chrX subset)
+# The table below used --frag-mean 450 --frag-sd 150. Use 185 / 90 from now on: ERR188383's real
+# unspliced TLEN has median 164 bp (IQR 130-250), and three more Geuvadis subsets have 161-174 (H4b).
 pulsar-sim simulate --mode sr --fasta $D/rnasplice_chrx/X.fa.gz --gtf $D/rnasplice_chrx/genes_chrX.gtf \
-  --reads 4000 --read-len 75 --frag-mean 450 --frag-sd 150 --threads 4 --seed 42 --out-dir sim/sr
+  --reads 4000 --read-len 75 --frag-mean 185 --frag-sd 90 --threads 4 --seed 42 --out-dir sim/sr
 pulsar-sim realism --mode sr --real-bam $D/rnasplice_chrx/ERR188383.Aligned.out.bam \
   --fasta $D/rnasplice_chrx/X.fa.gz --sim-dir sim/sr --out-json results/raw/H4_realism_sr.json
 # ONT (SG-NEx K562, minimap2, chr22:1-17.5 Mb); MODE=ont-drna BAM=K562_directRNA_replicate6.bam
