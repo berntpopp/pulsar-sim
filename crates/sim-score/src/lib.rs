@@ -22,7 +22,8 @@ pub use perturb::{
 use serde::{Deserialize, Serialize};
 use sim_core::math::{spearman_rho, usize_to_f64};
 use sim_core::{
-    CigarOp, PhasedVariant, RnaEditingSite, SimError, TruthAlignment, extract_cigar_introns,
+    CigarOp, PhasedVariant, RnaEditingSite, SimError, TruthAlignment, cigar_ref_span,
+    extract_cigar_introns,
 };
 use sim_io::{LoadedTruthBundle, io_err, load_truth_bundle, parse_vcf_file, read_sam_or_bam};
 
@@ -39,10 +40,14 @@ pub struct ScoreReport {
     pub base_cigar_accuracy: f64,
     /// Mean absolute difference in `NM:i` edit distance (`0.0` when exact).
     pub edit_diff: f64,
-    /// Splice junction discovery F1 at exact `0 bp` coordinate tolerance.
+    /// Junction-set F1 at `0 bp` over junctions supported by `>= 2` reads on each side.
     pub junction_f1_0bp: f64,
-    /// Splice junction discovery F1 at tolerant `+-10 bp` coordinate tolerance.
+    /// Junction-set F1 at `+-10 bp` over junctions supported by `>= 2` reads on each side.
     pub junction_f1_10bp: f64,
+    /// Per read: fraction of the truth read's introns reproduced exactly by its candidate alignment.
+    pub read_junction_recall_0bp: f64,
+    /// Per read: fraction of the candidate alignment's introns that are true introns of that read.
+    pub read_junction_precision_0bp: f64,
     /// Germline SNV F1 of the candidate VCF (`null` when no `--vcf` was scored).
     pub snp_f1: Option<f64>,
     /// Germline short-indel F1 of the candidate VCF (`null` when no `--vcf` was scored).
@@ -101,6 +106,8 @@ pub fn score_bundle(
     let (mapping_precision, mapping_recall, mapping_f1, base_cigar_accuracy, edit_diff) =
         eval_mapping_and_cigar(&truth.alignments, &mapped_cand);
     let (exact_junc_f1, tolerant_junc_f1) = eval_junctions(&truth.alignments, cand_alns);
+    let (read_junction_recall_0bp, read_junction_precision_0bp) =
+        eval_read_junctions(&truth.alignments, &mapped_cand);
     let (snp_f1, indel_f1) = cand_vars
         .map(|cv| eval_variants(&truth.variants, cv))
         .unzip();
@@ -118,6 +125,8 @@ pub fn score_bundle(
         edit_diff,
         junction_f1_0bp: exact_junc_f1,
         junction_f1_10bp: tolerant_junc_f1,
+        read_junction_recall_0bp,
+        read_junction_precision_0bp,
         snp_f1,
         indel_f1,
         cigar_indel_recall,
@@ -160,7 +169,7 @@ fn eval_mapping_and_cigar(
     let (mut tp_map, mut cigar_acc_sum, mut nm_diff_sum) = (0usize, 0.0_f64, 0.0_f64);
     for t in truth {
         if let Some(c) = mapped_cand.get(&(t.qname.as_str(), t.flag & 0xC0)) {
-            if c.chrom == t.chrom && c.pos_0b.abs_diff(t.pos_0b) <= 5 {
+            if same_locus(t, c) {
                 tp_map += 1;
             }
             cigar_acc_sum += read_cigar_base_accuracy(t, c);
@@ -241,16 +250,65 @@ fn eval_junctions(truth: &[TruthAlignment], cand: &[TruthAlignment]) -> (f64, f6
     )
 }
 
+/// Minimum read support for a junction to enter the junction-set F1 (single noisy long reads
+/// otherwise dominate precision; LRGASP-style evaluations also threshold support).
+const MIN_JUNCTION_SUPPORT: usize = 2;
+
 fn unique_introns(alns: &[TruthAlignment]) -> Vec<(String, usize, usize)> {
-    let mut out = Vec::new();
+    let mut counts: HashMap<(String, usize, usize), usize> = HashMap::new();
     for a in alns.iter().filter(|a| a.flag & 0x904 == 0) {
         for (s, e) in extract_cigar_introns(a.pos_0b, &a.cigar) {
-            out.push((a.chrom.clone(), s, e));
+            *counts.entry((a.chrom.clone(), s, e)).or_default() += 1;
         }
     }
+    let mut out: Vec<_> = counts
+        .into_iter()
+        .filter(|&(_, n)| n >= MIN_JUNCTION_SUPPORT)
+        .map(|(k, _)| k)
+        .collect();
     out.sort();
-    out.dedup();
     out
+}
+
+/// Correct locus: same chromosome and start within 5 bp, or reference intervals overlapping by
+/// at least half of the truth span (long reads whose noisy ends an aligner soft-clips).
+fn same_locus(t: &TruthAlignment, c: &TruthAlignment) -> bool {
+    if c.chrom != t.chrom {
+        return false;
+    }
+    if c.pos_0b.abs_diff(t.pos_0b) <= 5 {
+        return true;
+    }
+    let (t_end, c_end) = (
+        t.pos_0b + cigar_ref_span(&t.cigar),
+        c.pos_0b + cigar_ref_span(&c.cigar),
+    );
+    let overlap = t_end.min(c_end).saturating_sub(t.pos_0b.max(c.pos_0b));
+    2 * overlap >= t_end - t.pos_0b
+}
+
+fn eval_read_junctions(truth: &[TruthAlignment], mapped_cand: &AlnMap<'_>) -> (f64, f64) {
+    let (mut t_hit, mut t_all, mut c_hit, mut c_all) = (0usize, 0usize, 0usize, 0usize);
+    for t in truth {
+        let t_int = extract_cigar_introns(t.pos_0b, &t.cigar);
+        let c_int = mapped_cand
+            .get(&(t.qname.as_str(), t.flag & 0xC0))
+            .filter(|c| c.chrom == t.chrom)
+            .map(|c| extract_cigar_introns(c.pos_0b, &c.cigar))
+            .unwrap_or_default();
+        t_all += t_int.len();
+        c_all += c_int.len();
+        t_hit += t_int.iter().filter(|i| c_int.contains(i)).count();
+        c_hit += c_int.iter().filter(|i| t_int.contains(i)).count();
+    }
+    let ratio = |a: usize, b: usize| {
+        if b == 0 {
+            1.0
+        } else {
+            usize_to_f64(a) / usize_to_f64(b)
+        }
+    };
+    (ratio(t_hit, t_all), ratio(c_hit, c_all))
 }
 
 fn match_junction_f1(
