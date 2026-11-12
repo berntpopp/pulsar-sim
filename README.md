@@ -5,9 +5,9 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 `pulsar-sim` generates paired-end Illumina short reads (`sr`), Oxford Nanopore direct RNA (`ont-drna`) and cDNA (`ont-cdna`) long reads, and PacBio HiFi (`hifi`) transcripts with:
 - **Exact Haplotype-to-Reference CIGAR Composition:** Composes maternal (`H1`) and paternal (`H2`) phased SNVs/indels, spliced exon chains (`N`), and sequencing errors (`M/I/D/S`) into reference-coordinate `truth.sam` / `truth.bam` with mandatory per-read self-verification (`ref_span == M + D + N`, `read_len == M + I + S`, exact sequence & `NM:i` replay).
 - **Allele-Specific Expression & Splicing (`ASE` / `ASJ`):** Beta-Binomial allelic ratios (`truth_ase.tsv`), cis-sQTL haplotype junction shifts (`truth_asj.tsv`), and phased `HP:i:1|2` + `PS:i` SAM tags.
-- **Splicing Events & Adversarial Cases:** `SE`, `A5SS`, `A3SS`, `MXE`, `RI` (intron retention), `NAGNAG` (`±3 bp` tandem acceptors), ultra-short micro-exons (`6..=27 bp` with nearby indels), unannotated skipped cassette exons (`Ψ = 0`), and `FRASER 2.0`-style zero-sum cohort splicing outliers (`truth_junctions.tsv`, `truth_outliers.tsv`).
+- **Splicing Events & Adversarial Cases:** `SE`, `A5SS`, `A3SS`, `MXE`, `RI` (intron retention), `NAGNAG` (`±3 bp` tandem acceptors), ultra-short micro-exons (`6..=27 bp` with nearby indels), unannotated skipped cassette exons (`Ψ = 0`), and cohort-level `FRASER 2.0` splicing outliers realised in reads (`pulsar-sim cohort`, below).
 - **Strand-Aware RNA Editing:** `ADAR` (`A→G` on `+`, `T→C` on `-` in `5'-UAG-3'` / `Alu` clusters) and `APOBEC` (`C→T` on `+`, `G→A` on `-` in `5'-UCA-3'`) recorded in `truth_editing.tsv` and excluded from `truth_variants.vcf`.
-- **Aligner-Agnostic Scoring (`pulsar-sim score`):** Evaluates any SAM/BAM/VCF/TSV output against ground truth across mapping accuracy, base-level CIGAR/indel accuracy, splice junction F1 (`0 bp` and `±10 bp`), SNP/indel F1, RNA editing false-positive rate, MEC switch error & phase block N50, ASE Spearman *r*, ASJ F1, and cohort outlier AUPRC.
+- **Aligner-Agnostic Scoring (`pulsar-sim score`):** Evaluates any SAM/BAM/VCF/TSV output against ground truth across mapping accuracy, base-level CIGAR/indel accuracy, splice junction F1 (`0 bp` and `±10 bp`), SNP/indel F1, RNA editing false-positive rate, MEC switch error & phase block N50, ASE Spearman *r* and ASJ F1; `score-outliers` / `score-counts` / `score-junction-counts` score caller p-values, gene counts and FRASER junction counts against cohort truth.
 
 ## Quick Start
 
@@ -24,6 +24,51 @@ cargo run --release -- score --truth-dir out/demo --sam out/demo/truth.sam --out
 # Run realism evaluation (Geuvadis ERR188383 & SG-NEx Hct116 dRNA/cDNA summaries)
 cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md
 ```
+
+## Expression & Cohorts
+
+Baseline gene TPM ~ `LogNormal(ln 10, 1.5)` (or `--expression-tsv` salmon `quant.sf` / RSEM / `id<TAB>TPM`,
+gene or transcript ids). Short-read fragments are allocated ∝ TPM × effective length; long-read molecules ∝ TPM.
+
+```bash
+pulsar-sim cohort --samples 12 --cases 6 --design cohort.toml --out-dir out/cohort [--fasta ref.fa --gtf genes.gtf] [--threads 8]
+```
+
+```toml
+# cohort.toml (all keys optional; defaults shown)
+depth = 1000000.0            # mean library size (molecules); s_i ~ LogNormal(ln depth, depth_sdlog)
+depth_sdlog = 0.25
+batches = 1                  # round-robin; gamma_gb ~ N(0, batch_sd^2) when > 1
+batch_sd = 0.3
+latent_factors = 2           # h_i ~ N(0, I_q), W_g ~ N(0, latent_sd^2)
+latent_sd = 0.2
+dispersion_a0 = 0.05         # alpha_g = (a0 + a1/mu_g) * exp(N(0, scatter_sd^2))
+dispersion_a1 = 1.5
+dispersion_scatter_sd = 0.5
+de_fraction = 0.05           # FC = 1.5 + Exp(1), random sign
+residuals = "nb"             # or "t5" (Student-t5 on the log scale)
+expression_outlier_freq = 1e-3
+expression_outlier_z = 3.0
+splicing_outlier_freq = 1e-3
+splicing_delta_min = 0.2
+splicing_delta_max = 0.8
+```
+
+Every sample is streamed to `<out>/<sample_id>/` by the normal engine (one sample in memory at a time);
+outliers are injected into that sample's molecule weights, so truth only describes what the reads contain.
+`<out>/cohort/` holds `reference.fa`, `transcripts.gtf`, `design.toml` and:
+
+| File | Columns |
+|---|---|
+| `samples.tsv` | `sample_id group batch library_size realised_molecules latent_1..q` |
+| `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realised molecules (fragments) per gene, from the streamed tally |
+| `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
+| `truth_expression_outliers.tsv` | `sample_id gene_id z direction sd_log2 expected_before expected_after realised_count cohort_median_count` |
+| `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
+
+Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites); the GTF given to
+the aligner is the full simulated annotation; `truth_counts` count fragments by gene of origin (no
+strand-unaware overlap resolution).
 
 ## Architecture
 
