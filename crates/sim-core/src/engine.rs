@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
@@ -331,21 +331,49 @@ pub struct RunTruth {
 }
 
 /// Simulate one molecule from the plan (pure function of `(cfg.seed, sample_id, mol_idx)`).
+/// Redraws allowed for a molecule whose read cannot be anchored to the reference.
+const MAX_ANCHOR_ATTEMPTS: u64 = 16;
+
+/// Simulate one molecule, redrawing its sequencing randomness and fragment position when a read
+/// lies wholly inside inserted haplotype sequence (attempt 0 keeps the original seed).
 fn simulate_molecule(
     cfg: &SimConfig,
     plan: &RunPlan,
     mol: &SampledMolecule,
 ) -> Result<MoleculeResult, SimError> {
+    let mut last = None;
+    for attempt in 0..MAX_ANCHOR_ATTEMPTS {
+        let item = (mol.mol_idx as u64) ^ (attempt << 48);
+        let mut rng =
+            ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "seq_mol", &cfg.sample_id, item));
+        let moved;
+        let m = if attempt == 0 {
+            mol
+        } else {
+            moved = SampledMolecule {
+                rel_start_permille: rng.gen_range(0..=1000),
+                ..mol.clone()
+            };
+            &moved
+        };
+        match simulate_molecule_once(cfg, plan, m, &mut rng) {
+            Err(SimError::UnanchoredRead(q)) => last = Some(q),
+            other => return other,
+        }
+    }
+    Err(SimError::UnanchoredRead(last.unwrap_or_default()))
+}
+
+fn simulate_molecule_once(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    mol: &SampledMolecule,
+    rng: &mut ChaCha8Rng,
+) -> Result<MoleculeResult, SimError> {
     let base_ptx = &plan.prepared[mol.tx_idx.min(plan.prepared.len() - 1)];
     let chrom_seq = plan
         .chrom_seq(&base_ptx.tx.chrom)
         .ok_or_else(|| SimError::InvalidInput(format!("missing chrom {}", base_ptx.tx.chrom)))?;
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
-        cfg.seed,
-        "seq_mol",
-        &cfg.sample_id,
-        mol.mol_idx as u64,
-    ));
     let pre_ptx;
     let (active, trace) = if let Some(decay_len) = base_ptx.dog_decay_len {
         pre_ptx = build_dog_window(cfg, base_ptx, mol, decay_len);
@@ -366,7 +394,7 @@ fn simulate_molecule(
         partner.as_deref(),
         &*plan.editing_sites,
     );
-    sequence_molecule(&mut rng, cfg, active, chrom_seq, ctx)
+    sequence_molecule(rng, cfg, active, chrom_seq, ctx)
 }
 
 /// Stream all molecules in ordered chunks to `sink`; output is identical for any thread count.
@@ -471,4 +499,46 @@ pub fn simulate_matched_platforms(
             simulate_run(&cfg, Some(reference.clone()), Some(variants.clone())).map(|o| (mode, o))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cigar::verify_read_invariant;
+
+    #[test]
+    fn reads_inside_large_insertions_are_redrawn_not_fatal() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_count = 3000;
+        cfg.read_len = 50;
+        cfg.frag_len_mean = 120.0;
+        cfg.frag_len_sd = 10.0;
+        let reference = build_synthetic_reference(&cfg);
+        let tx = reference
+            .transcripts
+            .iter()
+            .max_by_key(|t| t.exons.iter().map(|e| e.len()).max())
+            .expect("tx");
+        let exon = tx.exons.iter().max_by_key(|e| e.len()).expect("exon");
+        let pos = exon.start_0b + (exon.len() >> 1);
+        let seq = reference.chrom_seq(&tx.chrom).expect("chrom");
+        let mut alt = vec![seq[pos]];
+        alt.extend(std::iter::repeat_n(b'C', 400));
+        let ins = PhasedVariant {
+            chrom: tx.chrom.clone(),
+            pos_0b: pos,
+            ref_bases: vec![seq[pos]],
+            alt_bases: alt,
+            h1_alt: true,
+            h2_alt: true,
+            phase_set: 1,
+            event_id: None,
+        };
+        let out = simulate_run(&cfg, Some(reference), Some(vec![ins])).expect("no abort");
+        assert_eq!(out.truth_reads.len(), 3000);
+        for aln in &out.alignments {
+            let chrom = out.reference.chrom_seq(&aln.chrom).expect("chrom");
+            verify_read_invariant(aln, chrom).expect("invariant");
+        }
+    }
 }

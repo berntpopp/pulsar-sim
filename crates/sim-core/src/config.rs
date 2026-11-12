@@ -34,6 +34,10 @@ pub enum SimError {
         /// Detailed invariant failure message.
         detail: String,
     },
+    /// A sampled read has no reference-anchored base (e.g. it lies wholly inside a haplotype
+    /// insertion); the engine redraws such molecules instead of aborting.
+    #[error("read {0} has no reference-mapped bases")]
+    UnanchoredRead(String),
 }
 
 /// Supported sequencing read simulation modes.

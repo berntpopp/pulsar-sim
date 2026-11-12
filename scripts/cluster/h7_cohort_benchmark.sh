@@ -22,7 +22,7 @@ SIM=$SIM_REPO/target/release/pulsar-sim
 PULSAR=$HOME/work/pulsar-v017/target/release/pulsar
 ANALYSES=$HOME/work/pulsar-analyses
 PY=$WORK/miniforge/envs/annotation/bin/python3
-OUT=$HOME/work/h7_cohort
+OUT=${H7_OUT:-$HOME/work/h7_cohort}
 mkdir -p "$OUT/align" "$OUT/scores" "$OUT/analyses"
 export PATH=$HOME/.cargo/bin:$PATH
 log() { echo "[$(date +%T)] $*"; }
@@ -30,7 +30,7 @@ log() { echo "[$(date +%T)] $*"; }
 log "build pulsar-sim $(git -C "$SIM_REPO" rev-parse --short HEAD 2>/dev/null || echo rsync)"
 (cd "$SIM_REPO" && CARGO_BUILD_JOBS=$T cargo build --release -q)
 
-PIDX=$OUT/grch38_gencode_v46.lowmem.pidx
+PIDX=${H7_PIDX:-$OUT/grch38_gencode_v46.lowmem.pidx}
 [[ -s $PIDX ]] || { log "index"; "$PULSAR" index --fasta "$D/GRCh38.fa" --gtf "$D/gencode.v46.gtf" --low-mem -o "$PIDX"; }
 
 cat >"$OUT/design.toml" <<EOF
