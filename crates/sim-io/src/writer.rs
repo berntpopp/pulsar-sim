@@ -235,3 +235,44 @@ fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
         r.artifact.as_str()
     );
 }
+
+// ponytail: re-hashes inputs per sample in cohort mode (~2 s per 3 GB FASTA); cache if that ever matters.
+pub(crate) fn input_sha256(cfg: &SimConfig) -> Result<BTreeMap<String, String>, SimError> {
+    let inputs = [
+        ("fasta_path", &cfg.fasta_path),
+        ("gtf_path", &cfg.gtf_path),
+        ("vcf_path", &cfg.vcf_path),
+        ("expression_tsv", &cfg.expression_tsv),
+    ];
+    let mut out = BTreeMap::new();
+    for (key, path) in inputs {
+        let Some(path) = path else { continue };
+        let mut file = File::open(path).map_err(|e| io_err(path, e))?;
+        let mut sha = Sha256::new();
+        io::copy(&mut file, &mut sha).map_err(|e| io_err(path, e))?;
+        out.insert(String::from(key), hex_encode(&sha.finalize()));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod input_hash_tests {
+    use super::input_sha256;
+
+    #[test]
+    fn input_hash_tracks_file_content_not_path() {
+        let path = std::env::temp_dir().join("pulsar_sim_io_input_hash.tsv");
+        let cfg = sim_core::SimConfig {
+            expression_tsv: Some(path.clone()),
+            ..sim_core::SimConfig::default()
+        };
+        std::fs::write(&path, "GENE1\t10\n").expect("write");
+        let a = input_sha256(&cfg).expect("hash");
+        std::fs::write(&path, "GENE1\t20\n").expect("write");
+        let b = input_sha256(&cfg).expect("hash");
+        assert_eq!(a.keys().collect::<Vec<_>>(), ["expression_tsv"]);
+        assert_ne!(a, b);
+        assert_eq!(cfg.config_sha256().ok(), cfg.config_sha256().ok());
+        let _ = std::fs::remove_file(&path);
+    }
+}
