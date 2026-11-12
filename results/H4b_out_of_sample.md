@@ -1,6 +1,6 @@
 # H4b — Out-of-sample realism with frozen parameters
 
-- **Verdict:** `FAIL`. Within the pre-declared gate, 52 of 103 metric × sample cells pass: `ont-drna` 22/40, `hifi` 18/30, `sr` 12/33. Two parameter groups fitted on the single HG002 PacBio run are **overfit to that run**: the Revio quality profile and the deletion rate. The RNA004 error model **transfers** to new samples from the same lab. Its remaining gaps are the same against new samples as against the fit sample, so they come from the model's structure, not from overfitting.
+- **Verdict:** `FAIL`. After the leave-one-out-selected changes (`7226ef8`, see the update section below), 57/103 cells pass. The original run at `cb2ca0b` is described here: Within the pre-declared gate, 52 of 103 metric × sample cells pass: `ont-drna` 22/40, `hifi` 18/30, `sr` 12/33. Two parameter groups fitted on the single HG002 PacBio run are **overfit to that run**: the Revio quality profile and the deletion rate. The RNA004 error model **transfers** to new samples from the same lab. Its remaining gaps are the same against new samples as against the fit sample, so they come from the model's structure, not from overfitting.
 - **Simulator under test:** `cb2ca0b` (release build on bih-hpc in a private scratch target dir). No model constant was changed for this run.
 - **Seed:** `42` for every `simulate`. `realism` is deterministic.
 - **Raw JSON:** `results/raw/H4b_<mode>_{sim_vs_fit,sim_vs_<new>,fit_vs_<new>}.json`, with new-vs-new pairs in `results/raw/H4b_<mode>_<a>_vs_<b>.json` and per-sample parameter fits in `results/raw/H4b_fits/`. All are gitignored.
@@ -130,7 +130,7 @@ Flags:
      - junction motif: 16.5% "other".
    - The motif excess comes from one annotated transcript with a GG-AT intron (`ENST00000398297`). The random expression draw gave it 194 reads; the truth junction table confirms that every simulated junction is annotated.
 
-## Proposed model changes (NOT applied)
+## Proposed model changes (as first proposed; the update below shows which ones LOO accepted)
 
 Ranked by out-of-sample evidence. Expected effects are estimates from the tables above and still need a re-run of this harness.
 
@@ -163,7 +163,167 @@ Ranked by out-of-sample evidence. Expected effects are estimates from the tables
 - **"First 200k reads" means the start of each run** (first FLNC ZMWs, first basecalled reads), as it did for the fit.
 - **Sample germline variants count as errors on every real side.**
 
-## Full three-way tables
+
+## Update: leave-one-out model selection and re-run (`7226ef8`)
+
+- **Verdict (same pre-declared gate):** `FAIL`, **57/103** cells pass, up from 52/103.
+  - `hifi`: 18 → 20/30
+  - `sr`: 12 → 15/33
+  - `ont-drna`: 22/40, unchanged (no RNA004 constant changed)
+- **Seed:** `42`.
+- **Raw data:**
+  - after the change: `results/raw/H4b_after/`
+  - before: `results/raw/H4b_before/`
+  - LOO: `results/raw/H4b_loo_*.json`
+  - pooled quality fits: `results/raw/H4b_loo_q/`
+
+### Method
+
+Each proposal had to win a leave-one-out test before it became a default:
+1. For every independent run, refit the parameter on the *other* runs, with equal weight per run.
+2. Build a patched simulator in scratch, simulate (seed 42), and score it against the held-out run.
+3. Compare with the current HG002-only model on the same held-out run.
+4. The floor is the mean real-vs-real distance from the training runs to the held-out run.
+
+For HG002 the "current" model is in-sample (fitted on its other half), so that comparison is tilted toward the current model.
+
+```bash
+sbatch -p short -c 16 --mem 48G -t 4:00:00 scripts/cluster/h4b_loo.sh     # folds B1-B5 + floors
+python3 -I scripts/cluster/h4b_loo_table.py results/raw > results/raw/H4b_loo_table.md
+```
+
+Fold design:
+
+| Fold | `hifi` errors from | `hifi` quality from | held out | RNA004 deletions from | held out | `sr` indel law from | held out |
+|---|---|---|---|---|---|---|---|
+| B1 | SCRI, UHRR | SCRI+UHRR | HG002 | rep2, UHRR | rep1 | 3 others | ERR188383 |
+| B2 | HG002, UHRR | HG002+UHRR | SCRI | rep1, UHRR | rep2 | 3 others | ERR188428 |
+| B3 | HG002, SCRI | HG002+SCRI | UHRR | rep1, rep2 | UHRR | 3 others | ERR188454 |
+| B4 | HG002, UHRR | UHRR (Q40 regime only) | SCRI | — | — | 3 others | ERR204916 |
+| B5 | HG002, SCRI | SCRI (Q40 regime only) | UHRR | — | — | — | — |
+
+### LOO results
+
+Per-fold distances (`D_KS / W_1/IQR`, or `JSD`):
+
+| Mode | Held-out run | Metric | Current (HG002-only) | LOO (other runs) | Floor (mean real-vs-real) |
+|---|---|---|---:|---:|---:|
+| `hifi` | HG002 | `quality_r1` | 0.038 / 0.181 | 0.289 / 0.457 | 0.318 / 0.330 |
+| `hifi` | HG002 | `quality_first_10pct_cycles` | 0.018 / 0.037 | 0.312 / 0.342 | 0.312 / 0.318 |
+| `hifi` | HG002 | `quality_last_10pct_cycles` | 0.119 / 0.628 | 0.204 / 0.730 | 0.323 / 0.335 |
+| `hifi` | HG002 | `indel_rate_per_read` | 0.077 / 0.117 | 0.076 / 0.211 | 0.111 / 0.221 |
+| `hifi` | HG002 | `indel_length_class` | 0.0003 | 0.0002 | 0.0002 |
+| `hifi` | SCRI | `quality_r1` | 0.357 / 0.136 | 0.168 / 0.085 | 0.165 / 0.047 |
+| `hifi` | SCRI | `quality_first_10pct_cycles` | 0.330 / 0.095 | 0.139 / 0.043 | 0.163 / 0.045 |
+| `hifi` | SCRI | `quality_last_10pct_cycles` | 0.418 / 0.256 | 0.246 / 0.209 | 0.167 / 0.049 |
+| `hifi` | SCRI | `indel_rate_per_read` | 0.179 / 0.254 | 0.142 / 0.152 | 0.074 / 0.145 |
+| `hifi` | SCRI | `indel_length_class` | 0.0007 | 0.0006 | 0.0001 |
+| `hifi` | UHRR | `quality_r1` | 0.357 / 0.134 | 0.168 / 0.082 | 0.165 / 0.048 |
+| `hifi` | UHRR | `quality_first_10pct_cycles` | 0.330 / 0.092 | 0.139 / 0.040 | 0.163 / 0.046 |
+| `hifi` | UHRR | `quality_last_10pct_cycles` | 0.418 / 0.259 | 0.246 / 0.213 | 0.167 / 0.047 |
+| `hifi` | UHRR | `indel_rate_per_read` | 0.164 / 0.226 | 0.133 / 0.133 | 0.081 / 0.130 |
+| `hifi` | UHRR | `indel_length_class` | 0.0007 | 0.0007 | 0.0001 |
+| `hifi` | SCRI (qual: Q40 run only) | `quality_r1` | 0.357 / 0.136 | 0.029 / 0.054 | 0.165 / 0.047 |
+| `hifi` | SCRI (qual: Q40 run only) | `quality_first_10pct_cycles` | 0.330 / 0.095 | 0.023 / 0.011 | 0.163 / 0.045 |
+| `hifi` | SCRI (qual: Q40 run only) | `quality_last_10pct_cycles` | 0.418 / 0.256 | 0.119 / 0.176 | 0.167 / 0.049 |
+| `hifi` | SCRI (qual: Q40 run only) | `indel_rate_per_read` | 0.179 / 0.254 | 0.142 / 0.152 | 0.074 / 0.145 |
+| `hifi` | SCRI (qual: Q40 run only) | `indel_length_class` | 0.0007 | 0.0006 | 0.0001 |
+| `hifi` | UHRR (qual: Q40 run only) | `quality_r1` | 0.357 / 0.134 | 0.029 / 0.050 | 0.165 / 0.048 |
+| `hifi` | UHRR (qual: Q40 run only) | `quality_first_10pct_cycles` | 0.330 / 0.092 | 0.009 / 0.005 | 0.163 / 0.046 |
+| `hifi` | UHRR (qual: Q40 run only) | `quality_last_10pct_cycles` | 0.418 / 0.259 | 0.119 / 0.176 | 0.167 / 0.047 |
+| `hifi` | UHRR (qual: Q40 run only) | `indel_rate_per_read` | 0.164 / 0.226 | 0.133 / 0.133 | 0.081 / 0.130 |
+| `hifi` | UHRR (qual: Q40 run only) | `indel_length_class` | 0.0007 | 0.0007 | 0.0001 |
+| `ont-drna` | HG002 rep1 | `indel_rate_per_read` | 0.175 / 0.349 | 0.216 / 0.358 | 0.070 / 0.189 |
+| `ont-drna` | HG002 rep1 | `indel_length_class` | 0.0001 | 0.0001 | 0.0003 |
+| `ont-drna` | HG002 rep2 | `indel_rate_per_read` | 0.144 / 0.401 | 0.164 / 0.371 | 0.041 / 0.120 |
+| `ont-drna` | HG002 rep2 | `indel_length_class` | 0.0008 | 0.0007 | 0.0002 |
+| `ont-drna` | UHRR | `indel_rate_per_read` | 0.127 / 0.385 | 0.142 / 0.355 | 0.053 / 0.160 |
+| `ont-drna` | UHRR | `indel_length_class` | 0.0005 | 0.0005 | 0.0001 |
+| `sr` | ERR188383 | `indel_length_class` | 0.0381 | 0.0381 | 0.0174 |
+| `sr` | ERR188428 | `indel_length_class` | 0.0364 | 0.0364 | 0.0200 |
+| `sr` | ERR188454 | `indel_length_class` | 0.0525 | 0.0595 | 0.0201 |
+| `sr` | ERR204916 | `indel_length_class` | 0.0786 | 0.1075 | 0.0177 |
+
+
+Mean over the three main folds (B1–B3), current vs LOO:
+
+- `hifi` `quality_r1`: 0.250 / 0.150 vs 0.208 / 0.208 (floor 0.216 / 0.142)
+- `hifi` `quality_first_10pct_cycles`: 0.226 / 0.075 vs 0.197 / 0.142 (floor 0.212 / 0.136)
+- `hifi` `quality_last_10pct_cycles`: 0.318 / 0.381 vs 0.232 / 0.384 (floor 0.219 / 0.144)
+- `hifi` `indel_rate_per_read`: 0.140 / 0.199 vs 0.117 / 0.165 (floor 0.089 / 0.165)
+- `hifi` `indel_length_class`: 0.0006 vs 0.0005 (floor 0.0001)
+- `ont-drna` `indel_rate_per_read`: 0.149 / 0.378 vs 0.174 / 0.361 (floor 0.055 / 0.156)
+- `ont-drna` `indel_length_class`: 0.0005 vs 0.0004 (floor 0.0002)
+- `sr` `indel_length_class`: 0.0514 vs 0.0604 (floor 0.0188)
+
+### Decisions
+
+| Proposal | LOO evidence | Decision |
+|---|---|---|
+| 2. HiFi indels pooled | LOO beats the current model on every fold in `D_KS` (0.076 / 0.142 / 0.133 against 0.077 / 0.179 / 0.164). Fitted on SCRI and UHRR alone, the model scores HG002 as well as its own in-sample fit does (`D_KS` 0.076). | **Applied.** Defaults are the 3-run mean: ins 0.056% → 0.066%; deletion at hp 1 0.029% → 0.0217%; hp curve `[1, 5.11, 10.57, 18.0, 26.69, 51.58]`. |
+| 1. HiFi quality | A pooled mixture of Q40 and Q50 runs only reaches the floor (0.168 against 0.165). A profile fitted on the other Q40 run reaches **0.029** `D_KS` on SCRI and UHRR (floor 0.165), against 0.357 for the HG002 Q50 profile. As a default, Q40 has mean held-out `quality_r1` `D_KS` 0.116 (0.289 / 0.029 / 0.029) against 0.251 for Q50 (0.038 in-sample / 0.357 / 0.357). | **Applied as an option.** `--hifi-quality-bins revio-q40|revio-q50` (TOML `hifi_quality_bins`). The default `revio-q40` uses a profile fitted on SCRI + UHRR. `revio-q50` keeps the HG002 profile and reproduces the old HG002 numbers exactly (`quality_r1` 0.038 / 0.181). |
+| 3. RNA004 pooled deletion rate | LOO is **worse** on all three folds in `D_KS` (0.216 / 0.164 / 0.142 against 0.175 / 0.144 / 0.127). `W_1` is marginally better. The simulator already produces slightly fewer indels than the real runs, and the pooled rate lowers it further. | **Rejected.** HG002 values kept. |
+| 6b. `sr` indel-length law | LOO equal or worse (mean `JSD` 0.0604 against 0.0514). The simulated `sr` indels are mostly synthetic germline indels, for example a 1 bp deletion in the highly expressed `ENST00000398297`. The read-error indel rate is about 3e-5 per base, so the law moves only a handful of events. | **Rejected.** Law unchanged. |
+| 6a. `sr` harness fragments | ERR188383 unspliced TLEN has median 164 bp and IQR 130–250; the other three subsets have medians 161–174. A log-normal with that median and IQR has σ 0.47, giving arithmetic mean 185 and SD 90. A literal `--frag-mean 170` would put the median near 152. | **Applied** to the H4 and H4b commands (CLI only). |
+| 5. Document `rna004` as Dorado HAC | — | **Applied** (doc comment and README). |
+| 4. Couple per-read error to the quality read effect | Not a small change: `sample_quality_track` would have to return its latent read effect to the error loop. No LOO evidence yet. | **Not applied.** |
+
+### Before / after on the new samples
+
+Rows are the metrics the changes touch. `fit` rows use the plain H4 threshold. Other rows use the H4b gate.
+
+| Mode | Reference | Metric | Before (`cb2ca0b`) | After (`7226ef8`) | Floor d(fit,new) | Gate before → after |
+|---|---|---|---:|---:|---:|---|
+| `hifi` | fit | `quality_r1` | 0.038 / 0.181 | 0.289 / 0.457 | (H4 threshold) | FAIL → FAIL |
+| `hifi` | fit | `quality_first_10pct_cycles` | 0.018 / 0.037 | 0.312 / 0.342 | (H4 threshold) | PASS → FAIL **(worse)** |
+| `hifi` | fit | `quality_last_10pct_cycles` | 0.119 / 0.628 | 0.204 / 0.730 | (H4 threshold) | FAIL → FAIL |
+| `hifi` | fit | `indel_rate_per_read` | 0.077 / 0.117 | 0.058 / 0.155 | (H4 threshold) | FAIL → FAIL |
+| `hifi` | kinnex_scri_heart | `quality_r1` | 0.357 / 0.136 | 0.029 / 0.054 | 0.318 / 0.089 | FAIL → PASS |
+| `hifi` | kinnex_scri_heart | `quality_first_10pct_cycles` | 0.330 / 0.095 | 0.023 / 0.010 | 0.312 / 0.085 | FAIL → PASS |
+| `hifi` | kinnex_scri_heart | `quality_last_10pct_cycles` | 0.418 / 0.256 | 0.119 / 0.176 | 0.323 / 0.092 | FAIL → FAIL |
+| `hifi` | kinnex_scri_heart | `indel_rate_per_read` | 0.179 / 0.254 | 0.126 / 0.134 | 0.105 / 0.254 | FAIL → FAIL |
+| `hifi` | kinnex_uhrr | `quality_r1` | 0.357 / 0.134 | 0.029 / 0.050 | 0.318 / 0.090 | FAIL → PASS |
+| `hifi` | kinnex_uhrr | `quality_first_10pct_cycles` | 0.330 / 0.092 | 0.009 / 0.006 | 0.312 / 0.087 | FAIL → PASS |
+| `hifi` | kinnex_uhrr | `quality_last_10pct_cycles` | 0.418 / 0.259 | 0.119 / 0.176 | 0.323 / 0.089 | FAIL → FAIL |
+| `hifi` | kinnex_uhrr | `indel_rate_per_read` | 0.164 / 0.226 | 0.123 / 0.123 | 0.118 / 0.226 | FAIL → FAIL |
+| `hifi` | isoseq_sq2_uhrr | `quality_r1` | 0.860 / 1.823 | 0.908 / 1.987 | 0.889 / 1.896 | PASS → FAIL **(worse)** |
+| `hifi` | isoseq_sq2_uhrr | `quality_first_10pct_cycles` | 0.885 / 1.799 | 0.934 / 1.959 | 0.885 / 1.804 | PASS → FAIL **(worse)** |
+| `hifi` | isoseq_sq2_uhrr | `quality_last_10pct_cycles` | 0.768 / 1.594 | 0.816 / 1.745 | 0.888 / 1.892 | PASS → PASS |
+| `hifi` | isoseq_sq2_uhrr | `indel_rate_per_read` | 0.151 / 0.162 | 0.117 / 0.182 | 0.112 / 0.073 | FAIL → FAIL |
+| `sr` | fit | `unspliced_tlen_bp` | 0.685 / 1.563 | 0.118 / 0.411 | (H4 threshold) | FAIL → FAIL |
+| `sr` | fit | `indel_length_class` | 0.0381 | 0.0290 | (H4 threshold) | FAIL → FAIL |
+| `sr` | fit | `soft_clipped_read` | 0.0297 | 0.0008 | (H4 threshold) | FAIL → PASS |
+| `sr` | fit | `junction_motif` | 0.0928 | 0.0770 | (H4 threshold) | FAIL → FAIL |
+| `sr` | ERR188428 | `unspliced_tlen_bp` | 0.659 / 1.328 | 0.176 / 0.508 | 0.111 / 0.127 | FAIL → FAIL |
+| `sr` | ERR188428 | `indel_length_class` | 0.0364 | 0.0265 | 0.0150 | FAIL → FAIL |
+| `sr` | ERR188428 | `soft_clipped_read` | 0.0316 | 0.0013 | 0.0000 | FAIL → PASS |
+| `sr` | ERR188428 | `junction_motif` | 0.0898 | 0.0743 | 0.0001 | FAIL → FAIL |
+| `sr` | ERR188454 | `unspliced_tlen_bp` | 0.697 / 1.738 | 0.127 / 0.466 | 0.029 / 0.043 | FAIL → FAIL |
+| `sr` | ERR188454 | `indel_length_class` | 0.0525 | 0.0547 | 0.0159 | FAIL → FAIL |
+| `sr` | ERR188454 | `soft_clipped_read` | 0.0282 | 0.0006 | 0.0000 | FAIL → PASS |
+| `sr` | ERR188454 | `junction_motif` | 0.0927 | 0.0770 | 0.0001 | FAIL → FAIL |
+| `sr` | ERR204916 | `unspliced_tlen_bp` | 0.691 / 1.597 | 0.136 / 0.458 | 0.034 / 0.054 | FAIL → FAIL |
+| `sr` | ERR204916 | `indel_length_class` | 0.0786 | 0.0693 | 0.0212 | FAIL → FAIL |
+| `sr` | ERR204916 | `soft_clipped_read` | 0.0393 | 0.0036 | 0.0010 | FAIL → PASS |
+| `sr` | ERR204916 | `junction_motif` | 0.0887 | 0.0732 | 0.0003 | FAIL → FAIL |
+
+Per-metric pass pattern on the new samples, before → after:
+- **`hifi` `quality_r1` and `quality_first_10pct_cycles`:** `..P` → `PP.`. Both Revio runs now pass. The Sequel II pass is lost.
+- **`hifi` `indel_rate_per_read`:** still `...`, but closer. `D_KS` against SCRI, UHRR and Sequel II fell from 0.179 / 0.164 / 0.151 to 0.126 / 0.123 / 0.117, against floors of 0.105 / 0.118 / 0.112.
+- **`sr` `soft_clipped_read`:** `...` → `PPP`. Shorter fragments now produce adapter read-through clips; the soft-clip rate itself was never fitted.
+- **`sr` `unspliced_tlen_bp`:** still fails everywhere, but `D_KS` fell from about 0.69 to 0.12–0.18. The real TLEN tail (q90 about 575 bp) is heavier than a log-normal.
+
+What got worse:
+- **`hifi` against the HG002 held-out half (H4 view):** `quality_first_10pct_cycles` changed from `PASS` to `FAIL` (0.018 → 0.312), and `quality_r1` moved from 0.038 to 0.289. This is the intended trade, because HG002 is the one Q50 run. `--hifi-quality-bins revio-q50` restores it.
+- **`hifi` indel `W_1` against HG002:** 0.117 → 0.155 (`D_KS` improved, 0.077 → 0.058).
+- **`hifi` vs Sequel II:** `quality_r1` and `quality_first_10pct_cycles` went from `PASS` to `FAIL`, with `D_KS` 0.86 → 0.91. Both before and after are about 0.9 from unbinned Sequel II qualities, so the earlier pass depended on a floor of 0.885 and carried no evidence.
+- **`sr` `indel_length_class` against ERR188454:** 0.0525 → 0.0547. This is noise from a different random draw; the law did not change.
+
+Caveats:
+- The default Q40 profile and the pooled indel rates were fitted partly on SCRI and UHRR, so the after-change rows for those two runs are partly in-sample. The LOO table above gives the out-of-sample estimate, and it matches (`quality_r1` 0.029; indel `D_KS` 0.142 / 0.133 in LOO against 0.126 / 0.123 after the change).
+- The other-lab RNA004 runs and Sequel II were never used for fitting.
+
+## Full three-way tables (before, `cb2ca0b`)
 
 `d(sim, fit)` uses the fit sample as reference. `d(sim, new)` and `d(fit, new)` use the new sample as reference. Continuous cells show `D_KS / W_1/IQR`; discrete cells show `JSD` in bits.
 
@@ -355,3 +515,178 @@ c18212cce187565b73c17e09d9eadac0e8b681e531128fb864f23034eb554fd1  ./ERR204916_1.
 f7f7f046d009323e607b47057b472df67aaa4c58aee751d7c4d26fad51430cae  X.fa.gz
 adc104b38b7e0090b95d685a53a08b972d5ce6c77b6e6bf821972596d4ab6608  genes_chrX.gtf
 ```
+
+## Full three-way tables (after, `7226ef8`)
+
+### `ont-drna` vs `rna004_hek293t`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 26 / 35 / 27 | 0.064 / 0.114 | 0.525 / 0.529 | 0.535 / 0.576 | `PASS` |
+| `quality_first_10pct_cycles` | 24 / 32 / 25 | 0.104 / 0.173 | 0.459 / 0.463 | 0.483 / 0.502 | `PASS` |
+| `quality_last_10pct_cycles` | 25 / 31 / 25 | 0.094 / 0.142 | 0.404 / 0.299 | 0.377 / 0.259 | `FAIL` |
+| `read_length_bp` | 1041 / 662 / 836 | 0.138 / 0.251 | 0.218 / 1.279 | 0.260 / 1.071 | `FAIL` |
+| `mismatch_rate_per_read` | 0.005348 / 0.006224 / 0.005111 | 0.066 / 0.239 | 0.102 / 0.303 | 0.102 / 0.193 | `FAIL` |
+| `indel_rate_per_read` | 0.00878 / 0.007622 / 0.007624 | 0.175 / 0.349 | 0.065 / 0.213 | 0.140 / 0.164 | `FAIL` |
+| `indel_length_class` |  | 0.0001 | 0.0014 | 0.0008 | `PASS` |
+| `soft_clipped_read` |  | 0.0015 | 0.0034 | 0.0006 | `PASS` |
+| `spliced_read` |  | 0.0141 | 0.0102 | 0.0003 | `PASS` |
+| `junction_motif` |  | 0.0112 | 0.0110 | 0.0001 | `PASS` |
+
+6/10 metrics within max(threshold, real-vs-real floor).
+
+### `ont-drna` vs `rna004_hg002_rep2`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 26 / 27 / 27 | 0.064 / 0.114 | 0.040 / 0.066 | 0.060 / 0.084 | `PASS` |
+| `quality_first_10pct_cycles` | 24 / 25 / 25 | 0.104 / 0.173 | 0.055 / 0.136 | 0.051 / 0.083 | `FAIL` |
+| `quality_last_10pct_cycles` | 25 / 26 / 25 | 0.094 / 0.142 | 0.087 / 0.164 | 0.050 / 0.054 | `FAIL` |
+| `read_length_bp` | 1041 / 1022 / 836 | 0.138 / 0.251 | 0.136 / 0.267 | 0.009 / 0.027 | `FAIL` |
+| `mismatch_rate_per_read` | 0.005348 / 0.005087 / 0.005111 | 0.066 / 0.239 | 0.053 / 0.234 | 0.027 / 0.091 | `FAIL` |
+| `indel_rate_per_read` | 0.00878 / 0.008206 / 0.007624 | 0.175 / 0.349 | 0.144 / 0.401 | 0.058 / 0.163 | `FAIL` |
+| `indel_length_class` |  | 0.0001 | 0.0008 | 0.0004 | `PASS` |
+| `soft_clipped_read` |  | 0.0015 | 0.0014 | 0.0000 | `PASS` |
+| `spliced_read` |  | 0.0141 | 0.0155 | 0.0000 | `PASS` |
+| `junction_motif` |  | 0.0112 | 0.0118 | 0.0000 | `PASS` |
+
+5/10 metrics within max(threshold, real-vs-real floor).
+
+### `ont-drna` vs `rna004_uhrr`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 26 / 26 / 27 | 0.064 / 0.114 | 0.083 / 0.131 | 0.019 / 0.049 | `FAIL` |
+| `quality_first_10pct_cycles` | 24 / 24 / 25 | 0.104 / 0.173 | 0.123 / 0.254 | 0.019 / 0.052 | `FAIL` |
+| `quality_last_10pct_cycles` | 25 / 25 / 25 | 0.094 / 0.142 | 0.094 / 0.120 | 0.020 / 0.026 | `FAIL` |
+| `read_length_bp` | 1041 / 956 / 836 | 0.138 / 0.251 | 0.115 / 0.306 | 0.037 / 0.104 | `FAIL` |
+| `mismatch_rate_per_read` | 0.005348 / 0.004914 / 0.005111 | 0.066 / 0.239 | 0.074 / 0.204 | 0.048 / 0.261 | `PASS` |
+| `indel_rate_per_read` | 0.00878 / 0.007973 / 0.007624 | 0.175 / 0.349 | 0.127 / 0.385 | 0.082 / 0.242 | `FAIL` |
+| `indel_length_class` |  | 0.0001 | 0.0005 | 0.0002 | `PASS` |
+| `soft_clipped_read` |  | 0.0015 | 0.0015 | 0.0000 | `PASS` |
+| `spliced_read` |  | 0.0141 | 0.0040 | 0.0031 | `PASS` |
+| `junction_motif` |  | 0.0112 | 0.0124 | 0.0001 | `PASS` |
+
+5/10 metrics within max(threshold, real-vs-real floor).
+
+### `ont-drna` vs `rna004_vcap`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 26 / 27 / 27 | 0.064 / 0.114 | 0.182 / 0.207 | 0.190 / 0.225 | `PASS` |
+| `quality_first_10pct_cycles` | 24 / 25 / 25 | 0.104 / 0.173 | 0.166 / 0.170 | 0.192 / 0.236 | `PASS` |
+| `quality_last_10pct_cycles` | 25 / 25 / 25 | 0.094 / 0.142 | 0.192 / 0.207 | 0.148 / 0.165 | `FAIL` |
+| `read_length_bp` | 1041 / 708 / 836 | 0.138 / 0.251 | 0.140 / 0.735 | 0.194 / 0.547 | `FAIL` |
+| `mismatch_rate_per_read` | 0.005348 / 0.01142 / 0.005111 | 0.066 / 0.239 | 0.420 / 0.769 | 0.445 / 0.675 | `FAIL` |
+| `indel_rate_per_read` | 0.00878 / 0.02381 / 0.007624 | 0.175 / 0.349 | 0.663 / 1.364 | 0.720 / 1.306 | `FAIL` |
+| `indel_length_class` |  | 0.0001 | 0.0071 | 0.0060 | `PASS` |
+| `soft_clipped_read` |  | 0.0015 | 0.0021 | 0.0001 | `PASS` |
+| `spliced_read` |  | 0.0141 | 0.0035 | 0.0036 | `PASS` |
+| `junction_motif` |  | 0.0112 | 0.0109 | 0.0000 | `PASS` |
+
+6/10 metrics within max(threshold, real-vs-real floor).
+
+### `hifi` vs `isoseq_sq2_uhrr`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 40 / 93 / 40 | 0.289 / 0.457 | 0.908 / 1.987 | 0.889 / 1.896 | `FAIL` |
+| `quality_first_10pct_cycles` | 40 / 93 / 40 | 0.312 / 0.342 | 0.934 / 1.959 | 0.885 / 1.804 | `FAIL` |
+| `quality_last_10pct_cycles` | 40 / 93 / 40 | 0.204 / 0.730 | 0.816 / 1.745 | 0.888 / 1.892 | `PASS` |
+| `read_length_bp` | 1856 / 1524 / 1904 | 0.104 / 0.214 | 0.253 / 0.341 | 0.275 / 0.466 | `PASS` |
+| `mismatch_rate_per_read` | 0.0005559 / 0.0005488 / 0.0004985 | 0.081 / 0.334 | 0.070 / 0.241 | 0.055 / 0.139 | `FAIL` |
+| `indel_rate_per_read` | 0.001151 / 0.0009124 / 0.001199 | 0.058 / 0.155 | 0.117 / 0.182 | 0.112 / 0.073 | `FAIL` |
+| `indel_length_class` |  | 0.0002 | 0.0004 | 0.0001 | `PASS` |
+| `soft_clipped_read` |  | 0.0000 | 0.0018 | 0.0017 | `PASS` |
+| `spliced_read` |  | 0.0004 | 0.0063 | 0.0035 | `PASS` |
+| `junction_motif` |  | 0.0104 | 0.0103 | 0.0000 | `PASS` |
+
+6/10 metrics within max(threshold, real-vs-real floor).
+
+### `hifi` vs `kinnex_scri_heart`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 40 / 40 / 40 | 0.289 / 0.457 | 0.029 / 0.054 | 0.318 / 0.089 | `PASS` |
+| `quality_first_10pct_cycles` | 40 / 40 / 40 | 0.312 / 0.342 | 0.023 / 0.010 | 0.312 / 0.085 | `PASS` |
+| `quality_last_10pct_cycles` | 40 / 40 / 40 | 0.204 / 0.730 | 0.119 / 0.176 | 0.323 / 0.092 | `FAIL` |
+| `read_length_bp` | 1856 / 1884 / 1904 | 0.104 / 0.214 | 0.120 / 0.211 | 0.043 / 0.063 | `FAIL` |
+| `mismatch_rate_per_read` | 0.0005559 / 0.0005227 / 0.0004985 | 0.081 / 0.334 | 0.041 / 0.103 | 0.042 / 0.281 | `PASS` |
+| `indel_rate_per_read` | 0.001151 / 0.0008032 / 0.001199 | 0.058 / 0.155 | 0.126 / 0.134 | 0.105 / 0.254 | `FAIL` |
+| `indel_length_class` |  | 0.0002 | 0.0006 | 0.0002 | `PASS` |
+| `soft_clipped_read` |  | 0.0000 | 0.0110 | 0.0108 | `PASS` |
+| `spliced_read` |  | 0.0004 | 0.0158 | 0.0113 | `PASS` |
+| `junction_motif` |  | 0.0104 | 0.0123 | 0.0003 | `PASS` |
+
+7/10 metrics within max(threshold, real-vs-real floor).
+
+### `hifi` vs `kinnex_uhrr`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 40 / 40 / 40 | 0.289 / 0.457 | 0.029 / 0.050 | 0.318 / 0.090 | `PASS` |
+| `quality_first_10pct_cycles` | 40 / 40 / 40 | 0.312 / 0.342 | 0.009 / 0.006 | 0.312 / 0.087 | `PASS` |
+| `quality_last_10pct_cycles` | 40 / 40 / 40 | 0.204 / 0.730 | 0.119 / 0.176 | 0.323 / 0.089 | `FAIL` |
+| `read_length_bp` | 1856 / 1524 / 1904 | 0.104 / 0.214 | 0.253 / 0.344 | 0.274 / 0.469 | `PASS` |
+| `mismatch_rate_per_read` | 0.0005559 / 0.0005734 / 0.0004985 | 0.081 / 0.334 | 0.085 / 0.264 | 0.042 / 0.097 | `FAIL` |
+| `indel_rate_per_read` | 0.001151 / 0.0008569 / 0.001199 | 0.058 / 0.155 | 0.123 / 0.123 | 0.118 / 0.226 | `FAIL` |
+| `indel_length_class` |  | 0.0002 | 0.0007 | 0.0002 | `PASS` |
+| `soft_clipped_read` |  | 0.0000 | 0.0022 | 0.0021 | `PASS` |
+| `spliced_read` |  | 0.0004 | 0.0061 | 0.0034 | `PASS` |
+| `junction_motif` |  | 0.0104 | 0.0103 | 0.0000 | `PASS` |
+
+7/10 metrics within max(threshold, real-vs-real floor).
+
+### `sr` vs `ERR188428`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 38 / 38 / 38 | 0.042 / 0.083 | 0.053 / 0.107 | 0.019 / 0.030 | `FAIL` |
+| `quality_r2` | 38 / 38 / 38 | 0.044 / 0.079 | 0.044 / 0.087 | 0.010 / 0.012 | `PASS` |
+| `quality_first_10pct_cycles` | 35 / 34 / 35 | 0.297 / 0.787 | 0.297 / 0.724 | 0.012 / 0.066 | `FAIL` |
+| `quality_last_10pct_cycles` | 35 / 35 / 35 | 0.106 / 0.331 | 0.106 / 0.331 | 0.031 / 0.107 | `FAIL` |
+| `read_length_bp` | 75 / 75 / 75 | 0.002 / 0.000 | 0.002 / 0.000 | 0.000 / 0.000 | `PASS` |
+| `unspliced_tlen_bp` | 165 / 174 / 164 | 0.118 / 0.411 | 0.176 / 0.508 | 0.111 / 0.127 | `FAIL` |
+| `indel_length_class` |  | 0.0290 | 0.0265 | 0.0150 | `FAIL` |
+| `soft_clipped_read` |  | 0.0008 | 0.0013 | 0.0000 | `PASS` |
+| `spliced_read` |  | 0.0175 | 0.0239 | 0.0005 | `FAIL` |
+| `junction_motif` |  | 0.0770 | 0.0743 | 0.0001 | `FAIL` |
+| `mismatches_per_read` |  | 0.0020 | 0.0032 | 0.0009 | `PASS` |
+
+4/11 metrics within max(threshold, real-vs-real floor).
+
+### `sr` vs `ERR188454`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 38 / 38 / 38 | 0.042 / 0.083 | 0.063 / 0.049 | 0.022 / 0.045 | `PASS` |
+| `quality_r2` | 38 / 38 / 38 | 0.044 / 0.079 | 0.046 / 0.053 | 0.026 / 0.062 | `PASS` |
+| `quality_first_10pct_cycles` | 35 / 34 / 35 | 0.297 / 0.787 | 0.297 / 0.423 | 0.057 / 0.132 | `FAIL` |
+| `quality_last_10pct_cycles` | 35 / 35 / 35 | 0.106 / 0.331 | 0.092 / 0.292 | 0.037 / 0.096 | `FAIL` |
+| `read_length_bp` | 75 / 75 / 75 | 0.002 / 0.000 | 0.002 / 0.000 | 0.000 / 0.000 | `PASS` |
+| `unspliced_tlen_bp` | 165 / 162 / 164 | 0.118 / 0.411 | 0.127 / 0.466 | 0.029 / 0.043 | `FAIL` |
+| `indel_length_class` |  | 0.0290 | 0.0547 | 0.0159 | `FAIL` |
+| `soft_clipped_read` |  | 0.0008 | 0.0006 | 0.0000 | `PASS` |
+| `spliced_read` |  | 0.0175 | 0.0173 | 0.0000 | `PASS` |
+| `junction_motif` |  | 0.0770 | 0.0770 | 0.0001 | `FAIL` |
+| `mismatches_per_read` |  | 0.0020 | 0.0046 | 0.0006 | `PASS` |
+
+6/11 metrics within max(threshold, real-vs-real floor).
+
+### `sr` vs `ERR204916`
+
+| Metric | Median fit / new / sim | d(sim, fit) | d(sim, new) | d(fit, new) floor | Gate |
+|---|---|---:|---:|---:|---|
+| `quality_r1` | 38 / 38 / 38 | 0.042 / 0.083 | 0.066 / 0.043 | 0.030 / 0.073 | `PASS` |
+| `quality_r2` | 38 / 38 / 38 | 0.044 / 0.079 | 0.056 / 0.092 | 0.039 / 0.119 | `PASS` |
+| `quality_first_10pct_cycles` | 35 / 34 / 35 | 0.297 / 0.787 | 0.297 / 0.416 | 0.080 / 0.149 | `FAIL` |
+| `quality_last_10pct_cycles` | 35 / 35 / 35 | 0.106 / 0.331 | 0.113 / 0.227 | 0.072 / 0.208 | `FAIL` |
+| `read_length_bp` | 75 / 75 / 75 | 0.002 / 0.000 | 0.002 / 0.000 | 0.000 / 0.000 | `PASS` |
+| `unspliced_tlen_bp` | 165 / 161 / 164 | 0.118 / 0.411 | 0.136 / 0.458 | 0.034 / 0.054 | `FAIL` |
+| `indel_length_class` |  | 0.0290 | 0.0693 | 0.0212 | `FAIL` |
+| `soft_clipped_read` |  | 0.0008 | 0.0036 | 0.0010 | `PASS` |
+| `spliced_read` |  | 0.0175 | 0.0236 | 0.0005 | `FAIL` |
+| `junction_motif` |  | 0.0770 | 0.0732 | 0.0003 | `FAIL` |
+| `mismatches_per_read` |  | 0.0020 | 0.0006 | 0.0037 | `PASS` |
+
+5/11 metrics within max(threshold, real-vs-real floor).

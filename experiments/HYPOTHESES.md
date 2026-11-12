@@ -131,6 +131,9 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   ```bash
   GIT_SHA=$(git rev-parse --short HEAD) sbatch -p short -c 16 --mem 48G -t 4:00:00 scripts/cluster/h4_validate.sh
   python3 -I scripts/cluster/h4b_table.py results/raw > results/raw/H4b_tables.md
+  # model changes are adopted only if they win leave-one-out over the independent runs:
+  sbatch -p short -c 16 --mem 48G -t 4:00:00 scripts/cluster/h4b_loo.sh
+  python3 -I scripts/cluster/h4b_loo_table.py results/raw > results/raw/H4b_loo_table.md
   ```
 
 ---
