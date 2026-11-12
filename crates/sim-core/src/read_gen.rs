@@ -301,6 +301,8 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     let (slice, reverse, mate2) = read;
     let total = slice.len();
     let track = sample_quality_track(rng, cfg, mate2, total);
+    let scale = per_read_error_scale(rng, cfg.read_mode);
+    let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
     let mut out = Vec::with_capacity(total + 8);
     let mut skip_del = 0usize;
     for (idx, item) in slice.iter().enumerate() {
@@ -313,13 +315,18 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             cfg.homopolymer_indel_multiplier,
             homopolymer_len(slice, idx),
         );
-        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < cfg.del_rate * hp_mult
-        {
+        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < del_rate * hp_mult {
             skip_del = sample_empirical_indel_len(rng) - 1;
             continue;
         }
         let qual = track[if reverse { total - 1 - idx } else { idx }];
-        let base = emit_base(rng, cfg, item, qual, (editing_sites, &mut *ed_hits));
+        let base = emit_base(
+            rng,
+            (cfg, scale),
+            item,
+            qual,
+            (editing_sites, &mut *ed_hits),
+        );
         let step = |ref_pos_0b| ReadBaseStep {
             ref_pos_0b,
             base,
@@ -327,7 +334,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             is_soft_clip: false,
         };
         out.push(step(item.ref_pos_0b));
-        if !at_end && rng.gen_range(0.0..1.0) < cfg.ins_rate * hp_mult {
+        if !at_end && rng.gen_range(0.0..1.0) < ins_rate * hp_mult {
             out.extend(std::iter::repeat_n(
                 step(None),
                 sample_empirical_indel_len(rng),
@@ -348,12 +355,13 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
 /// RNA editing then a sequencing substitution (quality-calibrated in `sr`, flat rate otherwise).
 fn emit_base<R: Rng + ?Sized>(
     rng: &mut R,
-    cfg: &SimConfig,
+    rate: (&SimConfig, f64),
     item: &TxBase,
     qual: u8,
     editing: (&[RnaEditingSite], &mut Vec<(usize, bool)>),
 ) -> u8 {
     let (editing_sites, ed_hits) = editing;
+    let (cfg, scale) = rate;
     let mut base = item.base;
     if let Some(ed_idx) = item.editing_site_idx {
         let edited = rng.gen_range(0.0..1.0) < editing_sites[ed_idx].phi_truth;
@@ -365,12 +373,25 @@ fn emit_base<R: Rng + ?Sized>(
     let p_sub = if cfg.read_mode == ReadMode::Sr {
         phred_error_prob(qual)
     } else {
-        cfg.sub_rate
+        (cfg.sub_rate * scale).min(1.0)
     };
     if rng.gen_range(0.0..1.0) < p_sub {
         base = substitute_base(base, rng.gen_range(0..3));
     }
     base
+}
+
+/// Mean-one log-normal per-read error-rate multiplier (read-to-read accuracy heterogeneity).
+///
+/// `sigma` = observed per-read log-SD of mismatch rate minus binomial noise: SG-NEx
+/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58.
+fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, mode: ReadMode) -> f64 {
+    let sigma: f64 = match mode {
+        ReadMode::OntDrna => 0.43,
+        ReadMode::OntCdna => 0.58,
+        ReadMode::Sr | ReadMode::Hifi => return 1.0,
+    };
+    crate::math::sample_lognormal(rng, -0.5 * sigma * sigma, sigma)
 }
 
 /// Length (capped at 8) of the homopolymer run containing `slice[idx]`.

@@ -109,6 +109,32 @@ pub fn write_bam_file(
     file.flush().map_err(|e| io_err(p, e))
 }
 
+/// Stream the first `max_records` primary mapped records (`flag & 0x904 == 0`) of a SAM/BAM.
+pub fn read_primary_alignments(
+    path: impl AsRef<Path>,
+    max_records: usize,
+) -> Result<Vec<TruthAlignment>, SimError> {
+    let p = path.as_ref();
+    let primary = |a: &TruthAlignment| a.flag & 0x904 == 0;
+    if p.extension().is_some_and(|ext| ext == "bam") {
+        let file = File::open(p).map_err(|e| io_err(p, e))?;
+        let reader = BufReader::new(MultiGzDecoder::new(BufReader::new(file)));
+        return crate::bam::decode_bam_filtered(reader, max_records, primary);
+    }
+    let reader = BufReader::new(File::open(p).map_err(|e| io_err(p, e))?);
+    let mut out = Vec::new();
+    for line_res in reader.lines() {
+        if out.len() >= max_records {
+            break;
+        }
+        let line = line_res.map_err(|e| io_err(p, e))?;
+        if let Some(aln) = parse_sam_line(&line)?.filter(primary) {
+            out.push(aln);
+        }
+    }
+    Ok(out)
+}
+
 /// Read alignments from either a `.sam` text file or a `.bam` binary container.
 pub fn read_sam_or_bam(path: impl AsRef<Path>) -> Result<Vec<TruthAlignment>, SimError> {
     let p = path.as_ref();

@@ -43,7 +43,10 @@ pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
 pub use read_gen::{
     FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, SimRunOutput, TruthReadRow,
 };
-pub use realism::{ContinuousMetricRow, DiscreteMetricRow, RealismReport, evaluate_realism};
+pub use realism::{
+    ContinuousMetricRow, DiscreteMetricRow, ObservedDistributions, RealismReport,
+    compare_distributions,
+};
 
 #[cfg(test)]
 mod tests {

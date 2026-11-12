@@ -10,11 +10,11 @@ use rand::Rng;
 use crate::config::{ReadMode, SimConfig};
 use crate::math::{f64_to_usize, sample_std_normal, usize_to_f64};
 
-/// Fitted quality profile (21 marginal quantiles at `k/20`, 11 latent cycle offsets at `k/10`).
+/// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QualityProfile {
     quantiles: [u8; 21],
-    offset: [f64; 11],
+    offset: [f64; 21],
     read_var: f64,
     lag1: f64,
 }
@@ -22,62 +22,73 @@ pub(crate) struct QualityProfile {
 // Fitted on `ERR188383.Aligned.out.bam` (Geuvadis, HiSeq 2000 2x75, STAR; 4000 primary R1 reads).
 const ILLUMINA_R1: QualityProfile = QualityProfile {
     quantiles: [
-        2, 27, 31, 33, 34, 35, 35, 36, 37, 37, 38, 38, 39, 39, 40, 40, 41, 41, 41, 41, 41,
+        2, 2, 7, 9, 15, 20, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
     ],
     offset: [
-        -0.905, -0.234, 0.299, 0.501, 0.412, 0.245, 0.052, -0.073, -0.136, -0.426, -0.658,
+        -1.057, -0.574, -0.188, -0.246, 0.411, 0.528, 0.501, 0.463, 0.409, 0.334, 0.245, 0.172,
+        0.069, -0.113, -0.076, -0.023, -0.135, -0.284, -0.418, -0.592, -0.685,
     ],
     read_var: 0.348,
-    lag1: 0.517,
+    lag1: 0.519,
 };
 
 // Fitted on `ERR188383.Aligned.out.bam` R2 mates (4000 primary reads).
 const ILLUMINA_R2: QualityProfile = QualityProfile {
     quantiles: [
-        2, 27, 31, 33, 34, 35, 35, 36, 37, 37, 38, 39, 39, 39, 40, 40, 41, 41, 41, 41, 41,
+        2, 7, 8, 9, 15, 21, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
     ],
     offset: [
-        -0.915, -0.252, 0.371, 0.438, 0.368, 0.247, 0.105, -0.074, -0.197, -0.408, -0.634,
+        -1.081, -0.584, -0.244, -0.074, 0.478, 0.464, 0.44, 0.405, 0.366, 0.316, 0.255, 0.181,
+        0.111, 0.019, -0.095, -0.13, -0.182, -0.289, -0.396, -0.569, -0.657,
     ],
-    read_var: 0.377,
-    lag1: 0.500,
+    read_var: 0.376,
+    lag1: 0.506,
 };
 
 // Fitted on SG-NEx `K562_directRNA_replicate6.bam` (RNA002 chemistry, 567 primary reads).
 const ONT_DRNA: QualityProfile = QualityProfile {
     quantiles: [
-        1, 3, 4, 5, 6, 7, 9, 11, 12, 14, 16, 17, 19, 20, 22, 24, 25, 27, 30, 33, 62,
+        1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6, 9, 12, 16, 19, 22, 25, 30, 33, 62,
     ],
     offset: [
-        0.022, 0.104, 0.088, 0.099, 0.089, 0.082, 0.055, 0.034, -0.018, -0.200, -0.638,
+        -0.057, 0.095, 0.116, 0.087, 0.094, 0.085, 0.101, 0.107, 0.091, 0.065, 0.081, 0.101, 0.051,
+        0.015, 0.043, 0.035, -0.009, -0.083, -0.182, -0.436, -0.754,
     ],
     read_var: 0.082,
-    lag1: 0.634,
+    lag1: 0.633,
 };
 
 // Fitted on SG-NEx `K562_directcDNA_replicate4.bam` (1015 primary reads).
 const ONT_CDNA: QualityProfile = QualityProfile {
     quantiles: [
-        1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 19, 21, 23, 25, 27, 30,
+        1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 4, 6, 8, 10, 12, 15, 17, 21, 25, 27, 30,
     ],
     offset: [
-        -0.007, 0.168, 0.155, 0.135, 0.108, 0.097, 0.036, -0.112, -0.187, -0.215, -0.306,
+        -0.162, 0.173, 0.164, 0.154, 0.149, 0.153, 0.135, 0.127, 0.11, 0.09, 0.095, 0.099, 0.044,
+        -0.049, -0.119, -0.154, -0.19, -0.216, -0.216, -0.191, -0.434,
     ],
     read_var: 0.075,
-    lag1: 0.683,
+    lag1: 0.682,
 };
 
 // Fitted on `alz.ccs.fastq.gz` (PacBio Sequel CCS, 100 reads; Q93 = `~` cap).
 const HIFI: QualityProfile = QualityProfile {
     quantiles: [
-        1, 35, 50, 65, 79, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93, 93,
+        1, 4, 5, 8, 13, 21, 29, 35, 43, 50, 65, 79, 93, 93, 93, 93, 93, 93, 93, 93, 93,
     ],
     offset: [
-        -0.093, -0.082, -0.083, -0.078, -0.075, -0.078, -0.081, -0.073, -0.073, -0.074, -0.086,
+        -0.103, -0.082, -0.085, -0.08, -0.084, -0.079, -0.079, -0.078, -0.073, -0.078, -0.074,
+        -0.083, -0.08, -0.078, -0.074, -0.074, -0.069, -0.078, -0.075, -0.077, -0.084,
     ],
     read_var: 0.343,
     lag1: 0.027,
 };
+
+/// Tail-dense probability grid of the marginal quantile tables (keeps low-Q mass calibrated).
+const QUANTILE_GRID: [f64; 21] = [
+    0.0, 0.001, 0.0025, 0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6,
+    0.7, 0.8, 0.9, 0.95, 1.0,
+];
 
 const fn profile_for(mode: ReadMode, mate2: bool) -> &'static QualityProfile {
     match (mode, mate2) {
@@ -101,17 +112,17 @@ fn std_normal_cdf(z: f64) -> f64 {
     f64::midpoint(1.0, if z >= 0.0 { erf } else { -erf })
 }
 
-fn interp_offset(offset: &[f64; 11], rel: f64) -> f64 {
-    let pos = rel.clamp(0.0, 1.0) * 10.0;
-    let idx = f64_to_usize(pos).min(9);
+fn interp_offset(offset: &[f64; 21], rel: f64) -> f64 {
+    let pos = rel.clamp(0.0, 1.0) * 20.0;
+    let idx = f64_to_usize(pos).min(19);
     let frac = pos - usize_to_f64(idx);
     offset[idx] * (1.0 - frac) + offset[idx + 1] * frac
 }
 
 fn quantile_phred(quantiles: &[u8; 21], u: f64) -> u8 {
-    let pos = u.clamp(0.0, 1.0) * 20.0;
-    let idx = f64_to_usize(pos).min(19);
-    let frac = pos - usize_to_f64(idx);
+    let u = u.clamp(0.0, 1.0);
+    let idx = QUANTILE_GRID.partition_point(|&g| g <= u).clamp(1, 20) - 1;
+    let frac = (u - QUANTILE_GRID[idx]) / (QUANTILE_GRID[idx + 1] - QUANTILE_GRID[idx]);
     let q = f64::from(quantiles[idx]) * (1.0 - frac) + f64::from(quantiles[idx + 1]) * frac;
     u8::try_from(f64_to_usize(q.round()).min(93)).unwrap_or(93)
 }

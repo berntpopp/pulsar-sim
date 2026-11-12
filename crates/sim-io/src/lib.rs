@@ -20,11 +20,12 @@ use sim_core::{
 
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_file, parse_vcf_str, write_fasta_file, write_fastq_file, write_gtf_file,
-    write_vcf_file,
+    parse_vcf_file, parse_vcf_str, read_fastq_file, write_fasta_file, write_fastq_file,
+    write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
-    parse_sam_str, read_sam_or_bam, render_sam_string, write_bam_file, write_sam_file,
+    parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
+    write_sam_file,
 };
 pub use writer::RunWriter;
 
@@ -547,7 +548,7 @@ fn read_outliers_tsv(path: &Path) -> Result<Vec<SpliceOutlierTruth>, SimError> {
     Ok(out)
 }
 
-/// Write the Slice 7 realism JSON and Markdown report files.
+/// Write the `H4` realism JSON and Markdown report files.
 pub fn write_realism_outputs(
     report: &RealismReport,
     json_path: impl AsRef<Path>,
@@ -572,29 +573,36 @@ fn render_realism_markdown(report: &RealismReport, git_sha: &str) -> String {
     let verdict = if report.all_passed { "PASS" } else { "FAIL" };
     let _ = writeln!(
         out,
-        "# `pulsar-sim` Realism Evaluation Report (`H4`)\n\n- **Gate Verdict:** `{verdict}`\n- **Seed:** `{}`\n- **Git SHA:** `{git_sha}`\n- **Command:** `cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md`\n",
-        report.seed
+        "# `pulsar-sim` Realism Report (`H4`, mode `{}`)\n\n- **Gate Verdict:** `{verdict}`\n- **Real:** `{}`\n- **Simulated:** `{}`\n- **Git SHA:** `{git_sha}`\n",
+        report.mode.as_str(),
+        report.real_source,
+        report.sim_source
     );
-    out.push_str("## 1. Continuous Distributions (`D_KS <= 0.10`, `W_1 / IQR <= 0.10`)\n\n");
-    out.push_str("| Metric | Reference Dataset | N | Sim Median | Ref Median | `D_KS` | `W_1 / IQR` | Gate |\n|---|---|---:|---:|---:|---:|---:|---|\n");
+    out.push_str("| Metric | N real | N sim | Real median | Sim median | `D_KS` | `W_1 / IQR` | Gate |\n|---|---:|---:|---:|---:|---:|---:|---|\n");
     for r in &report.continuous {
         let g = if r.passed { "PASS" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "| `{}` | {} | {} | {:.3} | {:.3} | {:.4} | {:.4} | `{g}` |",
-            r.id, r.reference_dataset, r.n_sim, r.sim_median, r.ref_median, r.d_ks, r.w1_iqr
+            "| `{}` | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | `{g}` |",
+            r.id, r.n_real, r.n_sim, r.ref_median, r.sim_median, r.d_ks, r.w1_iqr
         );
     }
-    out.push_str("\n## 2. Discrete Distributions (`JSD <= 0.02 bits`)\n\n");
-    out.push_str("| Metric | Reference Dataset | Categories | `JSD (bits)` | Gate |\n|---|---|---|---:|---|\n");
+    out.push_str("\n| Metric | Categories | Real probs | Sim probs | `JSD (bits)` | Gate |\n|---|---|---|---|---:|---|\n");
+    let fmt = |v: &[f64]| {
+        v.iter()
+            .map(|x| format!("{x:.4}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     for d in &report.discrete {
         let g = if d.passed { "PASS" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "| `{}` | {} | `{}` | {:.5} | `{g}` |",
+            "| `{}` | `{}` | {} | {} | {:.5} | `{g}` |",
             d.id,
-            d.reference_dataset,
             d.categories.join(", "),
+            fmt(&d.ref_probs),
+            fmt(&d.sim_probs),
             d.jsd_bits
         );
     }
