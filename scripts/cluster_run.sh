@@ -25,4 +25,4 @@ REMOTE="work/$(basename "$PWD")-$(git rev-parse --abbrev-ref HEAD | tr / -)"
 ssh -o ConnectTimeout=15 "$HOST" true || { echo "cluster unreachable (VPN down?)" >&2; exit 3; }
 rsync -az --delete --exclude target/ --exclude data/ --exclude results/raw/ --exclude .git/ ./ "$HOST:$REMOTE/"
 # shellcheck disable=SC2029 # the command is intentionally expanded locally and run remotely
-ssh "$HOST" "cd $REMOTE && CARGO_BUILD_JOBS=$CPUS srun -p short -c $CPUS --mem=$MEM -t $TIME $(printf '%q ' "$@")"
+ssh "$HOST" "export PATH=\$HOME/.cargo/bin:\$PATH; cd $REMOTE && CARGO_BUILD_JOBS=$CPUS srun --immediate=600 -p short -c $CPUS --mem=$MEM -t $TIME $(printf '%q ' "$@")"
