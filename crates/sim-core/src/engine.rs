@@ -1,0 +1,305 @@
+//! Single streaming simulation engine: plan once, emit molecules in ordered parallel chunks.
+
+use std::collections::HashMap;
+
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
+
+use crate::cigar::extract_cigar_introns;
+use crate::cohort::{build_de_truth, build_junction_and_asj_tables, build_tx_sampling_cdf};
+use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
+use crate::genome::{ReferenceData, build_synthetic_reference};
+use crate::haplotype::{
+    DifferentialGeneTruth, GeneAseTruth, Haplotype, PhasedVariant, RnaEditingSite, TxBase,
+    build_cohort_outliers, build_gene_ase_priors, build_haplotype_transcript,
+    synthesize_editing_sites, synthesize_phased_variants,
+};
+use crate::library::sequence_molecule;
+use crate::molecules::{SampledMolecule, build_pre_mrna_window, sample_molecule};
+use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_transcripts};
+use crate::sites::SiteIndex;
+
+/// Molecules simulated per ordered parallel chunk (bounds peak memory independent of `read_count`).
+pub const CHUNK_MOLECULES: usize = 1 << 15;
+
+/// Immutable per-sample plan: reference, haplotypes, truth priors, and the sampling table.
+#[derive(Debug)]
+pub struct RunPlan {
+    /// Reference genome and (event-injected) transcript annotation.
+    pub reference: ReferenceData,
+    /// Phased germline variants.
+    pub variants: Vec<PhasedVariant>,
+    /// RNA editing sites (excluded from variants).
+    pub editing_sites: Vec<RnaEditingSite>,
+    /// Per-gene allelic expression priors.
+    pub ase_truth: Vec<GeneAseTruth>,
+    /// Per-gene expression / DE truth.
+    pub de_truth: Vec<DifferentialGeneTruth>,
+    pub(crate) prepared: Vec<PreparedTx>,
+    pub(crate) cdf: Vec<f64>,
+    pub(crate) site_index: SiteIndex,
+    chrom_idx: HashMap<String, usize>,
+}
+
+impl RunPlan {
+    pub(crate) fn chrom_seq(&self, name: &str) -> Option<&[u8]> {
+        self.chrom_idx
+            .get(name)
+            .map(|&i| self.reference.chroms[i].seq.as_slice())
+    }
+
+    pub(crate) fn trace(&self, p_tx: &PreparedTx, hap: Haplotype) -> Vec<TxBase> {
+        let seq = self.chrom_seq(&p_tx.tx.chrom).unwrap_or(&[]);
+        let sites = (&*self.variants, &*self.editing_sites, &self.site_index);
+        build_haplotype_transcript(&p_tx.tx, seq, hap, sites)
+    }
+}
+
+/// Build the per-sample plan (reference, variants, editing, priors, transcript sampling table).
+pub fn plan_run(
+    cfg: &SimConfig,
+    external_ref: Option<ReferenceData>,
+    external_vars: Option<Vec<PhasedVariant>>,
+    external_de: Option<Vec<DifferentialGeneTruth>>,
+) -> Result<RunPlan, SimError> {
+    cfg.validate()?;
+    let reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
+    let variants = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
+    let editing_sites = synthesize_editing_sites(cfg, &reference, &variants);
+    let ase_truth = build_gene_ase_priors(cfg, &reference);
+    let de_truth =
+        external_de.unwrap_or_else(|| build_de_truth(cfg, &reference, &variants, &ase_truth));
+    let site_index = SiteIndex::new(&variants, &editing_sites);
+    let mut prepared = prepare_transcripts(&reference, (&variants, &editing_sites, &site_index))?;
+    let (cdf, hap_probs) =
+        build_tx_sampling_cdf(&prepared, &ase_truth, &de_truth, cfg.gc_bias_strength);
+    for (p, hp) in prepared.iter_mut().zip(hap_probs) {
+        p.hap_prob_h1 = hp;
+    }
+    let chrom_idx = reference
+        .chroms
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.clone(), i))
+        .collect();
+    Ok(RunPlan {
+        reference,
+        variants,
+        editing_sites,
+        ase_truth,
+        de_truth,
+        prepared,
+        cdf,
+        site_index,
+        chrom_idx,
+    })
+}
+
+/// Streaming per-sample truth counters accumulated chunk by chunk.
+#[derive(Debug, Default)]
+pub struct RunTally {
+    /// Total molecules emitted.
+    pub molecules: usize,
+    /// Total alignment records emitted.
+    pub alignments: usize,
+    editing: Vec<(usize, usize)>,
+    gene_hap: HashMap<String, (usize, usize)>,
+    junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
+}
+
+impl RunTally {
+    fn absorb(&mut self, chunk: &[MoleculeResult]) {
+        for mol in chunk {
+            self.molecules += 1;
+            for &(site, edited) in &mol.edited_site_hits {
+                if let Some(slot) = self.editing.get_mut(site) {
+                    slot.1 += 1;
+                    slot.0 += usize::from(edited);
+                }
+            }
+            let g = self.gene_hap.entry(mol.row.gene_id.clone()).or_default();
+            bump(g, mol.row.haplotype);
+            for aln in &mol.alns {
+                self.alignments += 1;
+                for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
+                    let j = self
+                        .junction_hap
+                        .entry((aln.chrom.clone(), s, e))
+                        .or_default();
+                    bump(j, aln.hp);
+                }
+            }
+        }
+    }
+}
+
+const fn bump(slot: &mut (usize, usize), hp: u8) {
+    if hp == 2 {
+        slot.1 += 1;
+    } else {
+        slot.0 += 1;
+    }
+}
+
+/// Per-sample truth tables finalized from a plan and its streaming tally.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunTruth {
+    /// Editing sites with observed edited/total read counts.
+    pub editing_sites: Vec<RnaEditingSite>,
+    /// Gene ASE priors with observed `H1`/`H2` molecule counts.
+    pub ase_truth: Vec<GeneAseTruth>,
+    /// Allele-specific junction table.
+    pub asj_truth: Vec<crate::haplotype::AsjTruth>,
+    /// Junction truth table.
+    pub junction_truth: Vec<crate::haplotype::JunctionTruth>,
+    /// Splicing outlier truth table.
+    pub outlier_truth: Vec<crate::haplotype::SpliceOutlierTruth>,
+}
+
+/// Simulate one molecule from the plan (pure function of `(cfg.seed, sample_id, mol_idx)`).
+fn simulate_molecule(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    mol: &SampledMolecule,
+) -> Result<MoleculeResult, SimError> {
+    let base_ptx = &plan.prepared[mol.tx_idx.min(plan.prepared.len() - 1)];
+    let chrom_seq = plan
+        .chrom_seq(&base_ptx.tx.chrom)
+        .ok_or_else(|| SimError::InvalidInput(format!("missing chrom {}", base_ptx.tx.chrom)))?;
+    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
+        cfg.seed,
+        "seq_mol",
+        &cfg.sample_id,
+        mol.mol_idx as u64,
+    ));
+    let pre_ptx;
+    let (active, trace) = if mol.is_pre_mrna {
+        pre_ptx = build_pre_mrna_window(cfg, base_ptx, mol, chrom_seq.len());
+        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+    } else {
+        (base_ptx, plan.trace(base_ptx, mol.haplotype))
+    };
+    let partner = mol
+        .chimera_partner_tx_idx
+        .and_then(|i| plan.prepared.get(i))
+        .map(|p| plan.trace(p, Haplotype::H1));
+    let ctx = (
+        mol,
+        trace.as_slice(),
+        partner.as_deref(),
+        &*plan.editing_sites,
+    );
+    sequence_molecule(&mut rng, cfg, active, chrom_seq, ctx)
+}
+
+/// Stream all molecules in ordered chunks to `sink`; output is identical for any thread count.
+pub fn stream_run<F>(cfg: &SimConfig, plan: &RunPlan, mut sink: F) -> Result<RunTally, SimError>
+where
+    F: FnMut(&[MoleculeResult]) -> Result<(), SimError>,
+{
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(cfg.threads.max(1))
+        .build()
+        .map_err(|e| SimError::InvalidInput(format!("rayon pool init failed: {e}")))?;
+    let mut tally = RunTally {
+        editing: vec![(0, 0); plan.editing_sites.len()],
+        ..RunTally::default()
+    };
+    let mut start = 0usize;
+    while start < cfg.read_count {
+        let end = (start + CHUNK_MOLECULES).min(cfg.read_count);
+        let chunk: Result<Vec<MoleculeResult>, SimError> = pool.install(|| {
+            (start..end)
+                .into_par_iter()
+                .map(|idx| {
+                    simulate_molecule(
+                        cfg,
+                        plan,
+                        &sample_molecule(cfg, &plan.cdf, &plan.prepared, idx),
+                    )
+                })
+                .collect()
+        });
+        let chunk = chunk?;
+        tally.absorb(&chunk);
+        sink(&chunk)?;
+        start = end;
+    }
+    Ok(tally)
+}
+
+/// Finalize truth tables from the plan priors and the observed streaming tally.
+#[must_use]
+pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunTruth {
+    let mut editing_sites = plan.editing_sites.clone();
+    for (site, &(edited, total)) in editing_sites.iter_mut().zip(&tally.editing) {
+        site.edited_reads = edited;
+        site.total_reads = total;
+    }
+    let mut ase_truth = plan.ase_truth.clone();
+    for g in &mut ase_truth {
+        if let Some(&(h1, h2)) = tally.gene_hap.get(&g.gene_id) {
+            g.h1_reads = h1;
+            g.h2_reads = h2;
+        }
+    }
+    let (junction_truth, asj_rows) =
+        build_junction_and_asj_tables(&plan.reference, &tally.junction_hap);
+    let outlier_truth = build_cohort_outliers(cfg, &junction_truth);
+    RunTruth {
+        editing_sites,
+        ase_truth,
+        asj_truth: asj_rows,
+        junction_truth,
+        outlier_truth,
+    }
+}
+
+/// Execute a complete simulation run in memory (small runs, tests, scoring fixtures).
+pub fn simulate_run(
+    cfg: &SimConfig,
+    external_ref: Option<ReferenceData>,
+    external_vars: Option<Vec<PhasedVariant>>,
+) -> Result<SimRunOutput, SimError> {
+    simulate_run_with_de(cfg, external_ref, external_vars, None)
+}
+
+/// Execute an in-memory run with optional precomputed differential expression weights.
+pub fn simulate_run_with_de(
+    cfg: &SimConfig,
+    external_ref: Option<ReferenceData>,
+    external_vars: Option<Vec<PhasedVariant>>,
+    external_de: Option<Vec<DifferentialGeneTruth>>,
+) -> Result<SimRunOutput, SimError> {
+    let plan = plan_run(cfg, external_ref, external_vars, external_de)?;
+    let mut out = SimRunOutput::empty(&plan);
+    let tally = stream_run(cfg, &plan, |chunk| {
+        out.extend_from_chunk(chunk);
+        Ok(())
+    })?;
+    out.set_truth(finalize_truth(cfg, &plan, &tally));
+    Ok(out)
+}
+
+/// Simulate matched runs across several platforms from the **same** biological molecules.
+pub fn simulate_matched_platforms(
+    base_cfg: &SimConfig,
+    modes: &[ReadMode],
+) -> Result<Vec<(ReadMode, SimRunOutput)>, SimError> {
+    base_cfg.validate()?;
+    if modes.is_empty() {
+        return Err(SimError::InvalidInput(String::from(
+            "modes slice for simulate_matched_platforms must not be empty",
+        )));
+    }
+    let reference = build_synthetic_reference(base_cfg);
+    let variants = synthesize_phased_variants(base_cfg, &reference);
+    modes
+        .iter()
+        .map(|&mode| {
+            let cfg = base_cfg.with_platform(mode);
+            simulate_run(&cfg, Some(reference.clone()), Some(variants.clone())).map(|o| (mode, o))
+        })
+        .collect()
+}

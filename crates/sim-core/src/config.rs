@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::library::Strandedness;
+
 /// Errors arising during configuration validation, simulation, or scoring.
 #[derive(Debug, Error)]
 pub enum SimError {
@@ -165,6 +167,7 @@ impl ScenarioPreset {
 /// Complete deterministic configuration for a `pulsar-sim` run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+#[allow(clippy::struct_excessive_bools, reason = "flat serde TOML schema")]
 pub struct SimConfig {
     /// Master deterministic PRNG seed.
     pub seed: u64,
@@ -178,8 +181,12 @@ pub struct SimConfig {
     pub scenario: Option<ScenarioPreset>,
     /// Total number of RNA molecules (fragments or long reads) to simulate.
     pub read_count: usize,
-    /// Read length in bases for short-read paired-end mode (`2 x read_len`).
+    /// Read length in bases for short-read mode (`2 x read_len` when `paired`).
     pub read_len: usize,
+    /// Paired-end (`true`) or single-end (`false`) short-read library.
+    pub paired: bool,
+    /// Library strand protocol (`reverse` = dUTP, `forward`, `unstranded`).
+    pub strandedness: Strandedness,
     /// Mean cDNA fragment length for paired-end short reads.
     pub frag_len_mean: f64,
     /// Standard deviation of cDNA fragment length for paired-end short reads.
@@ -192,6 +199,10 @@ pub struct SimConfig {
     pub vcf_path: Option<PathBuf>,
     /// Output directory where FASTQ and ground-truth files are written.
     pub out_dir: PathBuf,
+    /// Write `R1.fq.gz`/`R2.fq.gz` (parallel BGZF) instead of plain `R1.fq`/`R2.fq`.
+    pub fastq_gz: bool,
+    /// Also write the uncompressed `truth.sam` next to `truth.bam`.
+    pub write_sam: bool,
     /// Whether to generate a built-in synthetic multi-gene genome and GTF.
     pub synthetic_genome: bool,
     /// Number of heterozygous SNPs to synthesize when no VCF is supplied.
@@ -258,12 +269,16 @@ impl Default for SimConfig {
             scenario: None,
             read_count: 200,
             read_len: 150,
+            paired: true,
+            strandedness: Strandedness::Reverse,
             frag_len_mean: 320.0,
             frag_len_sd: 35.0,
             fasta_path: None,
             gtf_path: None,
             vcf_path: None,
             out_dir: PathBuf::from("sim_out"),
+            fastq_gz: false,
+            write_sam: true,
             synthetic_genome: true,
             synthetic_snp_count: 24,
             synthetic_indel_count: 8,
@@ -303,6 +318,11 @@ impl SimConfig {
             read_mode: mode,
             ..Self::default()
         };
+        cfg.strandedness = match mode {
+            ReadMode::Sr => Strandedness::Reverse,
+            ReadMode::OntCdna => Strandedness::Unstranded,
+            ReadMode::OntDrna | ReadMode::Hifi => Strandedness::Forward,
+        };
         match mode {
             ReadMode::Sr => {}
             ReadMode::OntCdna => {
@@ -325,6 +345,21 @@ impl SimConfig {
             }
         }
         cfg
+    }
+
+    /// Same biology and sample, re-targeted to `mode`'s platform error/length/strand defaults.
+    #[must_use]
+    pub fn with_platform(&self, mode: ReadMode) -> Self {
+        let p = Self::for_mode(mode);
+        Self {
+            read_mode: mode,
+            strandedness: p.strandedness,
+            sub_rate: p.sub_rate,
+            ins_rate: p.ins_rate,
+            del_rate: p.del_rate,
+            homopolymer_indel_multiplier: p.homopolymer_indel_multiplier,
+            ..self.clone()
+        }
     }
 
     /// Construct a configuration for one of the 10 built-in adversarial presets.
@@ -354,6 +389,8 @@ impl SimConfig {
         let mut canonical = self.clone();
         canonical.threads = 1;
         canonical.out_dir = PathBuf::from("sim_out");
+        canonical.fastq_gz = false;
+        canonical.write_sam = true;
         toml::to_string_pretty(&canonical).map_err(|e| SimError::Serialization(e.to_string()))
     }
 

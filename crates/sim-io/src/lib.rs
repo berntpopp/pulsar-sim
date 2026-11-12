@@ -1,19 +1,21 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
+pub mod bam;
 pub mod parsers;
 pub mod sam_bam;
+pub mod writer;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sim_core::{
     AllelicRegime, AsjTruth, CohortRunOutput, DifferentialGeneTruth, EditingEnzyme,
     EmpiricalProfile, GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite,
-    SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand, TruthAlignment,
-    TruthReadRow, hex_encode,
+    RunPlan, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
+    TruthAlignment, finalize_truth, stream_run,
 };
 
 pub use parsers::{
@@ -24,6 +26,7 @@ pub use parsers::{
 pub use sam_bam::{
     parse_sam_str, read_sam_or_bam, render_sam_string, write_bam_file, write_sam_file,
 };
+pub use writer::RunWriter;
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +45,8 @@ pub struct ProvenanceManifest {
     pub scenario: Option<String>,
     /// Hex-encoded SHA-256 digest of the canonical TOML configuration.
     pub config_sha256: String,
-    /// Hex-encoded SHA-256 digest of `truth.sam`.
-    pub truth_sam_sha256: String,
+    /// Hex-encoded SHA-256 digest of every streamed output file (`file_name -> sha256`).
+    pub output_sha256: BTreeMap<String, String>,
     /// Total simulated RNA molecules.
     pub read_count: usize,
     /// Total emitted SAM alignment records.
@@ -104,51 +107,50 @@ pub fn write_profile_file(
     fs::write(path.as_ref(), text).map_err(|e| io_err(path, e))
 }
 
-/// Write all simulation outputs (`R1.fq`, `R2.fq`, `truth.sam`, `truth.bam`, truth TSVs/VCF, and sidecars).
+/// Write all outputs of an in-memory run (reads via the streaming encoders, then truth tables).
 pub fn write_simulation_outputs(
     cfg: &SimConfig,
     run: &SimRunOutput,
 ) -> Result<ProvenanceManifest, SimError> {
+    let mut writer = RunWriter::create(cfg, &run.reference)?;
+    writer.write_parts(
+        &run.r1_fastq.iter().collect::<Vec<_>>(),
+        &run.r2_fastq.iter().collect::<Vec<_>>(),
+        &run.alignments.iter().collect::<Vec<_>>(),
+        &run.truth_reads.iter().collect::<Vec<_>>(),
+    )?;
+    let digests = writer.finish()?;
+    write_truth_tables(cfg, run)?;
+    write_sidecars(cfg, digests, run.alignments.len())
+}
+
+/// Stream a run straight to disk: bounded memory regardless of `read_count`.
+pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
+    let mut writer = RunWriter::create(cfg, &plan.reference)?;
+    let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
+    let digests = writer.finish()?;
+    let summary = SimRunOutput::from_truth(plan, finalize_truth(cfg, plan, &tally));
+    write_truth_tables(cfg, &summary)?;
+    write_sidecars(cfg, digests, tally.alignments)
+}
+
+/// Write reference, annotation, and all non-read truth tables for a run.
+pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), SimError> {
     let out_dir = &cfg.out_dir;
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-
     write_fasta_file(out_dir.join("reference.fa"), &run.reference.chroms)?;
     write_gtf_file(out_dir.join("transcripts.gtf"), &run.reference.transcripts)?;
-    write_fastq_file(out_dir.join("R1.fq"), &run.r1_fastq)?;
-    if !run.r2_fastq.is_empty() {
-        write_fastq_file(out_dir.join("R2.fq"), &run.r2_fastq)?;
-    }
-
-    let sam_text = render_sam_string(
-        &cfg.sample_id,
-        cfg.read_mode,
-        &run.reference.chroms,
-        &run.alignments,
-    );
-    let sam_path = out_dir.join("truth.sam");
-    fs::write(&sam_path, &sam_text).map_err(|e| io_err(&sam_path, e))?;
-    write_bam_file(
-        out_dir.join("truth.bam"),
-        &cfg.sample_id,
-        cfg.read_mode,
-        &run.reference.chroms,
-        &run.alignments,
-    )?;
-
     write_vcf_file(
         out_dir.join("truth_variants.vcf"),
         &cfg.sample_id,
         &run.variants,
     )?;
-    write_truth_reads_tsv(&out_dir.join("truth_reads.tsv"), &run.truth_reads)?;
     write_editing_tsv(&out_dir.join("truth_editing.tsv"), &run.editing_sites)?;
     write_ase_tsv(&out_dir.join("truth_ase.tsv"), &run.ase_truth)?;
     write_asj_tsv(&out_dir.join("truth_asj.tsv"), &run.asj_truth)?;
     write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &run.junction_truth)?;
     write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &run.outlier_truth)?;
-    write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)?;
-
-    write_sidecars(cfg, out_dir, &sam_text, run.alignments.len())
+    write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)
 }
 
 /// Write a complete Case-vs-Control cohort (`CTRL_*`, `CASE_*`, `truth_de.tsv`, `cohort_counts.tsv`).
@@ -186,66 +188,30 @@ pub fn write_cohort_outputs(
 
 fn write_sidecars(
     cfg: &SimConfig,
-    out_dir: &Path,
-    sam_text: &str,
+    output_sha256: BTreeMap<String, String>,
     alignment_count: usize,
 ) -> Result<ProvenanceManifest, SimError> {
+    let out_dir = &cfg.out_dir;
     let toml_str = cfg.to_toml_string()?;
-    let config_sha256 = cfg.config_sha256()?;
-    let sam_sha256 = hex_encode(&Sha256::digest(sam_text.as_bytes()));
     let manifest = ProvenanceManifest {
         tool: String::from("pulsar-sim"),
-        version: String::from("0.1.0"),
+        version: String::from(env!("CARGO_PKG_VERSION")),
         seed: cfg.seed,
         sample_id: cfg.sample_id.clone(),
         read_mode: String::from(cfg.read_mode.as_str()),
         scenario: cfg.scenario.map(|s| String::from(s.as_str())),
-        config_sha256,
-        truth_sam_sha256: sam_sha256,
+        config_sha256: cfg.config_sha256()?,
+        output_sha256,
         read_count: cfg.read_count,
         alignment_count,
     };
     let prov_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| SimError::Serialization(e.to_string()))?;
-
     let cfg_p = out_dir.join("truth.config.toml");
     let prov_p = out_dir.join("truth.prov.json");
     fs::write(&cfg_p, &toml_str).map_err(|e| io_err(&cfg_p, e))?;
     fs::write(&prov_p, &prov_json).map_err(|e| io_err(&prov_p, e))?;
     Ok(manifest)
-}
-
-fn write_truth_reads_tsv(path: &Path, rows: &[TruthReadRow]) -> Result<(), SimError> {
-    let mut out = String::from(
-        "qname\tsample_id\tgene_id\ttx_id\tchrom\tstrand\thaplotype\tphase_set\tr1_pos_0b\tr1_cigar\tr1_nm\tr2_pos_0b\tr2_cigar\tr2_nm\tevent_kind\tedited_loci_count\ttrunc_permille\n",
-    );
-    for r in rows {
-        let r2_pos = r
-            .r2_pos_0b
-            .map_or_else(|| String::from("*"), |p| p.to_string());
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            r.qname,
-            r.sample_id,
-            r.gene_id,
-            r.tx_id,
-            r.chrom,
-            r.strand.as_char(),
-            r.haplotype,
-            r.phase_set,
-            r.r1_pos_0b,
-            r.r1_cigar,
-            r.r1_nm,
-            r2_pos,
-            r.r2_cigar,
-            r.r2_nm,
-            r.event_kind.as_str(),
-            r.edited_loci_count,
-            r.trunc_permille
-        );
-    }
-    fs::write(path, out).map_err(|e| io_err(path, e))
 }
 
 fn write_editing_tsv(path: &Path, sites: &[RnaEditingSite]) -> Result<(), SimError> {

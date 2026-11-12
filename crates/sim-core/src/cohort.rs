@@ -5,8 +5,10 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::cigar::{TruthAlignment, extract_cigar_introns};
+use std::collections::{HashMap, HashSet};
+
 use crate::config::{ScenarioPreset, SimConfig, SimError, derive_rng_seed};
+use crate::engine::simulate_run_with_de;
 use crate::genome::{
     ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };
@@ -15,7 +17,8 @@ use crate::haplotype::{
     SpliceOutlierTruth, synthesize_phased_variants,
 };
 use crate::math::{sample_beta, sample_gamma, usize_to_f64};
-use crate::read_gen::{SimRunOutput, simulate_run_with_de};
+use crate::molecules::gc_survival_multiplier;
+use crate::read_gen::{PreparedTx, SimRunOutput};
 
 /// Single simulated sample inside a Case-vs-Control cohort run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -236,75 +239,88 @@ fn build_nontoxic_de_row(
     }
 }
 
-/// Compute haplotype-resolved molecule sampling weights `(weight_h1, weight_h2)` for `tx`.
-#[must_use]
-pub fn compute_tx_haplotype_weights(
-    tx: &Transcript,
-    all_txs: &[Transcript],
+/// Per-gene context shared by all isoforms (cryptic isoform, non-cryptic `Psi` mass, priors).
+struct GeneCtx<'a> {
+    cryptic: Option<&'a Transcript>,
+    psi_sum: (f64, f64),
+    expr: f64,
+    pi: f64,
+}
+
+fn gene_contexts<'a>(
+    txs: &[&'a Transcript],
     ase_truth: &[GeneAseTruth],
     de_truth: &[DifferentialGeneTruth],
-) -> (f64, f64) {
+) -> HashMap<&'a str, GeneCtx<'a>> {
+    let de: HashMap<&str, f64> = de_truth
+        .iter()
+        .map(|d| (d.gene_id.as_str(), d.case_tpm.max(1.0)))
+        .collect();
+    let ase: HashMap<&str, f64> = ase_truth
+        .iter()
+        .map(|a| (a.gene_id.as_str(), a.pi_truth))
+        .collect();
+    let mut ctx: HashMap<&str, GeneCtx<'_>> = HashMap::new();
+    for &tx in txs {
+        let g = ctx.entry(tx.gene_id.as_str()).or_insert_with(|| GeneCtx {
+            cryptic: None,
+            psi_sum: (0.0, 0.0),
+            expr: de.get(tx.gene_id.as_str()).copied().unwrap_or(150_000.0),
+            pi: ase.get(tx.gene_id.as_str()).copied().unwrap_or(0.5),
+        });
+        if tx.event_kind == SpliceEventKind::CrypticPseudoexon {
+            g.cryptic.get_or_insert(tx);
+        } else if tx.baseline_psi > 0.0 {
+            g.psi_sum.0 += tx.psi_h1;
+            g.psi_sum.1 += tx.psi_h2;
+        }
+    }
+    ctx
+}
+
+/// Haplotype-resolved molecule weights `(weight_h1, weight_h2)` for one isoform.
+fn tx_haplotype_weights(tx: &Transcript, g: &GeneCtx<'_>) -> (f64, f64) {
     if tx.baseline_psi <= 0.0 || (tx.psi_h1 <= 0.0 && tx.psi_h2 <= 0.0) {
         return (0.0, 0.0);
     }
-    let gene_exp = de_truth
-        .iter()
-        .find(|d| d.gene_id == tx.gene_id)
-        .map_or(150_000.0, |d| d.case_tpm.max(1.0));
-    let pi_gene = ase_truth
-        .iter()
-        .find(|a| a.gene_id == tx.gene_id)
-        .map_or(0.5, |a| a.pi_truth);
-
-    let cryptic_opt = all_txs
-        .iter()
-        .find(|t| t.gene_id == tx.gene_id && t.event_kind == SpliceEventKind::CrypticPseudoexon);
-    let non_cryptic_sum: f64 = all_txs
-        .iter()
-        .filter(|t| {
-            t.gene_id == tx.gene_id
-                && t.event_kind != SpliceEventKind::CrypticPseudoexon
-                && t.baseline_psi > 0.0
-        })
-        .map(|t| t.baseline_psi)
-        .sum::<f64>()
-        .max(1e-9);
-
-    if let Some(c_tx) = cryptic_opt {
+    let share1 = tx.psi_h1 / g.psi_sum.0.max(1e-9);
+    let share2 = tx.psi_h2 / g.psi_sum.1.max(1e-9);
+    if let Some(c_tx) = g.cryptic {
         let surv_h1 = (1.0 - c_tx.psi_h1) + c_tx.psi_h1 * c_tx.nmd_survival;
         let surv_h2 = (1.0 - c_tx.psi_h2) + c_tx.psi_h2 * c_tx.nmd_survival;
         let norm = f64::midpoint(surv_h1, surv_h2).max(1e-9);
         if tx.event_kind == SpliceEventKind::CrypticPseudoexon {
-            let w1 = gene_exp * (0.5 * c_tx.psi_h1 * c_tx.nmd_survival) / norm;
-            let w2 = gene_exp * (0.5 * c_tx.psi_h2 * c_tx.nmd_survival) / norm;
+            let w1 = g.expr * (0.5 * c_tx.psi_h1 * c_tx.nmd_survival) / norm;
+            let w2 = g.expr * (0.5 * c_tx.psi_h2 * c_tx.nmd_survival) / norm;
             return (w1, w2);
         }
-        let share = tx.baseline_psi / non_cryptic_sum;
-        let w1 = gene_exp * (0.5 * (1.0 - c_tx.psi_h1) * share * tx.nmd_survival) / norm;
-        let w2 = gene_exp * (0.5 * (1.0 - c_tx.psi_h2) * share * tx.nmd_survival) / norm;
+        let w1 = g.expr * (0.5 * (1.0 - c_tx.psi_h1) * share1 * tx.nmd_survival) / norm;
+        let w2 = g.expr * (0.5 * (1.0 - c_tx.psi_h2) * share2 * tx.nmd_survival) / norm;
         return (w1, w2);
     }
-
-    let share = tx.baseline_psi / non_cryptic_sum;
-    let total_w = gene_exp * share * tx.nmd_survival;
-    let hap_p = if tx.event_kind != SpliceEventKind::Annotated && (0.08..=0.92).contains(&pi_gene) {
-        (pi_gene + 0.14).clamp(0.05, 0.95)
-    } else {
-        pi_gene
-    };
-    (total_w * hap_p, total_w * (1.0 - hap_p))
+    let w = g.expr * tx.nmd_survival;
+    (w * g.pi * share1, w * (1.0 - g.pi) * share2)
 }
 
-/// Build `(cdf, hap_prob_h1)` vectors over `txs` for `O(log M)` weighted molecule sampling.
+/// Build `(cdf, hap_prob_h1)` over prepared transcripts in `O(T)` (GC survival folded in).
 #[must_use]
 pub fn build_tx_sampling_cdf(
-    txs: &[Transcript],
+    prepared: &[PreparedTx],
     ase_truth: &[GeneAseTruth],
     de_truth: &[DifferentialGeneTruth],
+    gc_bias_strength: f64,
 ) -> (Vec<f64>, Vec<f64>) {
-    let raw: Vec<(f64, f64)> = txs
+    let txs: Vec<&Transcript> = prepared.iter().map(|p| &p.tx).collect();
+    let ctx = gene_contexts(&txs, ase_truth, de_truth);
+    let raw: Vec<(f64, f64)> = prepared
         .iter()
-        .map(|tx| compute_tx_haplotype_weights(tx, txs, ase_truth, de_truth))
+        .map(|p| {
+            let (w1, w2) = ctx
+                .get(p.tx.gene_id.as_str())
+                .map_or((0.0, 0.0), |g| tx_haplotype_weights(&p.tx, g));
+            let m = gc_survival_multiplier(p.gc_frac, gc_bias_strength);
+            (w1 * m, w2 * m)
+        })
         .collect();
     let total: f64 = raw.iter().map(|(w1, w2)| w1 + w2).sum();
     let denom = if total > 0.0 { total } else { 1.0 };
@@ -542,15 +558,15 @@ fn latent_batch_multiplier(seed: u64, batch_id: usize, gene_idx: usize, q_factor
     2.0_f64.powf(dot).clamp(0.5, 2.0)
 }
 
-/// Build `JunctionTruth` and `AsjTruth` tables from simulated reference-coordinate alignments.
+/// Build `JunctionTruth` and `AsjTruth` tables from streamed per-haplotype junction counts.
 #[must_use]
-pub fn build_junction_and_asj_tables(
+pub(crate) fn build_junction_and_asj_tables(
     reference: &ReferenceData,
-    alignments: &[TruthAlignment],
+    junction_hap: &HashMap<(String, usize, usize), (usize, usize)>,
 ) -> (Vec<JunctionTruth>, Vec<AsjTruth>) {
     let mut j_rows = Vec::new();
     let mut asj_rows = Vec::new();
-
+    let mut seen = HashSet::new();
     for tx in &reference.transcripts {
         let Some(seq) = reference.chrom_seq(&tx.chrom) else {
             continue;
@@ -563,11 +579,13 @@ pub fn build_junction_and_asj_tables(
                 intron_end,
                 tx.strand.as_char()
             );
-            if j_rows.iter().any(|r: &JunctionTruth| r.junction_id == j_id) {
+            if !seen.insert(j_id.clone()) {
                 continue;
             }
-            let (h1_cnt, h2_cnt) =
-                count_junction_haplotype_reads(alignments, &tx.chrom, intron_start, intron_end);
+            let (h1_cnt, h2_cnt) = junction_hap
+                .get(&(tx.chrom.clone(), intron_start, intron_end))
+                .copied()
+                .unwrap_or((0, 0));
             let motif = extract_intron_motif(seq, intron_start, intron_end, tx.strand);
             j_rows.push(JunctionTruth {
                 junction_id: j_id.clone(),
@@ -605,27 +623,6 @@ pub fn build_junction_and_asj_tables(
         }
     }
     (j_rows, asj_rows)
-}
-
-fn count_junction_haplotype_reads(
-    alignments: &[TruthAlignment],
-    chrom: &str,
-    intron_start: usize,
-    intron_end: usize,
-) -> (usize, usize) {
-    let (mut h1_cnt, mut h2_cnt) = (0usize, 0usize);
-    for aln in alignments {
-        if aln.chrom == chrom
-            && extract_cigar_introns(aln.pos_0b, &aln.cigar).contains(&(intron_start, intron_end))
-        {
-            if aln.hp == 1 {
-                h1_cnt += 1;
-            } else {
-                h2_cnt += 1;
-            }
-        }
-    }
-    (h1_cnt, h2_cnt)
 }
 
 fn extract_intron_motif(seq: &[u8], start_0b: usize, end_0b: usize, strand: Strand) -> String {

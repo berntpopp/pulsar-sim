@@ -8,10 +8,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::{SimConfig, derive_rng_seed};
 use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::math::{sample_beta, sample_empirical_indel_len};
+use crate::sites::SiteIndex;
 
-pub use crate::cohort::{
-    build_cohort_outliers, build_de_truth, build_gene_ase_priors, build_junction_and_asj_tables,
-};
+pub use crate::cohort::{build_cohort_outliers, build_de_truth, build_gene_ase_priors};
 
 /// Parental haplotype identifier (`H1` maternal = 1, `H2` paternal = 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,30 +556,34 @@ pub fn build_haplotype_transcript(
     tx: &Transcript,
     chrom_seq: &[u8],
     hap: Haplotype,
-    variants: &[PhasedVariant],
-    editing_sites: &[RnaEditingSite],
+    sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
 ) -> Vec<TxBase> {
+    let (variants, editing_sites, index) = sites;
     let mut trace = Vec::with_capacity(tx.spliced_len() + 16);
     for exon in &tx.exons {
+        let end = exon.end_0b.min(chrom_seq.len());
         let mut pos = exon.start_0b;
-        while pos < exon.end_0b && pos < chrom_seq.len() {
-            if let Some(var) = variants.iter().find(|v| {
-                v.chrom == tx.chrom
-                    && v.pos_0b == pos
-                    && v.carries_alt(hap)
-                    && pos + v.ref_len() <= exon.end_0b
-            }) {
+        let mut vars = index
+            .variants_in(&tx.chrom, exon.start_0b, end)
+            .map(|(_, i)| &variants[i])
+            .filter(|v| v.carries_alt(hap) && v.pos_0b + v.ref_len() <= exon.end_0b)
+            .peekable();
+        let mut edits = index
+            .editing_in(&tx.chrom, exon.start_0b, end)
+            .filter(|&(_, i)| editing_sites[i].strand == tx.strand)
+            .peekable();
+        while pos < end {
+            while vars.next_if(|v| v.pos_0b < pos).is_some() {}
+            if let Some(var) = vars.next_if(|v| v.pos_0b == pos) {
                 append_variant_bases(&mut trace, var);
                 pos += var.ref_len();
                 continue;
             }
-            let ed_idx = editing_sites
-                .iter()
-                .position(|e| e.chrom == tx.chrom && e.pos_0b == pos && e.strand == tx.strand);
+            while edits.next_if(|&(p, _)| p < pos).is_some() {}
             trace.push(TxBase {
                 ref_pos_0b: Some(pos),
                 base: chrom_seq[pos],
-                editing_site_idx: ed_idx,
+                editing_site_idx: edits.next_if(|&(p, _)| p == pos).map(|(_, i)| i),
             });
             pos += 1;
         }

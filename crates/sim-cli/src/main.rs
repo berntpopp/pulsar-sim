@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sim_core::{
-    ReadMode, ScenarioPreset, SimConfig, SimError, evaluate_realism, format_cigar,
-    learn_profile_from_alignments, simulate_case_control_cohort, simulate_matched_platforms,
-    simulate_run,
+    ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness, evaluate_realism, format_cigar,
+    learn_profile_from_alignments, plan_run, simulate_case_control_cohort,
+    simulate_matched_platforms, simulate_run,
 };
 use sim_io::{
     io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
-    read_sam_or_bam, write_cohort_outputs, write_profile_file, write_realism_outputs,
-    write_simulation_outputs,
+    read_sam_or_bam, simulate_to_dir, write_cohort_outputs, write_profile_file,
+    write_realism_outputs, write_simulation_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
 
@@ -45,7 +45,10 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
         "realism" => run_realism(&args[1..]),
         "export-fixtures" => run_export_fixtures(&args[1..]),
         "-h" | "--help" | "help" => Ok(usage_text()),
-        "-V" | "--version" | "version" => Ok(String::from("pulsar-sim 0.1.0")),
+        "-V" | "--version" | "version" => Ok(String::from(concat!(
+            "pulsar-sim ",
+            env!("CARGO_PKG_VERSION")
+        ))),
         other => Err(SimError::InvalidInput(format!(
             "unknown subcommand '{other}'\n{}",
             usage_text()
@@ -55,9 +58,9 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
 
 fn usage_text() -> String {
     String::from(
-        "pulsar-sim 0.1.0\n\
+        "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
@@ -78,9 +81,21 @@ fn run_simulate(args: &[String]) -> Result<String, SimError> {
         Some(vp) => Some(parse_vcf_file(vp)?),
         None => None,
     };
-    let run = simulate_run(&cfg, ext_ref, ext_vars)?;
-    let prov = write_simulation_outputs(&cfg, &run)?;
+    let plan = plan_run(&cfg, ext_ref, ext_vars, None)?;
+    let prov = simulate_to_dir(&cfg, &plan)?;
     serde_json::to_string_pretty(&prov).map_err(|e| SimError::Serialization(e.to_string()))
+}
+
+/// Value-less boolean switches accepted by `simulate`.
+fn apply_switch(cfg: &mut SimConfig, flag: &str) -> bool {
+    match flag {
+        "--nmd-inhibition" => cfg.nmd_inhibition = true,
+        "--single" => cfg.paired = false,
+        "--gzip" => cfg.fastq_gz = true,
+        "--no-sam" => cfg.write_sam = false,
+        _ => return false,
+    }
+    true
 }
 
 fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
@@ -88,8 +103,7 @@ fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
-        if flag == "--nmd-inhibition" {
-            cfg.nmd_inhibition = true;
+        if apply_switch(&mut cfg, flag) {
             idx += 1;
             continue;
         }
@@ -112,8 +126,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
-        if flag == "--nmd-inhibition" {
-            cfg.nmd_inhibition = true;
+        if apply_switch(cfg, flag) {
             idx += 1;
             continue;
         }
@@ -137,6 +150,11 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--chimera-rate" => cfg.chimera_rate = parse_num(val, "--chimera-rate")?,
             "--pcr-dup-rate" => cfg.pcr_dup_rate = parse_num(val, "--pcr-dup-rate")?,
             "--gc-bias" => cfg.gc_bias_strength = parse_num(val, "--gc-bias")?,
+            "--read-len" => cfg.read_len = parse_num(val, "--read-len")?,
+            "--frag-mean" => cfg.frag_len_mean = parse_num(val, "--frag-mean")?,
+            "--frag-sd" => cfg.frag_len_sd = parse_num(val, "--frag-sd")?,
+            "--strandedness" => cfg.strandedness = Strandedness::parse_str(val)?,
+            "--sample-id" => cfg.sample_id.clone_from(val),
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown simulate flag '{other}'"

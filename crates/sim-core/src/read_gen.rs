@@ -1,30 +1,23 @@
-//! Parallel deterministic molecule simulation for short-read (`sr`) and long-read (`ont-drna`, `ont-cdna`, `hifi`) modes.
+//! Shared read/truth record types and per-read sequencing helpers (errors, quality, poly(A)).
 
 use rand::Rng;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::cigar::{
-    AlignmentMeta, ReadBaseStep, TruthAlignment, compose_and_verify_alignment, format_cigar,
-};
-use crate::cohort::{build_de_truth, build_tx_sampling_cdf};
-use crate::config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed};
-use crate::genome::{
-    ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
-};
+use crate::cigar::{AlignmentMeta, ReadBaseStep, TruthAlignment, format_cigar};
+use crate::config::{ReadMode, SimConfig, SimError};
+use crate::engine::{RunPlan, RunTruth};
+use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
-    RnaEditingSite, SpliceOutlierTruth, TxBase, build_cohort_outliers, build_gene_ase_priors,
-    build_haplotype_transcript, build_junction_and_asj_tables, synthesize_editing_sites,
-    synthesize_phased_variants,
+    RnaEditingSite, SpliceOutlierTruth, TxBase, build_haplotype_transcript,
 };
 use crate::math::{
     f64_to_usize, sample_drna_truncation_fraction, sample_empirical_indel_len, sample_lognormal,
-    sample_normal, sample_phred_ascii, sample_polya_len, usize_to_f64,
+    sample_phred_ascii, sample_polya_len, usize_to_f64,
 };
-use crate::molecules::to_fastq_record;
+use crate::molecules::trace_gc_fraction;
+use crate::sites::SiteIndex;
 
 /// Single FASTQ read record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,252 +69,105 @@ pub struct SimRunOutput {
     pub de_truth: Vec<DifferentialGeneTruth>,
 }
 
-pub(crate) struct PreparedTx {
-    pub(crate) tx: Transcript,
-    pub(crate) h1_trace: Vec<TxBase>,
-    pub(crate) h2_trace: Vec<TxBase>,
-    pub(crate) hap_prob_h1: f64,
-    pub(crate) phase_set: u32,
-}
-
-pub(crate) struct MoleculeResult {
-    pub(crate) r1_fq: FastqRecord,
-    pub(crate) r2_fq: Option<FastqRecord>,
-    pub(crate) alns: Vec<TruthAlignment>,
-    pub(crate) row: TruthReadRow,
-    pub(crate) edited_site_hits: Vec<(usize, bool)>,
-}
-
-/// Execute a complete deterministic simulation run in memory (`sim-core` has zero filesystem I/O).
-pub fn simulate_run(
-    cfg: &SimConfig,
-    external_ref: Option<ReferenceData>,
-    external_vars: Option<Vec<PhasedVariant>>,
-) -> Result<SimRunOutput, SimError> {
-    simulate_run_with_de(cfg, external_ref, external_vars, None)
-}
-
-/// Execute a deterministic simulation run with optional precomputed differential expression weights.
-pub fn simulate_run_with_de(
-    cfg: &SimConfig,
-    external_ref: Option<ReferenceData>,
-    external_vars: Option<Vec<PhasedVariant>>,
-    external_de: Option<Vec<DifferentialGeneTruth>>,
-) -> Result<SimRunOutput, SimError> {
-    if cfg.pre_mrna_fraction > 0.0
-        || cfg.chimera_rate > 0.0
-        || cfg.pcr_dup_rate > 0.0
-        || cfg.gc_bias_strength > 0.0
-    {
-        return crate::molecules::simulate_run_with_pool(
-            cfg,
-            external_ref,
-            external_vars,
-            external_de,
-            None,
-        )
-        .map(|(out, _)| out);
+impl SimRunOutput {
+    /// Truth-only output (no read records) for streamed runs.
+    #[must_use]
+    pub fn from_truth(plan: &RunPlan, truth: RunTruth) -> Self {
+        let mut out = Self::empty(plan);
+        out.set_truth(truth);
+        out
     }
-    cfg.validate()?;
-    let reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
-    let variants = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
-    let mut editing_sites = synthesize_editing_sites(cfg, &reference, &variants);
-    let mut ase_truth = build_gene_ase_priors(cfg, &reference);
-    let de_truth =
-        external_de.unwrap_or_else(|| build_de_truth(cfg, &reference, &variants, &ase_truth));
 
-    let (prepared, cdf) = prepare_transcripts(
-        &reference,
-        &variants,
-        &editing_sites,
-        (&ase_truth, &de_truth),
-    )?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(cfg.threads.max(1))
-        .build()
-        .map_err(|e| SimError::InvalidInput(format!("rayon pool init failed: {e}")))?;
+    pub(crate) fn empty(plan: &RunPlan) -> Self {
+        Self {
+            reference: plan.reference.clone(),
+            r1_fastq: Vec::new(),
+            r2_fastq: Vec::new(),
+            alignments: Vec::new(),
+            truth_reads: Vec::new(),
+            variants: plan.variants.clone(),
+            editing_sites: Vec::new(),
+            ase_truth: Vec::new(),
+            asj_truth: Vec::new(),
+            junction_truth: Vec::new(),
+            outlier_truth: Vec::new(),
+            de_truth: plan.de_truth.clone(),
+        }
+    }
 
-    let molecules: Result<Vec<MoleculeResult>, SimError> = pool.install(|| {
-        (0..cfg.read_count)
-            .into_par_iter()
-            .map(|read_idx| {
-                simulate_one_molecule(cfg, &reference, (&prepared, &cdf), &editing_sites, read_idx)
-            })
-            .collect()
-    });
+    pub(crate) fn extend_from_chunk(&mut self, chunk: &[MoleculeResult]) {
+        for mol in chunk {
+            self.r1_fastq.push(mol.r1_fq.clone());
+            self.r2_fastq.extend(mol.r2_fq.clone());
+            self.alignments.extend(mol.alns.iter().cloned());
+            self.truth_reads.push(mol.row.clone());
+        }
+    }
 
-    Ok(assemble_run_output(
-        cfg,
-        reference,
-        variants,
-        (&mut editing_sites, &mut ase_truth, de_truth),
-        molecules?,
-    ))
+    pub(crate) fn set_truth(&mut self, truth: RunTruth) {
+        self.editing_sites = truth.editing_sites;
+        self.ase_truth = truth.ase_truth;
+        self.asj_truth = truth.asj_truth;
+        self.junction_truth = truth.junction_truth;
+        self.outlier_truth = truth.outlier_truth;
+    }
+}
+
+/// Expressible transcript with its haplotype sampling probability (traces are built per molecule).
+#[derive(Debug, Clone)]
+pub struct PreparedTx {
+    /// Transcript model.
+    pub tx: Transcript,
+    /// Probability that a molecule of this transcript originates from `H1`.
+    pub hap_prob_h1: f64,
+    /// Phase set identifier.
+    pub phase_set: u32,
+    /// GC fraction of the `H1` spliced sequence (`GC` bias).
+    pub gc_frac: f64,
+}
+
+/// All records emitted for one simulated molecule.
+#[derive(Debug, Clone)]
+pub struct MoleculeResult {
+    /// R1 (or the single long read) FASTQ record in sequencing orientation.
+    pub r1_fq: FastqRecord,
+    /// R2 FASTQ record for paired-end runs.
+    pub r2_fq: Option<FastqRecord>,
+    /// Truth alignments (`[R1, R2]` for pairs).
+    pub alns: Vec<TruthAlignment>,
+    /// Truth summary row.
+    pub row: TruthReadRow,
+    /// `(editing_site_idx, edited)` observations.
+    pub edited_site_hits: Vec<(usize, bool)>,
 }
 
 pub(crate) fn prepare_transcripts(
     reference: &ReferenceData,
-    variants: &[PhasedVariant],
-    editing_sites: &[RnaEditingSite],
-    priors: (&[GeneAseTruth], &[DifferentialGeneTruth]),
-) -> Result<(Vec<PreparedTx>, Vec<f64>), SimError> {
-    let (ase_truth, de_truth) = priors;
-    let mut valid_txs = Vec::with_capacity(reference.transcripts.len());
-    let mut traces = Vec::with_capacity(reference.transcripts.len());
-    for (idx, tx) in reference.transcripts.iter().enumerate() {
-        let chrom_seq = reference.chrom_seq(&tx.chrom).ok_or_else(|| {
-            SimError::InvalidInput(format!(
-                "missing chromosome {} for tx {}",
-                tx.chrom, tx.tx_id
-            ))
-        })?;
-        let h1_trace =
-            build_haplotype_transcript(tx, chrom_seq, Haplotype::H1, variants, editing_sites);
-        let h2_trace =
-            build_haplotype_transcript(tx, chrom_seq, Haplotype::H2, variants, editing_sites);
-        if h1_trace.len() < 40 || h2_trace.len() < 40 {
-            continue;
-        }
-        let phase_set = u32::try_from(idx.div_euclid(2) + 1).unwrap_or(1);
-        valid_txs.push(tx.clone());
-        traces.push((h1_trace, h2_trace, phase_set));
-    }
-    if valid_txs.is_empty() {
+    sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
+) -> Result<Vec<PreparedTx>, SimError> {
+    let prepared: Vec<Option<PreparedTx>> = reference
+        .transcripts
+        .par_iter()
+        .enumerate()
+        .map(|(idx, tx)| {
+            let seq = reference.chrom_seq(&tx.chrom)?;
+            let h1 = build_haplotype_transcript(tx, seq, Haplotype::H1, sites);
+            let h2_len = build_haplotype_transcript(tx, seq, Haplotype::H2, sites).len();
+            (h1.len() >= 40 && h2_len >= 40).then(|| PreparedTx {
+                tx: tx.clone(),
+                hap_prob_h1: 0.5,
+                phase_set: u32::try_from(idx.div_euclid(2) + 1).unwrap_or(1),
+                gc_frac: trace_gc_fraction(&h1),
+            })
+        })
+        .collect();
+    let out: Vec<PreparedTx> = prepared.into_iter().flatten().collect();
+    if out.is_empty() {
         return Err(SimError::InvalidInput(String::from(
             "no valid transcripts with length >= 40 bp",
         )));
     }
-    let (cdf, hap_probs) = build_tx_sampling_cdf(&valid_txs, ase_truth, de_truth);
-    let out = valid_txs
-        .into_iter()
-        .zip(traces)
-        .zip(hap_probs)
-        .map(
-            |((tx, (h1_trace, h2_trace, phase_set)), hap_prob_h1)| PreparedTx {
-                tx,
-                h1_trace,
-                h2_trace,
-                hap_prob_h1,
-                phase_set,
-            },
-        )
-        .collect();
-    Ok((out, cdf))
-}
-
-fn simulate_one_molecule(
-    cfg: &SimConfig,
-    reference: &ReferenceData,
-    tx_table: (&[PreparedTx], &[f64]),
-    editing_sites: &[RnaEditingSite],
-    read_idx: usize,
-) -> Result<MoleculeResult, SimError> {
-    let (prepared, cdf) = tx_table;
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
-        cfg.seed,
-        "molecule",
-        &cfg.sample_id,
-        read_idx as u64,
-    ));
-    let u = ((usize_to_f64(read_idx) + rng.gen_range(0.08..0.92))
-        / usize_to_f64(cfg.read_count.max(1)))
-    .clamp(0.0, 1.0 - 1e-12);
-    let tx_idx = cdf.partition_point(|&cum| cum <= u).min(prepared.len() - 1);
-    let p_tx = &prepared[tx_idx];
-    let chrom_seq = reference
-        .chrom_seq(&p_tx.tx.chrom)
-        .ok_or_else(|| SimError::InvalidInput(format!("missing chrom {}", p_tx.tx.chrom)))?;
-
-    let hap = if rng.gen_bool(p_tx.hap_prob_h1.clamp(0.0, 1.0)) {
-        Haplotype::H1
-    } else {
-        Haplotype::H2
-    };
-    let trace = match hap {
-        Haplotype::H1 => &p_tx.h1_trace,
-        Haplotype::H2 => &p_tx.h2_trace,
-    };
-
-    match cfg.read_mode {
-        ReadMode::Sr => simulate_short_pair(
-            &mut rng,
-            cfg,
-            p_tx,
-            chrom_seq,
-            (hap, trace, editing_sites, read_idx),
-        ),
-        ReadMode::OntCdna | ReadMode::OntDrna | ReadMode::Hifi => simulate_long_molecule(
-            &mut rng,
-            cfg,
-            p_tx,
-            chrom_seq,
-            (hap, trace, editing_sites, read_idx),
-        ),
-    }
-}
-
-pub(crate) fn simulate_short_pair<R: Rng + ?Sized>(
-    rng: &mut R,
-    cfg: &SimConfig,
-    p_tx: &PreparedTx,
-    chrom_seq: &[u8],
-    ctx: (Haplotype, &[TxBase], &[RnaEditingSite], usize),
-) -> Result<MoleculeResult, SimError> {
-    let (hap, trace, editing_sites, read_idx) = ctx;
-    let qname = format!("{}:R{:06}", cfg.sample_id, read_idx + 1);
-    let rlen = cfg.read_len.min(trace.len().div_euclid(2).max(30));
-    let frag_len = f64_to_usize(sample_normal(rng, cfg.frag_len_mean, cfg.frag_len_sd))
-        .clamp(rlen + 10, trace.len());
-    let start_max = trace.len().saturating_sub(frag_len);
-    let frag_start = if start_max == 0 {
-        0
-    } else {
-        rng.gen_range(0..=start_max)
-    };
-    let frag_end = (frag_start + frag_len).min(trace.len());
-
-    let mut ed_hits = Vec::new();
-    let r1_steps = mutate_slice_to_steps(
-        rng,
-        cfg,
-        &trace[frag_start..frag_start + rlen],
-        editing_sites,
-        &mut ed_hits,
-    );
-    let r2_steps = mutate_slice_to_steps(
-        rng,
-        cfg,
-        &trace[frag_end - rlen..frag_end],
-        editing_sites,
-        &mut ed_hits,
-    );
-    let discordant =
-        cfg.scenario == Some(ScenarioPreset::ShortDiscordantMates) && read_idx % 5 == 0;
-    let (aln1, aln2) = compose_mate_alignments(
-        &qname,
-        (&r1_steps, &r2_steps),
-        chrom_seq,
-        p_tx,
-        (hap, discordant),
-    )?;
-    let edited_cnt = ed_hits.iter().filter(|(_, edited)| *edited).count();
-    let row = build_pair_truth_row(
-        &qname,
-        cfg,
-        p_tx,
-        (&aln1, Some(&aln2)),
-        (hap, edited_cnt, 0),
-    );
-    let r1_fq = to_fastq_record(&qname, &aln1.seq, &aln1.qual, false, cfg.uracil_alphabet);
-    let r2_fq = to_fastq_record(&qname, &aln2.seq, &aln2.qual, true, cfg.uracil_alphabet);
-
-    Ok(MoleculeResult {
-        r1_fq,
-        r2_fq: Some(r2_fq),
-        alns: vec![aln1, aln2],
-        row,
-        edited_site_hits: ed_hits,
-    })
+    Ok(out)
 }
 
 pub(crate) fn make_aln_meta(
@@ -344,37 +190,6 @@ pub(crate) fn make_aln_meta(
         tx_id: p_tx.tx.tx_id.clone(),
         gene_id: p_tx.tx.gene_id.clone(),
     }
-}
-
-pub(crate) fn compose_mate_alignments(
-    qname: &str,
-    mates: (&[ReadBaseStep], &[ReadBaseStep]),
-    chrom_seq: &[u8],
-    p_tx: &PreparedTx,
-    flags: (Haplotype, bool),
-) -> Result<(TruthAlignment, TruthAlignment), SimError> {
-    let (r1_steps, r2_steps) = mates;
-    let (hap, discordant) = flags;
-    let r1_pos = r1_steps.iter().find_map(|s| s.ref_pos_0b).unwrap_or(0);
-    let r2_pos = r2_steps.iter().find_map(|s| s.ref_pos_0b).unwrap_or(0);
-    let tlen =
-        i32::try_from(r2_pos.saturating_add(r2_steps.len()).saturating_sub(r1_pos)).unwrap_or(300);
-    let flag_proper = if discordant { 0u16 } else { 0x2u16 };
-    let m1 = make_aln_meta(
-        qname,
-        p_tx,
-        hap,
-        (0x1 | flag_proper | 0x20 | 0x40, "=", Some(r2_pos), tlen),
-    );
-    let m2 = make_aln_meta(
-        qname,
-        p_tx,
-        hap,
-        (0x1 | flag_proper | 0x10 | 0x80, "=", Some(r1_pos), -tlen),
-    );
-    let aln1 = compose_and_verify_alignment(r1_steps, chrom_seq, &p_tx.tx.exons, m1)?;
-    let aln2 = compose_and_verify_alignment(r2_steps, chrom_seq, &p_tx.tx.exons, m2)?;
-    Ok((aln1, aln2))
 }
 
 pub(crate) fn build_pair_truth_row(
@@ -405,61 +220,6 @@ pub(crate) fn build_pair_truth_row(
         edited_loci_count,
         trunc_permille,
     }
-}
-
-pub(crate) fn simulate_long_molecule<R: Rng + ?Sized>(
-    rng: &mut R,
-    cfg: &SimConfig,
-    p_tx: &PreparedTx,
-    chrom_seq: &[u8],
-    ctx: (Haplotype, &[TxBase], &[RnaEditingSite], usize),
-) -> Result<MoleculeResult, SimError> {
-    let (hap, trace, editing_sites, read_idx) = ctx;
-    let qname = format!("{}:L{:06}", cfg.sample_id, read_idx + 1);
-    let (slice_start, slice_end, trunc_permille) =
-        select_long_read_span(rng, cfg.read_mode, trace.len(), p_tx.tx.strand);
-
-    let mut ed_hits = Vec::new();
-    let mut steps = mutate_slice_to_steps(
-        rng,
-        cfg,
-        &trace[slice_start..slice_end],
-        editing_sites,
-        &mut ed_hits,
-    );
-    append_polya_soft_clip(rng, &mut steps, p_tx.tx.strand, cfg.read_mode);
-
-    let flag = if p_tx.tx.strand == Strand::Minus {
-        0x10
-    } else {
-        0
-    };
-    let meta = make_aln_meta(&qname, p_tx, hap, (flag, "*", None, 0));
-    let aln = compose_and_verify_alignment(&steps, chrom_seq, &p_tx.tx.exons, meta)?;
-    let edited_cnt = ed_hits.iter().filter(|(_, edited)| *edited).count();
-    let row = build_pair_truth_row(
-        &qname,
-        cfg,
-        p_tx,
-        (&aln, None),
-        (hap, edited_cnt, trunc_permille),
-    );
-    let use_uracil = cfg.uracil_alphabet && cfg.read_mode == ReadMode::OntDrna;
-    let fq = to_fastq_record(
-        &qname,
-        &aln.seq,
-        &aln.qual,
-        p_tx.tx.strand == Strand::Minus,
-        use_uracil,
-    );
-
-    Ok(MoleculeResult {
-        r1_fq: fq,
-        r2_fq: None,
-        alns: vec![aln],
-        row,
-        edited_site_hits: ed_hits,
-    })
 }
 
 pub(crate) fn select_long_read_span<R: Rng + ?Sized>(
@@ -519,10 +279,12 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
 pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
-    slice: &[TxBase],
+    read: (&[TxBase], bool),
     editing_sites: &[RnaEditingSite],
     ed_hits: &mut Vec<(usize, bool)>,
 ) -> Vec<ReadBaseStep> {
+    // `reverse`: the read is sequenced right-to-left in genome order, so cycle 0 is the last base.
+    let (slice, reverse) = read;
     let mut out = Vec::with_capacity(slice.len() + 8);
     let total = slice.len();
     let mut skip_del = 0usize;
@@ -553,7 +315,8 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
         if rng.gen_range(0.0..1.0) < cfg.sub_rate {
             base = substitute_base(base, rng.gen_range(0..3));
         }
-        let qual = sample_phred_ascii(rng, cfg.read_mode, idx, total);
+        let cycle = if reverse { total - 1 - idx } else { idx };
+        let qual = sample_phred_ascii(rng, cfg.read_mode, cycle, total);
         out.push(ReadBaseStep {
             ref_pos_0b: item.ref_pos_0b,
             base,
@@ -596,68 +359,5 @@ const fn substitute_base(base: u8, choice: u8) -> u8 {
         (b'A', 1) | (b'C', 0) | (b'T', 2) => b'G',
         (b'A' | b'C', _) | (b'G', 2) => b'T',
         _ => b'A',
-    }
-}
-
-pub(crate) fn assemble_run_output(
-    cfg: &SimConfig,
-    reference: ReferenceData,
-    variants: Vec<PhasedVariant>,
-    tables: (
-        &mut [RnaEditingSite],
-        &mut [GeneAseTruth],
-        Vec<DifferentialGeneTruth>,
-    ),
-    molecules: Vec<MoleculeResult>,
-) -> SimRunOutput {
-    let (editing_sites, gene_ase_rows, de_truth) = tables;
-    let mut r1_fastq = Vec::with_capacity(molecules.len());
-    let mut r2_fastq = Vec::new();
-    let mut alignments = Vec::with_capacity(molecules.len() * 2);
-    let mut truth_reads = Vec::with_capacity(molecules.len());
-
-    for mol in molecules {
-        for (site_idx, edited) in mol.edited_site_hits {
-            if let Some(site) = editing_sites.get_mut(site_idx) {
-                site.total_reads += 1;
-                if edited {
-                    site.edited_reads += 1;
-                }
-            }
-        }
-        if let Some(gene_row) = gene_ase_rows
-            .iter_mut()
-            .find(|g| g.gene_id == mol.row.gene_id)
-        {
-            if mol.row.haplotype == 1 {
-                gene_row.h1_reads += 1;
-            } else {
-                gene_row.h2_reads += 1;
-            }
-        }
-        r1_fastq.push(mol.r1_fq);
-        if let Some(r2) = mol.r2_fq {
-            r2_fastq.push(r2);
-        }
-        alignments.extend(mol.alns);
-        truth_reads.push(mol.row);
-    }
-
-    let (junction_truth, splice_asj_rows) = build_junction_and_asj_tables(&reference, &alignments);
-    let outlier_truth = build_cohort_outliers(cfg, &junction_truth);
-
-    SimRunOutput {
-        reference,
-        r1_fastq,
-        r2_fastq,
-        alignments,
-        truth_reads,
-        variants,
-        editing_sites: editing_sites.to_vec(),
-        ase_truth: gene_ase_rows.to_vec(),
-        asj_truth: splice_asj_rows,
-        junction_truth,
-        outlier_truth,
-        de_truth,
     }
 }
