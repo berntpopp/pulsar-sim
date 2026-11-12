@@ -6,15 +6,16 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
-    ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness, evaluate_realism, format_cigar,
-    learn_profile_from_alignments, plan_run, simulate_case_control_cohort,
-    simulate_matched_platforms, simulate_run,
+    ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness, build_synthetic_reference,
+    evaluate_realism, format_cigar, learn_profile_from_alignments, plan_run,
+    simulate_case_control_cohort, simulate_run,
 };
 use sim_io::{
     io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
     read_sam_or_bam, simulate_to_dir, write_cohort_outputs, write_profile_file,
-    write_realism_outputs, write_simulation_outputs,
+    write_realism_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
 
@@ -168,18 +169,31 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
 
 fn run_matched(args: &[String]) -> Result<String, SimError> {
     let cfg = parse_simulate_config(args)?;
-    let modes = [
+    cfg.validate()?;
+    let reference = match (&cfg.fasta_path, &cfg.gtf_path) {
+        (Some(fa), Some(gtf)) => load_external_reference(fa, gtf)?,
+        _ => build_synthetic_reference(&cfg),
+    };
+    let variants = match &cfg.vcf_path {
+        Some(vp) => parse_vcf_file(vp)?,
+        None => synthesize_phased_variants(&cfg, &reference),
+    };
+    // Same seed + sample + biology on every platform => identical molecule draws (matched design).
+    for mode in [
         ReadMode::Sr,
         ReadMode::OntDrna,
         ReadMode::OntCdna,
         ReadMode::Hifi,
-    ];
-    let runs = simulate_matched_platforms(&cfg, &modes)?;
-    for (mode, run) in &runs {
-        let mut m_cfg = cfg.clone();
-        m_cfg.read_mode = *mode;
+    ] {
+        let mut m_cfg = cfg.with_platform(mode);
         m_cfg.out_dir = cfg.out_dir.join(mode.as_str());
-        write_simulation_outputs(&m_cfg, run)?;
+        let plan = plan_run(
+            &m_cfg,
+            Some(reference.clone()),
+            Some(variants.clone()),
+            None,
+        )?;
+        simulate_to_dir(&m_cfg, &plan)?;
     }
     Ok(format!(
         "simulated matched platforms (sr, ont-drna, ont-cdna, hifi) in {}",
