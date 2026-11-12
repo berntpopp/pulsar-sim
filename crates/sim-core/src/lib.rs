@@ -2,8 +2,13 @@
 
 pub mod cigar;
 pub mod cohort;
+pub mod cohort_model;
+mod cohort_outliers;
+#[cfg(test)]
+mod cohort_tests;
 pub mod config;
 pub mod engine;
+pub mod expression;
 pub mod genome;
 pub mod haplotype;
 pub mod library;
@@ -19,15 +24,17 @@ pub use cigar::{
     cigar_ref_span, compose_and_verify_alignment, extract_cigar_introns, format_cigar, parse_cigar,
     verify_read_invariant,
 };
-pub use cohort::{
-    CohortRunOutput, CohortSampleRun, build_cohort_outliers, build_de_truth, build_gene_ase_priors,
-    simulate_case_control_cohort,
+pub use cohort::{build_de_truth, build_gene_ase_priors};
+pub use cohort_model::{
+    CohortDesign, CohortGene, CohortPlan, CohortSample, ExpressionOutlier, Residuals, plan_cohort,
 };
+pub use cohort_outliers::SplicingOutlier;
 pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode};
 pub use engine::{
     RunPlan, RunTally, RunTruth, finalize_truth, plan_run, simulate_matched_platforms,
-    simulate_run, simulate_run_with_de, stream_run,
+    simulate_run, stream_run,
 };
+pub use expression::{ExprUnits, ExpressionPlan, TpmTable};
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };
@@ -153,17 +160,13 @@ mod tests {
     }
 
     #[test]
-    fn case_control_cohort_and_profile_learning_roundtrip() {
+    fn profile_learning_roundtrip() {
         let mut cfg = SimConfig::for_mode(ReadMode::Sr);
         cfg.read_count = 120;
-        let cohort = simulate_case_control_cohort(&cfg, 2, 2).expect("cohort run");
-        assert_eq!(cohort.controls.len(), 2);
-        assert_eq!(cohort.cases.len(), 2);
-        assert_eq!(cohort.controls[0].sample_id, "CTRL_01");
-        assert_eq!(cohort.cases[0].sample_id, "CASE_01");
-
-        let learned =
-            learn_profile_from_alignments("learned-sr", &cohort.cases[0].output.alignments);
+        cfg.sample_id = String::from("CASE_01");
+        cfg.seed = 542;
+        let orig = simulate_run(&cfg, None, None).expect("source run");
+        let learned = learn_profile_from_alignments("learned-sr", &orig.alignments);
         let toml_s = learned.to_toml_string().expect("profile toml");
         let parsed = EmpiricalProfile::from_toml_str(&toml_s).expect("parse profile");
         assert_eq!(parsed.read_len, 150);
@@ -172,8 +175,7 @@ mod tests {
         replay_cfg.apply_profile(&parsed);
         replay_cfg.read_count = 120;
         let replay = simulate_run(&replay_cfg, None, None).expect("replay sim");
-        let q_orig: Vec<f64> = cohort.cases[0]
-            .output
+        let q_orig: Vec<f64> = orig
             .r1_fastq
             .iter()
             .flat_map(|r| r.qual.iter().map(|&q| f64::from(q - 33)))
@@ -198,13 +200,15 @@ mod tests {
         cfg.chimera_rate = 0.15;
         cfg.pcr_dup_rate = 0.20;
         cfg.gc_bias_strength = 3.5;
-        cfg.cohort_batch_factors = 3;
 
         let matched =
             simulate_matched_platforms(&cfg, &[ReadMode::Sr, ReadMode::OntDrna, ReadMode::Hifi])
                 .expect("matched platform simulation");
         assert_eq!(matched.len(), 3);
-        assert_eq!(matched[0].1.ase_truth, matched[1].1.ase_truth);
+        // Same biology; short-read fragments are length-aware (TPM x eff. length), long reads are not.
+        let pis =
+            |i: usize| -> Vec<f64> { matched[i].1.ase_truth.iter().map(|g| g.pi_truth).collect() };
+        assert_eq!(pis(0), pis(1));
         assert_eq!(matched[1].1.ase_truth, matched[2].1.ase_truth);
 
         for (_, run) in &matched {
@@ -219,10 +223,5 @@ mod tests {
         assert!(prof.pre_mrna_fraction > 0.05);
         assert!(prof.chimera_rate > 0.05);
         assert!(prof.pcr_dup_rate > 0.05);
-
-        let cohort = simulate_case_control_cohort(&cfg, 3, 3).expect("batched cohort");
-        assert_eq!(cohort.controls[0].batch_id, 1);
-        assert_eq!(cohort.controls[1].batch_id, 2);
-        assert_eq!(cohort.controls[2].batch_id, 3);
     }
 }

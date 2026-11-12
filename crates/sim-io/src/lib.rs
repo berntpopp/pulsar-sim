@@ -1,6 +1,7 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
 pub mod bam;
+pub mod cohort_io;
 pub mod parsers;
 pub mod sam_bam;
 pub mod writer;
@@ -12,12 +13,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use sim_core::{
-    AllelicRegime, AsjTruth, CohortRunOutput, DifferentialGeneTruth, EditingEnzyme,
-    EmpiricalProfile, GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite,
-    RunPlan, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
+    AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, GeneAseTruth,
+    JunctionTruth, PhasedVariant, RealismReport, ReferenceData, RnaEditingSite, RunPlan, RunTally,
+    RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
     TruthAlignment, finalize_truth, stream_run,
 };
 
+pub use cohort_io::{load_cohort_design, parse_tpm_table, simulate_cohort_to_dir};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
     parse_vcf_file, parse_vcf_str, write_fasta_file, write_fastq_file, write_gtf_file,
@@ -126,64 +128,69 @@ pub fn write_simulation_outputs(
 
 /// Stream a run straight to disk: bounded memory regardless of `read_count`.
 pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
+    let (manifest, _) = stream_sample_to_dir(cfg, plan, true)?;
+    Ok(manifest)
+}
+
+/// Stream one sample to `cfg.out_dir`; returns the manifest and the streamed truth tally.
+pub(crate) fn stream_sample_to_dir(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    standalone: bool,
+) -> Result<(ProvenanceManifest, RunTally), SimError> {
     let mut writer = RunWriter::create(cfg, &plan.reference)?;
     let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
     let digests = writer.finish()?;
-    let summary = SimRunOutput::from_truth(plan, finalize_truth(cfg, plan, &tally));
-    write_truth_tables(cfg, &summary)?;
-    write_sidecars(cfg, digests, tally.alignments)
+    let truth = finalize_truth(cfg, plan, &tally);
+    if standalone {
+        write_reference_files(&cfg.out_dir, &plan.reference)?;
+    }
+    let de = standalone.then_some(plan.de_truth.as_slice());
+    write_tables(cfg, &plan.variants, &truth, de)?;
+    let manifest = write_sidecars(cfg, digests, tally.alignments)?;
+    Ok((manifest, tally))
 }
 
 /// Write reference, annotation, and all non-read truth tables for a run.
 pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), SimError> {
-    let out_dir = &cfg.out_dir;
-    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-    write_fasta_file(out_dir.join("reference.fa"), &run.reference.chroms)?;
-    write_gtf_file(out_dir.join("transcripts.gtf"), &run.reference.transcripts)?;
-    write_vcf_file(
-        out_dir.join("truth_variants.vcf"),
-        &cfg.sample_id,
-        &run.variants,
-    )?;
-    write_editing_tsv(&out_dir.join("truth_editing.tsv"), &run.editing_sites)?;
-    write_ase_tsv(&out_dir.join("truth_ase.tsv"), &run.ase_truth)?;
-    write_asj_tsv(&out_dir.join("truth_asj.tsv"), &run.asj_truth)?;
-    write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &run.junction_truth)?;
-    write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &run.outlier_truth)?;
-    write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)
+    write_reference_files(&cfg.out_dir, &run.reference)?;
+    let truth = RunTruth {
+        editing_sites: run.editing_sites.clone(),
+        ase_truth: run.ase_truth.clone(),
+        asj_truth: run.asj_truth.clone(),
+        junction_truth: run.junction_truth.clone(),
+        outlier_truth: run.outlier_truth.clone(),
+    };
+    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))
 }
 
-/// Write a complete Case-vs-Control cohort (`CTRL_*`, `CASE_*`, `truth_de.tsv`, `cohort_counts.tsv`).
-pub fn write_cohort_outputs(
-    out_dir: impl AsRef<Path>,
-    cohort: &CohortRunOutput,
+pub(crate) fn write_reference_files(
+    out_dir: &Path,
+    reference: &ReferenceData,
 ) -> Result<(), SimError> {
-    let root = out_dir.as_ref();
-    fs::create_dir_all(root).map_err(|e| io_err(root, e))?;
-    write_de_tsv(&root.join("truth_de.tsv"), &cohort.de_truth)?;
+    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
+    write_fasta_file(out_dir.join("reference.fa"), &reference.chroms)?;
+    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)
+}
 
-    let mut counts_tsv =
-        String::from("sample_id\tgroup\tgene_id\ttotal_reads\th1_reads\th2_reads\n");
-    for sample in cohort.controls.iter().chain(cohort.cases.iter()) {
-        let mut s_cfg = sample.sample_cfg.clone();
-        s_cfg.out_dir = root.join(&sample.sample_id);
-        write_simulation_outputs(&s_cfg, &sample.output)?;
-        let grp = if sample.is_case { "CASE" } else { "CTRL" };
-        for g in &sample.output.ase_truth {
-            let _ = writeln!(
-                counts_tsv,
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                sample.sample_id,
-                grp,
-                g.gene_id,
-                g.h1_reads + g.h2_reads,
-                g.h1_reads,
-                g.h2_reads
-            );
-        }
+fn write_tables(
+    cfg: &SimConfig,
+    variants: &[PhasedVariant],
+    truth: &RunTruth,
+    de: Option<&[DifferentialGeneTruth]>,
+) -> Result<(), SimError> {
+    let out_dir = &cfg.out_dir;
+    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
+    write_vcf_file(out_dir.join("truth_variants.vcf"), &cfg.sample_id, variants)?;
+    write_editing_tsv(&out_dir.join("truth_editing.tsv"), &truth.editing_sites)?;
+    write_ase_tsv(&out_dir.join("truth_ase.tsv"), &truth.ase_truth)?;
+    write_asj_tsv(&out_dir.join("truth_asj.tsv"), &truth.asj_truth)?;
+    write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &truth.junction_truth)?;
+    write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &truth.outlier_truth)?;
+    match de {
+        Some(rows) => write_de_tsv(&out_dir.join("truth_de.tsv"), rows),
+        None => Ok(()),
     }
-    let c_path = root.join("cohort_counts.tsv");
-    fs::write(&c_path, counts_tsv).map_err(|e| io_err(&c_path, e))
 }
 
 fn write_sidecars(

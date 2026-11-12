@@ -10,7 +10,7 @@ use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::math::{sample_beta, sample_empirical_indel_len};
 use crate::sites::SiteIndex;
 
-pub use crate::cohort::{build_cohort_outliers, build_de_truth, build_gene_ase_priors};
+pub use crate::cohort::{build_de_truth, build_gene_ase_priors};
 
 /// Parental haplotype identifier (`H1` maternal = 1, `H2` paternal = 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
