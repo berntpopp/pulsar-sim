@@ -19,8 +19,8 @@ T=${SLURM_CPUS_PER_TASK:-32}
 D=$HOME/work/PULSAR/data/raw/h9_large
 SIM_REPO=$HOME/work/pulsar-sim-v0.2-maturity
 SIM=$SIM_REPO/target/release/pulsar-sim
-PULSAR=$HOME/work/pulsar-v017/target/release/pulsar
-ANALYSES=$HOME/work/pulsar-analyses
+PULSAR=${H7_PULSAR:-$HOME/work/pulsar-v017/target/release/pulsar}
+ANALYSES=${H7_ANALYSES:-$HOME/work/pulsar-analyses}
 PY=$WORK/miniforge/envs/annotation/bin/python3
 # Bulk data goes to group scratch: ~/work is the shared group work quota (1 TiB, nearly full).
 OUT=${H7_OUT:-$SCRATCH/users/$USER/h7_cohort}
@@ -43,7 +43,8 @@ export PATH=$HOME/.cargo/bin:$PATH
 log() { echo "[$(date +%T)] $*"; }
 
 log "build pulsar-sim $(git -C "$SIM_REPO" rev-parse --short HEAD 2>/dev/null || echo rsync)"
-(cd "$SIM_REPO" && CARGO_BUILD_JOBS=$T cargo build --release -q)
+# H7_NO_BUILD=1 reuses the existing binary (other jobs may be running it).
+[[ ${H7_NO_BUILD:-0} == 1 ]] || (cd "$SIM_REPO" && CARGO_BUILD_JOBS=$T cargo build --release -q)
 
 PIDX=${H7_PIDX:-$OUT/grch38_gencode_v46.primary.lowmem.pidx}
 [[ -s $PIDX ]] || { log "index"; "$PULSAR" index --fasta "$D/GRCh38.fa" --gtf "$D/gencode.v46.gtf" --primary-only --low-mem -o "$PIDX"; }
