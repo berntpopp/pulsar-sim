@@ -13,7 +13,7 @@ use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
     RnaEditingSite, SpliceOutlierTruth, TxBase, build_haplotype_transcript,
 };
-use crate::math::{sample_indel_len, sample_polya_len};
+use crate::math::{sample_indel_len, sample_polya_len, usize_to_f64};
 use crate::molecules::trace_gc_fraction;
 use crate::quality::{phred_error_prob, sample_quality_track};
 use crate::sites::SiteIndex;
@@ -432,21 +432,21 @@ fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> f64 {
     crate::math::sample_lognormal(rng, -0.5 * sigma * sigma, sigma)
 }
 
-/// Length (capped at 8) of the homopolymer run containing `slice[idx]`.
+/// Length (capped at 12) of the homopolymer run containing `slice[idx]`.
 fn homopolymer_len(slice: &[TxBase], idx: usize) -> usize {
     let b = slice[idx].base;
     let right = slice[idx + 1..]
         .iter()
-        .take(7)
+        .take(11)
         .take_while(|t| t.base == b)
         .count();
     let left = slice[..idx]
         .iter()
         .rev()
-        .take(7)
+        .take(11)
         .take_while(|t| t.base == b)
         .count();
-    (1 + left + right).min(8)
+    (1 + left + right).min(12)
 }
 
 /// Indel multiplier growing linearly from `1` at run length 1 to `max_mult` at run length >= 6.
@@ -456,12 +456,36 @@ fn homopolymer_len(slice: &[TxBase], idx: usize) -> usize {
 const RNA004_HP_DEL: [f64; 6] = [1.0, 1.13, 1.6, 2.6, 4.05, 7.75];
 const HIFI_HP_DEL: [f64; 6] = [1.0, 5.11, 10.57, 18.0, 26.69, 51.58];
 
+/// Illumina homopolymer slippage `[a, b, insertion share]`: a read crossing a run of length `L`
+/// carries an indel there with probability `logistic(a + b * L)` (~0.4% at `L = 6`, ~20% at
+/// `L = 11`). Fitted on the STAR alignments of four Geuvadis `HiSeq` 2000 runs (`ERR188383`,
+/// `ERR188428`, `ERR188454`, `ERR204916`; `scripts/cluster/h4d_sr.py slip`), which agree to
+/// `a` -10.2..-11.2, `b` 0.82..0.90; the same rate in four individuals rules out germline variants.
+const SR_SLIP: [f64; 3] = [-10.692, 0.843, 0.8];
+
+/// Per-base `(deletion, insertion)` multipliers that spread the slippage probability of a run of
+/// `run_len >= 6` over its bases; shorter runs keep the linear ramp (the fit is dominated there by
+/// the all-base error rate).
+fn sr_slip_mults(cfg: &SimConfig, run_len: usize) -> (f64, f64) {
+    let [a, b, ins_share] = SR_SLIP;
+    let len = usize_to_f64(run_len);
+    let p_run = 1.0 / (1.0 + (-(a + b * len)).exp());
+    let per_base = |share: f64, rate: f64| (p_run * share / (len * rate.max(1e-12))).max(1.0);
+    (
+        per_base(1.0 - ins_share, cfg.del_rate),
+        per_base(ins_share, cfg.ins_rate),
+    )
+}
+
 /// `(deletion, insertion)` rate multipliers for a base in a homopolymer run of `run_len`.
 ///
 /// RNA004 and `HiFi` use their measured deletion curve, and their insertion rate is already the
-/// measured all-base average (no boost). Other modes keep the linear `homopolymer_indel_multiplier`
-/// ramp on both. `ponytail:` the measured curves ignore a user `homopolymer_indel_multiplier`.
+/// measured all-base average (no boost). `sr` runs of 6+ use the slippage model. Other cases keep
+/// the linear `homopolymer_indel_multiplier` ramp on both. `ponytail:` the measured curves ignore a user `homopolymer_indel_multiplier`.
 fn homopolymer_mults(cfg: &SimConfig, run_len: usize) -> (f64, f64) {
+    if cfg.read_mode == ReadMode::Sr && run_len >= 6 {
+        return sr_slip_mults(cfg, run_len);
+    }
     let curve = match (cfg.read_mode, cfg.drna_chemistry) {
         (ReadMode::OntDrna, DrnaChemistry::Rna004) => Some(&RNA004_HP_DEL),
         (ReadMode::Hifi, _) => Some(&HIFI_HP_DEL),
@@ -477,7 +501,7 @@ fn homopolymer_mults(cfg: &SimConfig, run_len: usize) -> (f64, f64) {
 }
 
 fn homopolymer_multiplier(max_mult: f64, run_len: usize) -> f64 {
-    let steps = crate::math::usize_to_f64(run_len.saturating_sub(1).min(5));
+    let steps = usize_to_f64(run_len.saturating_sub(1).min(5));
     1.0 + (max_mult - 1.0) * steps / 5.0
 }
 
@@ -539,8 +563,19 @@ mod tests {
         assert_eq!(homopolymer_mults(&hifi, 9), (51.58, 1.0));
         assert_eq!(homopolymer_mults(&hifi, 1), (1.0, 1.0));
         let sr = SimConfig::for_mode(ReadMode::Sr);
-        let (d, i) = homopolymer_mults(&sr, 6);
-        assert!((d - sr.homopolymer_indel_multiplier).abs() < 1e-12 && (d - i).abs() < 1e-12);
+        let (d, i) = homopolymer_mults(&sr, 5);
+        assert!((d - 2.6).abs() < 1e-12 && (d - i).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sr_slippage_matches_the_fitted_per_run_probability() {
+        let sr = SimConfig::for_mode(ReadMode::Sr);
+        for (len, want) in [(6, 0.0036), (11, 0.19)] {
+            let (d, i) = homopolymer_mults(&sr, len);
+            let per_run = usize_to_f64(len) * (d * sr.del_rate + i * sr.ins_rate);
+            assert!((per_run - want).abs() < 0.1 * want, "L={len}: {per_run}");
+            assert!(i * sr.ins_rate > 3.0 * d * sr.del_rate);
+        }
     }
 
     #[test]
@@ -548,8 +583,9 @@ mod tests {
         let m: Vec<f64> = (1..=8).map(|h| homopolymer_multiplier(2.75, h)).collect();
         assert!(m.windows(2).all(|w| w[1] >= w[0]));
         assert!((m[0] - 1.0).abs() < 1e-12 && (m[5] - 2.75).abs() < 1e-12);
-        let trace = trace_of(b"ACGAAAAAAAACGT");
+        let trace = trace_of(b"ACGAAAAAAAACGTTTTTTTTTTTTTTA");
         assert_eq!(homopolymer_len(&trace, 5), 8);
+        assert_eq!(homopolymer_len(&trace, 20), 12);
         assert_eq!(homopolymer_len(&trace, 1), 1);
     }
 
