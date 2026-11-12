@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fit pulsar-sim platform constants from a minimap2-aligned REAL long-read BAM (stdlib only).
 
-    samtools view -F 0x900 fit.bam | python3 -I fit_platform.py GRCh38.fa [max_reads [qual_reads]] > fit.json
+    samtools view -F 0x900 fit.bam | python3 -I fit_platform.py GRCh38.fa [max_reads [qual_reads [edge]]] > fit.json
     (pipe ALL records, i.e. without -F, to also get supplementary / chimera rates)
 
 Outputs the `quality.rs` copula profile (21 marginal quantiles on QUANTILE_GRID, 21 latent cycle
@@ -82,7 +82,10 @@ def walk(fa, chrom, pos, cigar, seq, st):
     return m, mism
 
 
-def quality_fit(quals):
+def quality_fit(quals, log_mm, edge=0):
+    """`edge > 0`: relative offsets from interior cycles only, plus `edge` absolute head/tail offsets
+    (reads >= 2*edge long), and the per-read error coupling `err_couple` = cov(log mismatch rate,
+    read-mean latent residual) / sd(read-mean residual)."""
     allq = sorted(q for t in quals for q in t)
     n = len(allq)
     quantiles = [allq[min(n - 1, int(g * (n - 1) + 0.5))] for g in GRID]
@@ -98,28 +101,50 @@ def quality_fit(quals):
     for z in zs:
         d = max(len(z) - 1, 1)
         for i, v in enumerate(z):
-            k = round(20 * i / d)
-            sums[k] += v
-            ns[k] += 1
+            if edge <= i < len(z) - edge or not edge:
+                k = round(20 * i / d)
+                sums[k] += v
+                ns[k] += 1
     off = [sums[k] / max(ns[k], 1) for k in range(21)]
+    head, tail = edge_offsets(zs, off, edge)
     res = []
     for z in zs:
-        d = max(len(z) - 1, 1)
-        res.append([v - off[round(20 * i / d)] for i, v in enumerate(z)])
+        d, n = max(len(z) - 1, 1), len(z)
+        res.append([v - off[round(20 * i / d)] - (head[i] if i < edge else 0.0)
+                    - (tail[n - 1 - i] if n - 1 - i < edge else 0.0) for i, v in enumerate(z)])
     means = [statistics.fmean(r) for r in res if len(r) > 1]
     within = [statistics.pvariance(r) for r in res if len(r) > 1]
     tot = statistics.fmean(within) + statistics.pvariance(means)
     num = sum(sum((r[i] - mu) * (r[i + 1] - mu) for i in range(len(r) - 1))
               for r, mu in zip(res, means))
     den = sum(sum((x - mu) ** 2 for x in r) for r, mu in zip(res, means))
-    return {"quantiles": quantiles, "offset": [round(x, 3) for x in off],
-            "read_var": round(statistics.pvariance(means) / tot, 3), "lag1": round(num / den, 3)}
+    out = {"quantiles": quantiles, "offset": [round(x, 3) for x in off],
+           "read_var": round(statistics.pvariance(means) / tot, 3), "lag1": round(num / den, 3)}
+    if edge:
+        mm = [m for r, m in zip(res, log_mm) if len(r) > 1]
+        out["head"] = [round(x, 3) for x in head]
+        out["tail"] = [round(x, 3) for x in tail]
+        out["err_couple"] = round(statistics.covariance(mm, means) / statistics.pstdev(means), 3)
+    return out
+
+
+def edge_offsets(zs, off, edge):
+    """Mean latent residual (after the relative offset) at absolute distance i from each read end."""
+    long = [z for z in zs if len(z) >= 2 * edge]
+    head, tail = [0.0] * edge, [0.0] * edge
+    for z in long:
+        d, n = len(z) - 1, len(z)
+        for i in range(edge):
+            head[i] += (z[i] - off[round(20 * i / d)]) / len(long)
+            tail[i] += (z[n - 1 - i] - off[round(20 * (n - 1 - i) / d)]) / len(long)
+    return head, tail
 
 
 def main():
     fa = Fasta(sys.argv[1])
     max_reads = int(sys.argv[2]) if len(sys.argv) > 2 else 20000
     qual_reads = int(sys.argv[3]) if len(sys.argv) > 3 else 5000  # quality copula fit
+    edge = int(sys.argv[4]) if len(sys.argv) > 4 else 0  # absolute head/tail cycles (RNA004: 40)
     st = {"m": 0, "sub": 0, "ins": 0, "del": 0, "ilen": [0] * 4, "hp_bases": [0] * 6,
           "hp_del": [0] * 6}
     quals, lens, log_mm, clip5, clip3 = [], [], [], [], []
@@ -165,7 +190,7 @@ def main():
         "internal_polya_fraction": round(polya / max(prim, 1), 4),
         "softclip5_median_mean": [statistics.median(clip5), round(statistics.fmean(clip5), 1)],
         "softclip3_median_mean": [statistics.median(clip3), round(statistics.fmean(clip3), 1)],
-        "quality": quality_fit(quals[:qual_reads]),
+        "quality": quality_fit(quals[:qual_reads], log_mm[:qual_reads], edge),
     }
     json.dump(out, sys.stdout, indent=1)
 
