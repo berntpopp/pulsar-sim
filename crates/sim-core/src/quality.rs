@@ -7,17 +7,23 @@
 
 use rand::Rng;
 
+use crate::cigar::ReadBaseStep;
 use crate::config::{DrnaChemistry, HifiQualityBins, ReadMode, SimConfig};
 use crate::math::{f64_to_usize, sample_std_normal, usize_to_f64};
 
-/// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`).
+/// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`,
+/// optional latent offsets at absolute distance `0..EDGE` from the read start and end).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QualityProfile {
     quantiles: [u8; 21],
     offset: [f64; 21],
     read_var: f64,
     lag1: f64,
+    edge: Option<&'static [[f64; EDGE]; 2]>,
 }
+
+/// Absolute head/tail cycles with their own latent offset (RNA004 3'/5' end effects reach ~35 nt).
+const EDGE: usize = 40;
 
 // Fitted on `ERR188383.Aligned.out.bam` (Geuvadis, HiSeq 2000 2x75, STAR; 4000 primary R1 reads).
 const ILLUMINA_R1: QualityProfile = QualityProfile {
@@ -30,6 +36,7 @@ const ILLUMINA_R1: QualityProfile = QualityProfile {
     ],
     read_var: 0.348,
     lag1: 0.519,
+    edge: None,
 };
 
 // Fitted on `ERR188383.Aligned.out.bam` R2 mates (4000 primary reads).
@@ -43,6 +50,7 @@ const ILLUMINA_R2: QualityProfile = QualityProfile {
     ],
     read_var: 0.376,
     lag1: 0.506,
+    edge: None,
 };
 
 // Fitted on SG-NEx `K562_directRNA_replicate6.bam` (RNA002 chemistry, 567 primary reads).
@@ -56,21 +64,42 @@ const ONT_DRNA_RNA002: QualityProfile = QualityProfile {
     ],
     read_var: 0.082,
     lag1: 0.633,
+    edge: None,
 };
 
-// Fitted on ONT open data `UHRR_HG002_2026.06` `HG002_RNA004_PolyA_1` (RNA004, Dorado HAC;
-// 5000 primary reads of the minimap2 fit half, `scripts/cluster/fit_platform.py`).
+// Fitted on the pooled same-lab ONT open data `UHRR_HG002_2026.06` RNA004 Dorado HAC runs
+// (`HG002_RNA004_PolyA_1` fit half, `HG002_RNA004_PolyA_2`, `UHRR_RNA004_PolyA_1`; 5000 primary
+// reads each, `scripts/cluster/h4c_loo.sh`). Relative offsets come from interior cycles only;
+// `RNA004_EDGE` holds the absolute 5'/3' end effects (H4c `C2`).
 const ONT_DRNA_RNA004: QualityProfile = QualityProfile {
     quantiles: [
-        1, 1, 2, 3, 4, 5, 7, 9, 12, 15, 19, 21, 24, 25, 27, 28, 29, 30, 32, 34, 50,
+        1, 1, 2, 3, 4, 6, 7, 9, 12, 15, 19, 21, 24, 25, 27, 28, 29, 31, 32, 34, 50,
     ],
     offset: [
-        -0.475, -0.216, -0.126, -0.069, -0.041, -0.014, 0.015, 0.022, 0.041, 0.045, 0.051, 0.072,
-        0.08, 0.1, 0.088, 0.088, 0.112, 0.104, 0.096, 0.04, -0.499,
+        -0.227, -0.197, -0.123, -0.068, -0.031, -0.003, 0.023, 0.025, 0.035, 0.051, 0.059, 0.069,
+        0.086, 0.097, 0.096, 0.103, 0.112, 0.102, 0.097, 0.073, 0.099,
     ],
-    read_var: 0.156,
-    lag1: 0.828,
+    read_var: 0.135,
+    lag1: 0.826,
+    edge: Some(&RNA004_EDGE),
 };
+
+/// RNA004 latent offsets at absolute distance `0..EDGE` from the read start (`[0]`) and end (`[1]`),
+/// sequencing-file orientation; the end includes the soft-clipped 3' adapter/poly(A) remnant.
+const RNA004_EDGE: [[f64; EDGE]; 2] = [
+    [
+        -1.986, -1.52, -1.073, -0.78, -0.601, -0.499, -0.429, -0.371, -0.331, -0.292, -0.266,
+        -0.24, -0.214, -0.204, -0.194, -0.187, -0.188, -0.188, -0.197, -0.201, -0.198, -0.193,
+        -0.185, -0.177, -0.171, -0.166, -0.167, -0.163, -0.158, -0.162, -0.166, -0.164, -0.172,
+        -0.177, -0.183, -0.182, -0.176, -0.17, -0.162, -0.16,
+    ],
+    [
+        -1.771, -1.744, -1.791, -1.786, -1.745, -1.812, -1.77, -1.62, -1.41, -1.209, -1.076,
+        -1.015, -1.009, -1.032, -1.052, -1.054, -1.032, -0.981, -0.91, -0.822, -0.707, -0.582,
+        -0.462, -0.352, -0.263, -0.201, -0.144, -0.105, -0.068, -0.032, -0.009, 0.017, 0.046, 0.07,
+        0.097, 0.114, 0.12, 0.134, 0.127, 0.12,
+    ],
+];
 
 // Fitted on SG-NEx `K562_directcDNA_replicate4.bam` (1015 primary reads).
 const ONT_CDNA: QualityProfile = QualityProfile {
@@ -83,6 +112,7 @@ const ONT_CDNA: QualityProfile = QualityProfile {
     ],
     read_var: 0.075,
     lag1: 0.682,
+    edge: None,
 };
 
 // Fitted on PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (Revio-binned
@@ -97,6 +127,7 @@ const HIFI_Q50: QualityProfile = QualityProfile {
     ],
     read_var: 0.442,
     lag1: -0.057,
+    edge: None,
 };
 
 // Fitted on the pooled Q40-binned Kinnex Revio runs, SCRI heart control `flnc.bam` + UHRR
@@ -112,6 +143,7 @@ const HIFI_Q40: QualityProfile = QualityProfile {
     ],
     read_var: 0.268,
     lag1: -0.009,
+    edge: None,
 };
 
 /// Tail-dense probability grid of the marginal quantile tables (keeps low-Q mass calibrated).
@@ -193,9 +225,29 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
     mate2: bool,
     len: usize,
 ) -> Vec<u8> {
+    let read_z = sample_std_normal(rng);
+    sample_quality_track_from(rng, cfg, mate2, len, read_z)
+}
+
+/// Latent offset of the profile's absolute head/tail edges at `cycle` of a `len`-cycle read.
+fn edge_offset(p: &QualityProfile, cycle: usize, len: usize) -> f64 {
+    p.edge.map_or(0.0, |[head, tail]| {
+        let from_end = len - 1 - cycle;
+        head.get(cycle).copied().unwrap_or(0.0) + tail.get(from_end).copied().unwrap_or(0.0)
+    })
+}
+
+/// [`sample_quality_track`] with a given standard-normal read effect `read_z`.
+pub(crate) fn sample_quality_track_from<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    mate2: bool,
+    len: usize,
+    read_z: f64,
+) -> Vec<u8> {
     let p = profile_for(cfg, mate2);
     let binned = cfg.quality_binning && cfg.read_mode == ReadMode::Sr;
-    let read_effect = p.read_var.sqrt() * sample_std_normal(rng);
+    let read_effect = p.read_var.sqrt() * read_z;
     let within_sd = (1.0 - p.read_var).max(0.0).sqrt();
     let innov_sd = within_sd * (1.0 - p.lag1 * p.lag1).max(0.0).sqrt();
     let mut w = within_sd * sample_std_normal(rng);
@@ -205,7 +257,10 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
             if cycle > 0 {
                 w = p.lag1 * w + innov_sd * sample_std_normal(rng);
             }
-            let z = interp_offset(&p.offset, usize_to_f64(cycle) / denom) + read_effect + w;
+            let z = interp_offset(&p.offset, usize_to_f64(cycle) / denom)
+                + edge_offset(p, cycle, len)
+                + read_effect
+                + w;
             let q = quantile_phred(&p.quantiles, std_normal_cdf(z));
             let q = match cfg.read_mode {
                 ReadMode::Sr if binned => rta3_bin(q),
@@ -215,6 +270,25 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
             q + 33
         })
         .collect()
+}
+
+/// Overwrite the qualities of a whole genome-ordered read (soft clips included) with one track in
+/// sequencing order (`reverse`: sequencing starts at the last step), so end effects land on the
+/// emitted read ends.
+pub(crate) fn requalify_read<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    steps: &mut [ReadBaseStep],
+    reverse: bool,
+    read_z: f64,
+) {
+    let mut track = sample_quality_track_from(rng, cfg, false, steps.len(), read_z);
+    if reverse {
+        track.reverse();
+    }
+    for (step, q) in steps.iter_mut().zip(track) {
+        step.qual = q;
+    }
 }
 
 /// Base-call error probability `10^(-Q/10)` of a Phred+33 quality byte.
@@ -263,6 +337,30 @@ mod tests {
         };
         // RNA004 HAC (median Q27) is markedly better than RNA002 (median Q16).
         assert!(mean_q(DrnaChemistry::Rna004) > mean_q(DrnaChemistry::Rna002) + 5.0);
+    }
+
+    #[test]
+    fn rna004_read_ends_carry_low_quality_in_sequencing_order() {
+        let cfg = SimConfig::for_mode(ReadMode::OntDrna);
+        let mut rng = ChaCha8Rng::seed_from_u64(5);
+        let step = ReadBaseStep {
+            ref_pos_0b: None,
+            base: b'A',
+            qual: b'!',
+            is_soft_clip: false,
+        };
+        let (mut first, mut last, mut mid) = (0.0, 0.0, 0.0);
+        for _ in 0..200 {
+            let mut steps = vec![step; 1000];
+            let z = sample_std_normal(&mut rng);
+            requalify_read(&mut rng, &cfg, &mut steps, true, z);
+            // reverse: sequencing starts at the last genome-ordered step
+            first += f64::from(steps[999].qual - 33);
+            last += f64::from(steps[0].qual - 33);
+            mid += f64::from(steps[500].qual - 33);
+        }
+        assert!(mid > last + 200.0 * 8.0, "mid {mid} last {last}");
+        assert!(mid > first + 200.0 * 8.0, "mid {mid} first {first}");
     }
 
     #[test]

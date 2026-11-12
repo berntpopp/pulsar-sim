@@ -275,6 +275,11 @@ pub(crate) fn build_pair_truth_row(
     }
 }
 
+/// ONT direct RNA with RNA004 chemistry (the H4c read-structure model applies).
+pub(crate) fn is_rna004(cfg: &SimConfig) -> bool {
+    cfg.read_mode == ReadMode::OntDrna && cfg.drna_chemistry == DrnaChemistry::Rna004
+}
+
 /// Cumulative percent of 1/2/3 bp read-error indels (rest >= 4 bp), per platform. RNA004 and `HiFi`
 /// from the `fit_platforms` minimap2 alignments of public HG002 reads (germline indels not masked).
 const fn indel_len_cdf(cfg: &SimConfig) -> [u8; 3] {
@@ -323,19 +328,24 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
 
 /// Apply per-base sequencing errors to a haplotype slice; returns genome-ordered read steps.
 ///
-/// `read = (slice, reverse, mate2)`: `reverse` reads right-to-left in genome order (cycle 0 is the
-/// last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn from the
-/// emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
+/// `read = (slice, reverse, mate2, read_z)`: `reverse` reads right-to-left in genome order (cycle 0
+/// is the last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn
+/// from the emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
+/// `read_z` (RNA004): the read's quality latent; the caller draws the qualities of the whole read
+/// with [`crate::quality::requalify_read`] after the soft clips, so placeholders are emitted here.
 pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
-    read: (&[TxBase], bool, bool),
+    read: (&[TxBase], bool, bool, Option<f64>),
     editing_sites: &[RnaEditingSite],
     ed_hits: &mut Vec<(usize, bool)>,
 ) -> Vec<ReadBaseStep> {
-    let (slice, reverse, mate2) = read;
+    let (slice, reverse, mate2, read_z) = read;
     let total = slice.len();
-    let track = sample_quality_track(rng, cfg, mate2, total);
+    let track = match read_z {
+        Some(_) => vec![b'!'; total],
+        None => sample_quality_track(rng, cfg, mate2, total),
+    };
     let scale = per_read_error_scale(rng, cfg);
     let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
     let len_cdf = indel_len_cdf(cfg);
@@ -520,7 +530,7 @@ mod tests {
             let steps = mutate_slice_to_steps(
                 &mut rng,
                 &cfg,
-                (&trace, i % 2 == 0, i % 3 == 0),
+                (&trace, i % 2 == 0, i % 3 == 0, None),
                 &[],
                 &mut Vec::new(),
             );
