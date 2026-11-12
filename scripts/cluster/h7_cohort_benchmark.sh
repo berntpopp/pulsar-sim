@@ -22,8 +22,23 @@ SIM=$SIM_REPO/target/release/pulsar-sim
 PULSAR=$HOME/work/pulsar-v017/target/release/pulsar
 ANALYSES=$HOME/work/pulsar-analyses
 PY=$WORK/miniforge/envs/annotation/bin/python3
-OUT=${H7_OUT:-$HOME/work/h7_cohort}
+# Bulk data goes to group scratch: ~/work is the shared group work quota (1 TiB, nearly full).
+OUT=${H7_OUT:-$SCRATCH/users/$USER/h7_cohort}
+QUOTA_DIR=${H7_QUOTA_DIR:-$SCRATCH}
 mkdir -p "$OUT/align" "$OUT/scores" "$OUT/analyses"
+quota_free() {
+  local max used
+  max=$(getfattr --only-values -n ceph.quota.max_bytes "$QUOTA_DIR" 2>/dev/null || echo 0)
+  used=$(getfattr --only-values -n ceph.dir.rbytes "$QUOTA_DIR" 2>/dev/null || echo 0)
+  echo $(((max - used) / 1000000000))
+}
+# ~7 GB per 10M-fragment sample (FASTQ.gz + truth.bam + truth_reads.tsv) plus alignments.
+NEED_GB=$((N * DEPTH / 10000000 * 9 + 20))
+FREE_GB=$(quota_free)
+if ((FREE_GB < NEED_GB)); then
+  echo "refusing to start: $QUOTA_DIR has ${FREE_GB} GB free, need ~${NEED_GB} GB" >&2
+  exit 4
+fi
 export PATH=$HOME/.cargo/bin:$PATH
 log() { echo "[$(date +%T)] $*"; }
 
