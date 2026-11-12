@@ -17,7 +17,7 @@ D=$HOME/work/PULSAR/data/raw/h9_large
 PY=$WORK/miniforge/envs/annotation/bin/python3
 T=${SLURM_CPUS_PER_TASK:-16}
 export PATH=$B/env/bin:$PATH
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=${H7B_SCRIPTS:-$(cd "$(dirname "$0")" && pwd)}  # sbatch runs a spool copy: set H7B_SCRIPTS to the checkout
 mkdir -p "$OUT/cmp"
 for s in CASE_01 CASE_02 CASE_03 CASE_04; do
   R1=$OUT/sim/$s/R1.fq.gz R2=$OUT/sim/$s/R2.fq.gz O=$OUT/cmp/$s
