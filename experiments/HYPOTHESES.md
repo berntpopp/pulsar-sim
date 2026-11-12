@@ -155,3 +155,21 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   # copy competitor_bench.sh, h10_tools.py, h8_indel_diag.py to $SCRATCH/competitor_bench/scripts first
   $SCRATCH/competitor_bench/scripts/competitor_bench.sh submit
   ```
+
+## `H7b` — Rare-Disease Cohort at Observable Depth (pre-registered 2026-11-12, before any H7b run)
+
+- **Rationale:** in H7, two of the four injected pseudoexons (CASE_03, CASE_04) had only one truth read on the variant-created junction at 10M fragments. No aligner recovered them (H10), so H7 mixes sequencing-depth limits with tool performance. H7b keeps every H7 setting but selects pseudoexon genes with baseline TPM >= 150, so each created junction carries tens of truth reads.
+- **Design:** identical to H7: 24 samples, 4 cases, 10M fragments, GRCh38 + GENCODE v46 + HG002, NB cohort with outliers; no VCF given to PULSAR, run with `--primary-only --low-mem`.
+  - Gene choice: `pick_event_genes.py <gtf> <truth_de.tsv> 4 150 43`, i.e. min TPM 150 and seed 43, which picks new genes, not the H7 ones.
+  - Pseudoexon placement: 90 bp in the longest intron of at least 3 kb; donor-gain model; psi 0.5; NMD escape 0.3.
+- **Quantitative Gates (same as H7):**
+  1. Per-sample annotated-junction recall >= 0.95, and split-count Pearson(log1p) >= 0.95.
+  2. Novel pseudoexon junction recall >= 0.8.
+  3. `discover_deep_intronic.py` pseudoexon recall >= 0.75 with precision >= 0.5.
+
+  Comparators on the same reads: STAR and HISAT2, aligned exactly as in H10, with created-junction read recall reported.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  python3 -I scripts/cluster/pick_event_genes.py gencode.v46.gtf <1M-run>/truth_de.tsv 4 150 43 > events_cases_h7b.toml
+  H7_OUT=<scratch>/h7b H7_PULSAR=<build> H7_ANALYSES=<analyses> sbatch scripts/cluster/h7_cohort_benchmark.sh events_cases_h7b.toml 24 4 10000000
+  ```
