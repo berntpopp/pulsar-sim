@@ -155,6 +155,18 @@ const fn rta3_bin(q: u8) -> u8 {
     }
 }
 
+/// `PacBio` Revio quality bins observed in the Kinnex FLNC fit data (`fit_platform.py`).
+const REVIO_BINS: [u8; 8] = [3, 10, 17, 22, 27, 35, 40, 50];
+
+/// Snap a Phred score to the nearest Revio bin (ties go to the lower bin).
+fn revio_bin(q: u8) -> u8 {
+    REVIO_BINS
+        .iter()
+        .copied()
+        .min_by_key(|&b| (b.abs_diff(q), b))
+        .unwrap_or(q)
+}
+
 /// Sample a Phred+33 quality track of `len` cycles in sequencing order.
 pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
     rng: &mut R,
@@ -176,7 +188,12 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
             }
             let z = interp_offset(&p.offset, usize_to_f64(cycle) / denom) + read_effect + w;
             let q = quantile_phred(&p.quantiles, std_normal_cdf(z));
-            (if binned { rta3_bin(q) } else { q }) + 33
+            let q = match cfg.read_mode {
+                ReadMode::Sr if binned => rta3_bin(q),
+                ReadMode::Hifi => revio_bin(q),
+                _ => q,
+            };
+            q + 33
         })
         .collect()
 }
@@ -227,5 +244,15 @@ mod tests {
         };
         // RNA004 HAC (median Q27) is markedly better than RNA002 (median Q16).
         assert!(mean_q(DrnaChemistry::Rna004) > mean_q(DrnaChemistry::Rna002) + 5.0);
+    }
+
+    #[test]
+    fn hifi_qualities_land_on_revio_bins() {
+        let cfg = SimConfig::for_mode(ReadMode::Hifi);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let track = sample_quality_track(&mut rng, &cfg, false, 2000);
+        assert!(track.iter().all(|q| REVIO_BINS.contains(&(q - 33))));
+        assert_eq!(revio_bin(37), 35);
+        assert_eq!(revio_bin(45), 40);
     }
 }
