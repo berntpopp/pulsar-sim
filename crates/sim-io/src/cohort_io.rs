@@ -13,9 +13,10 @@ use crate::truth_events::sample_events_tsv;
 use crate::{io_err, stream_sample_to_dir, write_reference_files};
 
 /// Load and validate a `cohort.toml` design.
+/// Not validated: callers apply CLI overrides, then call `CohortDesign::validate`.
 pub fn load_cohort_design(path: impl AsRef<Path>) -> Result<CohortDesign, SimError> {
     let raw = fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
-    CohortDesign::from_toml_str(&raw)
+    CohortDesign::parse_toml_str(&raw)
 }
 
 /// Parse an abundance table: first column = gene/transcript id, `TPM` column by header name
