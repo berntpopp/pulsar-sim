@@ -16,7 +16,10 @@ use sim_io::{
     parse_tpm_table, parse_vcf_file, read_sam_or_bam, simulate_cohort_to_dir, simulate_to_dir,
     write_profile_file, write_realism_outputs, write_simulation_outputs,
 };
-use sim_score::{score_from_paths, write_score_report};
+use sim_score::{
+    CallFormat, score_counts, score_from_paths, score_junction_counts, score_outliers,
+    write_score_report,
+};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,6 +45,7 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
         "cohort" => run_cohort(&args[1..]),
         "learn-profile" => run_learn_profile(&args[1..]),
         "score" => run_score(&args[1..]),
+        "score-outliers" | "score-counts" | "score-junction-counts" => run_cohort_score(args),
         "realism" => run_realism(&args[1..]),
         "export-fixtures" => run_export_fixtures(&args[1..]),
         "-h" | "--help" | "help" => Ok(usage_text()),
@@ -65,6 +69,9 @@ fn usage_text() -> String {
            pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
+           pulsar-sim score-outliers --truth <truth_*_outliers.tsv> --calls <tsv> [--format pulsar-fraser|outrider|generic] [--alpha <p>] [--out <json>]\n  \
+           pulsar-sim score-counts --truth <cohort/truth_counts.tsv> --counts <pulsar --out-counts tsv> [--sample <id>] [--out <json>]\n  \
+           pulsar-sim score-junction-counts --truth-dir <sample dir> --calls <pulsar --out-fraser tsv> [--outliers <cohort/truth_splicing_outliers.tsv>] [--out <json>]\n  \
            pulsar-sim realism [--seed <u64>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
            pulsar-sim export-fixtures --out-dir <dir>",
     )
@@ -300,6 +307,53 @@ fn run_score(args: &[String]) -> Result<String, SimError> {
         write_score_report(&report, op)?;
     }
     serde_json::to_string_pretty(&report).map_err(|e| SimError::Serialization(e.to_string()))
+}
+
+/// `score-outliers`, `score-counts`, `score-junction-counts`: `--flag value` pairs, JSON to stdout (+ `--out`).
+fn run_cohort_score(args: &[String]) -> Result<String, SimError> {
+    let mut opts: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for pair in args[1..].chunks(2) {
+        match pair {
+            [f, v] if f.starts_with("--") => {
+                opts.insert(f.as_str(), v.as_str());
+            }
+            _ => return Err(SimError::InvalidInput(format!("bad arguments {pair:?}"))),
+        }
+    }
+    let req = |k: &str| {
+        opts.get(k)
+            .map(PathBuf::from)
+            .ok_or_else(|| SimError::InvalidInput(format!("{k} is required")))
+    };
+    let json = match args[0].as_str() {
+        "score-outliers" => {
+            let fmt = CallFormat::parse_str(opts.get("--format").copied().unwrap_or("generic"))?;
+            let alpha = opts
+                .get("--alpha")
+                .map_or(Ok(0.05), |v| parse_num(v, "--alpha"))?;
+            serde_json::to_string_pretty(&score_outliers(
+                &req("--truth")?,
+                &req("--calls")?,
+                fmt,
+                alpha,
+            )?)
+        }
+        "score-counts" => serde_json::to_string_pretty(&score_counts(
+            &req("--truth")?,
+            &req("--counts")?,
+            opts.get("--sample").copied(),
+        )?),
+        _ => serde_json::to_string_pretty(&score_junction_counts(
+            &req("--truth-dir")?,
+            &req("--calls")?,
+            opts.get("--outliers").map(Path::new),
+        )?),
+    }
+    .map_err(|e| SimError::Serialization(e.to_string()))?;
+    if let Some(out) = opts.get("--out") {
+        fs::write(out, &json).map_err(|e| io_err(out, e))?;
+    }
+    Ok(json)
 }
 
 fn run_realism(args: &[String]) -> Result<String, SimError> {

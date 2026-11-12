@@ -3,7 +3,16 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+mod cohort_score;
+mod junction_score;
 mod perturb;
+
+pub use cohort_score::{
+    CallFormat, CountAgreement, CountScore, OutlierScore, score_counts, score_outliers,
+};
+pub use junction_score::{
+    JunctionClassScore, JunctionCountScore, score_junction_counts, true_junction_counts,
+};
 
 pub use perturb::{
     perturb_drop_indel, perturb_editing_false_snp, perturb_shift_junction, perturb_swap_hp,
@@ -64,9 +73,9 @@ pub fn score_from_paths(
     Ok(score_bundle(&truth, &cand_alns, cand_vars.as_deref()))
 }
 
-/// Write a `ScoreReport` as formatted JSON to `out_path`.
-pub fn write_score_report(
-    report: &ScoreReport,
+/// Write any score report as formatted JSON to `out_path`.
+pub fn write_score_report<T: Serialize>(
+    report: &T,
     out_path: impl AsRef<Path>,
 ) -> Result<(), SimError> {
     if let Some(parent) = out_path.as_ref().parent() {
