@@ -5,7 +5,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cigar::{AlignmentMeta, ReadBaseStep, TruthAlignment, format_cigar};
-use crate::config::{ReadMode, SimConfig, SimError};
+use crate::config::{DrnaChemistry, ReadMode, SimConfig, SimError};
 use crate::engine::{RunPlan, RunTruth};
 use crate::events::{DogTruth, EventTruth};
 use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
@@ -319,7 +319,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     let (slice, reverse, mate2) = read;
     let total = slice.len();
     let track = sample_quality_track(rng, cfg, mate2, total);
-    let scale = per_read_error_scale(rng, cfg.read_mode);
+    let scale = per_read_error_scale(rng, cfg);
     let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
     let mut out = Vec::with_capacity(total + 8);
     let mut skip_del = 0usize;
@@ -402,9 +402,11 @@ fn emit_base<R: Rng + ?Sized>(
 /// Mean-one log-normal per-read error-rate multiplier (read-to-read accuracy heterogeneity).
 ///
 /// `sigma` = observed per-read log-SD of mismatch rate minus binomial noise: SG-NEx
-/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58.
-fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, mode: ReadMode) -> f64 {
-    let sigma: f64 = match mode {
+/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58,
+/// ONT `HG002_RNA004_PolyA_1` 0.83 -> 0.75 (~7 mismatches per read, Poisson log-variance 0.13).
+fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> f64 {
+    let sigma: f64 = match cfg.read_mode {
+        ReadMode::OntDrna if cfg.drna_chemistry == DrnaChemistry::Rna004 => 0.75,
         ReadMode::OntDrna => 0.43,
         ReadMode::OntCdna => 0.58,
         ReadMode::Sr | ReadMode::Hifi => return 1.0,

@@ -91,6 +91,47 @@ impl ReadMode {
     }
 }
 
+/// Oxford Nanopore direct-RNA chemistry selecting the `ont-drna` error and quality model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrnaChemistry {
+    /// `SQK-RNA002` (R9.4.1 pore), fitted on `SG-NEx`.
+    Rna002,
+    /// `SQK-RNA004` (`RNA` pore), fitted on ONT open data `UHRR_HG002_2026.06`.
+    #[default]
+    Rna004,
+}
+
+impl DrnaChemistry {
+    /// Parse `rna002` / `rna004`.
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "rna002" => Ok(Self::Rna002),
+            "rna004" => Ok(Self::Rna004),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown drna_chemistry '{other}', expected rna002|rna004"
+            ))),
+        }
+    }
+}
+
+impl DrnaChemistry {
+    /// Per-aligned-base `[sub, ins, del]` event rates, deletion multiplier at homopolymer
+    /// length `>= 6`, and supplementary/primary (internal-adapter chimera) rate, minimap2-aligned.
+    const fn error_model(self) -> [f64; 5] {
+        match self {
+            // SG-NEx `K562_directRNA_replicate6.bam` (RNA002, chr22): deletion bases > mismatches
+            // > insertions; p_del 2.75x at hp >= 6; 2.6% supplementary/primary.
+            Self::Rna002 => [0.044, 0.019, 0.038, 2.75, 0.026],
+            // ONT open data `HG002_RNA004_PolyA_1` (Dorado HAC, minimap2 `-ax splice -uf -k14`,
+            // GRCh38, 25k fit-half reads): 0.72% sub (incl. ~0.05% HG002 germline), 0.31% ins,
+            // 0.74% del events; p_del at hp 1..>=6 = 0.55/0.62/0.88/1.43/2.23/4.26% (linear LSQ
+            // multiplier 5.7 on the hp-1 rate); 0.44% supplementary/primary.
+            Self::Rna004 => [0.0067, 0.0031, 0.0055, 5.7, 0.0044],
+        }
+    }
+}
+
 /// Built-in adversarial scenario presets covering `#14` and `#22`–`#30`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -269,6 +310,8 @@ pub struct SimConfig {
     pub internal_priming_rate: f64,
     /// `hifi` Kinnex/MAS-seq truncated-array rate (segment loses its 3' end and poly(A)).
     pub kinnex_truncation_rate: f64,
+    /// `ont-drna` chemistry (`rna002` | `rna004`); selects error rates and the quality profile.
+    pub drna_chemistry: DrnaChemistry,
     /// Spec-driven biological events (`[[event]]` tables), applied in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event: Vec<EventSpec>,
@@ -328,6 +371,7 @@ impl Default for SimConfig {
             antisense_rate: 0.01,
             internal_priming_rate: 0.0,
             kinnex_truncation_rate: 0.0,
+            drna_chemistry: DrnaChemistry::Rna004,
             event: Vec::new(),
         }
     }
@@ -359,32 +403,41 @@ impl SimConfig {
                 cfg.chimera_rate = 0.159;
                 cfg.internal_priming_rate = 0.02;
             }
-            // SG-NEx `K562_directRNA_replicate6.bam` (RNA002, minimap2, chr22): 4.3% sub, 2.2% ins,
-            // 4.2% del events (deletion bases > mismatches > insertions); p_del 2.75x at hp >= 6;
-            // 2.6% supplementary/primary (internal-adapter chimeras).
-            ReadMode::OntDrna => {
-                cfg.sub_rate = 0.044;
-                cfg.ins_rate = 0.019;
-                cfg.del_rate = 0.038;
-                cfg.homopolymer_indel_multiplier = 2.75;
-                cfg.chimera_rate = 0.026;
-            }
-            // HiFi >= Q30 with homopolymer-indel-dominated errors (Wenger et al. 2019,
-            // `10.1038/s41587-019-0217-9`); no aligned local HiFi data to fit.
+            ReadMode::OntDrna => cfg.set_drna_chemistry(DrnaChemistry::Rna004),
+            // PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (minimap2 `splice:hq`,
+            // GRCh38, 30k fit-half reads): 0.106% mismatches of which ~0.06% are HG002 germline
+            // (`ponytail:` estimate, not masked with a VCF), 0.056% ins, 0.162% del events;
+            // p_del at hp 1..>=6 = 0.029/0.15/0.32/0.55/0.81/1.45% (linear LSQ multiplier 40.6 on
+            // the hp-1 rate); 2.1% supplementary/primary (residual Kinnex concatemers / chimeras).
             ReadMode::Hifi => {
-                cfg.sub_rate = 0.000_2;
-                cfg.ins_rate = 0.000_1;
-                cfg.del_rate = 0.000_15;
-                cfg.homopolymer_indel_multiplier = 12.0;
+                cfg.sub_rate = 0.000_5;
+                cfg.ins_rate = 0.000_56;
+                cfg.del_rate = 0.000_29;
+                cfg.homopolymer_indel_multiplier = 40.6;
+                cfg.chimera_rate = 0.021;
             }
         }
         cfg
     }
 
+    /// Select the `ont-drna` chemistry; in `ont-drna` mode also loads its fitted error rates.
+    pub const fn set_drna_chemistry(&mut self, chem: DrnaChemistry) {
+        self.drna_chemistry = chem;
+        if matches!(self.read_mode, ReadMode::OntDrna) {
+            let [sub, ins, del, hp, chimera] = chem.error_model();
+            self.sub_rate = sub;
+            self.ins_rate = ins;
+            self.del_rate = del;
+            self.homopolymer_indel_multiplier = hp;
+            self.chimera_rate = chimera;
+        }
+    }
+
     /// Same biology and sample, re-targeted to `mode`'s platform error/length/strand defaults.
     #[must_use]
     pub fn with_platform(&self, mode: ReadMode) -> Self {
-        let p = Self::for_mode(mode);
+        let mut p = Self::for_mode(mode);
+        p.set_drna_chemistry(self.drna_chemistry);
         Self {
             read_mode: mode,
             strandedness: p.strandedness,
@@ -558,4 +611,26 @@ pub fn derive_rng_seed(master_seed: u64, stage: &str, sample_id: &str, item_id: 
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&digest);
     seed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drna_chemistry_switches_error_model_only_in_drna_mode() {
+        let rna004 = SimConfig::for_mode(ReadMode::OntDrna);
+        assert_eq!(rna004.drna_chemistry, DrnaChemistry::Rna004);
+        let mut rna002 = rna004.clone();
+        rna002.set_drna_chemistry(DrnaChemistry::parse_str("rna002").expect("valid"));
+        assert!(rna002.sub_rate > 5.0 * rna004.sub_rate);
+        assert!((rna002.chimera_rate - 0.026).abs() < 1e-12);
+        // Re-targeting keeps the chosen chemistry's rates; other modes are untouched.
+        let back = SimConfig::for_mode(ReadMode::Sr).with_platform(ReadMode::OntDrna);
+        assert!((back.sub_rate - rna004.sub_rate).abs() < 1e-12);
+        let mut sr = SimConfig::for_mode(ReadMode::Sr);
+        sr.set_drna_chemistry(DrnaChemistry::Rna002);
+        assert!((sr.sub_rate - SimConfig::for_mode(ReadMode::Sr).sub_rate).abs() < 1e-12);
+        assert!(DrnaChemistry::parse_str("rna003").is_err());
+    }
 }

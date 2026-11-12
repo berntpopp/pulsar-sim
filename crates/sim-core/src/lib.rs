@@ -39,7 +39,9 @@ pub use cohort_model::{
     plan_cohort,
 };
 pub use cohort_outliers::SplicingOutlier;
-pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode};
+pub use config::{
+    DrnaChemistry, ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode,
+};
 pub use engine::{
     RunPlan, RunTally, RunTruth, finalize_truth, plan_run, simulate_matched_platforms,
     simulate_run, stream_run,
