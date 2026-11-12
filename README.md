@@ -88,6 +88,39 @@ splicing_delta_max = 0.8
 Every sample is streamed to `<out>/<sample_id>/` by the normal engine (one sample in memory at a time);
 outliers are injected into that sample's molecule weights, so truth only describes what the reads contain.
 `[[event]]` specs apply to every sample; each sample dir has its own `truth_events.tsv` / `truth_dog.tsv`.
+
+**Proband-private events (rare-disease design).** `[[sample_event]]` tables in `cohort.toml` take the
+`[[event]]` fields plus `sample = "<sample_id>"` (`CTRL_NN` / `CASE_NN`) and apply — with their causal
+variant — to that sample only; shared `[[event]]`s still apply to everyone. Samples without private
+events reuse the shared plan; a sample with private events gets a fork of it (shared annotation + its
+events; only the touched transcripts are re-prepared, the genome is not copied or re-read) and the same
+NB expression / outlier model, so it differs from the controls only by its events and sampling noise.
+Unknown sample ids and event ids that repeat anywhere in the cohort (shared or private) are rejected.
+
+```toml
+[[sample_event]]
+sample = "CASE_01"
+id = "PE_CASE01"      # deep-intronic heterozygous SNV activating a pseudoexon
+kind = "pseudoexon"
+gene = "ENSG00000093072"   # start / end (1-based) optional: default places it in an intron
+haplotype = 1
+psi = 0.6
+nmd_escape = 0.3
+
+[[sample_event]]
+sample = "CASE_02"
+id = "PTC_CASE02"     # heterozygous PTC, NMD-depleted allele
+kind = "ptc_nmd"
+gene = "ENSG00000093072"
+haplotype = 2
+nmd_escape = 0.2
+```
+
+The sample's `truth_events.tsv` and `truth_variants.vcf` hold shared + private events / variants;
+`cohort/truth_sample_events.tsv` lists every private event as simulated
+(`sample_id event_id kind gene_id chrom start_0b end_0b haplotype expected_aaf expected_obs_share
+obs_mols_h1 obs_mols_h2 observed_aaf gene_mols_h1 gene_mols_h2`). The cohort `transcripts.gtf` is the
+shared annotation (private event isoforms are not in it).
 `<out>/cohort/` holds `reference.fa`, `transcripts.gtf`, `design.toml` and:
 
 | File | Columns |
@@ -98,7 +131,8 @@ outliers are injected into that sample's molecule weights, so truth only describ
 | `truth_expression_outliers.tsv` | `sample_id gene_id z direction sd_log2 expected_before expected_after realised_count cohort_median_count` |
 | `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
 
-Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites); the GTF given to
+Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites) apart from
+`[[sample_event]]` causal variants; the GTF given to
 the aligner is the full simulated annotation; `truth_counts` count fragments by gene of origin (no
 strand-unaware overlap resolution).
 
