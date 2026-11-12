@@ -8,12 +8,12 @@ use crate::config::{ReadMode, ScenarioPreset, SimConfig, SimError};
 use crate::genome::Strand;
 use crate::haplotype::{RnaEditingSite, TxBase};
 use crate::long_read::select_long_read_span;
-use crate::math::{f64_to_usize, sample_lognormal, sample_std_normal};
+use crate::math::{f64_to_usize, sample_lognormal};
 use crate::molecules::{SampledMolecule, append_chimera_soft_clip, to_fastq_record};
-use crate::quality::{requalify_read, sample_quality_track};
+use crate::quality::sample_quality_track;
 use crate::read_gen::{
     FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, append_polya_soft_clip,
-    build_pair_truth_row, is_rna004, make_aln_meta, mutate_slice_to_steps,
+    build_pair_truth_row, make_aln_meta, mutate_slice_to_steps,
 };
 
 /// `TruSeq` R1 / R2 3' adapter sequences read when the insert is shorter than the read.
@@ -98,11 +98,10 @@ fn sequence_long<R: Rng + ?Sized>(
     let sense = cfg.strandedness.read1_is_sense(rng, 0.0);
     let is_rev = (p_tx.tx.strand == Strand::Minus) == sense;
     let mut ed_hits = Vec::new();
-    let read_z = is_rna004(cfg).then(|| sample_std_normal(rng));
     let mut steps = mutate_slice_to_steps(
         rng,
         cfg,
-        (&trace[span.start..span.end], is_rev, false, read_z),
+        (&trace[span.start..span.end], is_rev, false),
         editing_sites,
         &mut ed_hits,
     );
@@ -112,9 +111,6 @@ fn sequence_long<R: Rng + ?Sized>(
         artifact = ReadArtifact::Chimera;
     } else if artifact == ReadArtifact::None {
         append_polya_soft_clip(rng, &mut steps, p_tx.tx.strand, cfg.read_mode);
-    }
-    if let Some(z) = read_z {
-        requalify_read(rng, cfg, &mut steps, is_rev, z);
     }
     let mut flag = if is_rev { 0x10 } else { 0 };
     if mol.is_pcr_duplicate {
@@ -168,7 +164,7 @@ fn sequence_short<R: Rng + ?Sized>(
     };
     let mut ed_hits = Vec::new();
     let mut read = |s: usize, rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
-        let window = (&trace[s..s + ins], rev, mate2, None);
+        let window = (&trace[s..s + ins], rev, mate2);
         let mut steps = mutate_slice_to_steps(rng, cfg, window, editing_sites, hits);
         if ins < rlen {
             append_adapter_readthrough(rng, cfg, &mut steps, (rlen, rev, mate2));

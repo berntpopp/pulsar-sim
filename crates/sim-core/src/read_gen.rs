@@ -13,7 +13,7 @@ use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
     RnaEditingSite, SpliceOutlierTruth, TxBase, build_haplotype_transcript,
 };
-use crate::math::{sample_indel_len, sample_polya_len, sample_std_normal};
+use crate::math::{sample_indel_len, sample_polya_len};
 use crate::molecules::trace_gc_fraction;
 use crate::quality::{phred_error_prob, sample_quality_track};
 use crate::sites::SiteIndex;
@@ -275,11 +275,6 @@ pub(crate) fn build_pair_truth_row(
     }
 }
 
-/// ONT direct RNA with RNA004 chemistry (the H4c read-structure model applies).
-pub(crate) fn is_rna004(cfg: &SimConfig) -> bool {
-    cfg.read_mode == ReadMode::OntDrna && cfg.drna_chemistry == DrnaChemistry::Rna004
-}
-
 /// Cumulative percent of 1/2/3 bp read-error indels (rest >= 4 bp), per platform. RNA004 and `HiFi`
 /// from the `fit_platforms` minimap2 alignments of public HG002 reads (germline indels not masked).
 const fn indel_len_cdf(cfg: &SimConfig) -> [u8; 3] {
@@ -328,25 +323,20 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
 
 /// Apply per-base sequencing errors to a haplotype slice; returns genome-ordered read steps.
 ///
-/// `read = (slice, reverse, mate2, read_z)`: `reverse` reads right-to-left in genome order (cycle 0
-/// is the last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn
-/// from the emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
-/// `read_z` (RNA004): the read's quality latent; the caller draws the qualities of the whole read
-/// with [`crate::quality::requalify_read`] after the soft clips, so placeholders are emitted here.
+/// `read = (slice, reverse, mate2)`: `reverse` reads right-to-left in genome order (cycle 0 is the
+/// last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn from the
+/// emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
 pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
-    read: (&[TxBase], bool, bool, Option<f64>),
+    read: (&[TxBase], bool, bool),
     editing_sites: &[RnaEditingSite],
     ed_hits: &mut Vec<(usize, bool)>,
 ) -> Vec<ReadBaseStep> {
-    let (slice, reverse, mate2, read_z) = read;
+    let (slice, reverse, mate2) = read;
     let total = slice.len();
-    let track = match read_z {
-        Some(_) => vec![b'!'; total],
-        None => sample_quality_track(rng, cfg, mate2, total),
-    };
-    let (scale, indel_scale) = per_read_error_scales(rng, cfg, read_z);
+    let track = sample_quality_track(rng, cfg, mate2, total);
+    let (scale, indel_scale) = per_read_error_scales(rng, cfg);
     let (del_rate, ins_rate) = (cfg.del_rate * indel_scale, cfg.ins_rate * indel_scale);
     let len_cdf = indel_len_cdf(cfg);
     let mut out = Vec::with_capacity(total + 8);
@@ -429,26 +419,15 @@ fn emit_base<R: Rng + ?Sized>(
 /// per-read indel rates are much narrower than mismatch rates.
 const RNA004_ERR_SIGMA: (f64, f64) = (0.7, 0.45);
 
-/// Correlation of the RNA004 error latent with the quality read latent (H4c `C3a`): low-quality
-/// reads carry more errors. `cov(log mismatch rate, read-mean latent quality) / sd(...)` = -0.272
-/// on the pooled runs (`fit_platform.py ... 40`), divided by the substitution SD 0.7.
-const RNA004_ERR_RHO: f64 = -0.389;
-
-/// Mean-one `(substitution, indel)` per-read error-rate multipliers. RNA004 (`read_z` given): two
-/// log-normals with their own SD driven by one shared latent, correlated with the quality read
-/// latent `read_z`; other modes: one shared multiplier.
-fn per_read_error_scales<R: Rng + ?Sized>(
-    rng: &mut R,
-    cfg: &SimConfig,
-    read_z: Option<f64>,
-) -> (f64, f64) {
-    let Some(z) = read_z else {
+/// Mean-one `(substitution, indel)` per-read error-rate multipliers: RNA004 draws two log-normals
+/// with their own SD from one shared latent; other modes share one multiplier.
+fn per_read_error_scales<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> (f64, f64) {
+    if cfg.read_mode != ReadMode::OntDrna || cfg.drna_chemistry != DrnaChemistry::Rna004 {
         let s = per_read_error_scale(rng, cfg);
         return (s, s);
-    };
+    }
     let (sub, indel) = RNA004_ERR_SIGMA;
-    let rho = RNA004_ERR_RHO;
-    let e = rho * z + (1.0 - rho * rho).sqrt() * sample_std_normal(rng);
+    let e = crate::math::sample_std_normal(rng);
     let scale = |sigma: f64| (sigma * e - 0.5 * sigma * sigma).exp();
     (scale(sub), scale(indel))
 }
@@ -557,7 +536,7 @@ mod tests {
             let steps = mutate_slice_to_steps(
                 &mut rng,
                 &cfg,
-                (&trace, i % 2 == 0, i % 3 == 0, None),
+                (&trace, i % 2 == 0, i % 3 == 0),
                 &[],
                 &mut Vec::new(),
             );
@@ -585,10 +564,7 @@ mod tests {
         let cfg = SimConfig::for_mode(ReadMode::OntDrna);
         let mut rng = ChaCha8Rng::seed_from_u64(2);
         let draws: Vec<(f64, f64)> = (0..4000)
-            .map(|_| {
-                let z = sample_std_normal(&mut rng);
-                per_read_error_scales(&mut rng, &cfg, Some(z))
-            })
+            .map(|_| per_read_error_scales(&mut rng, &cfg))
             .collect();
         let log_sd = |f: fn(&(f64, f64)) -> f64| {
             let v: Vec<f64> = draws.iter().map(|d| f(d).ln()).collect();
@@ -597,14 +573,6 @@ mod tests {
         };
         assert!((log_sd(|d| d.0) - RNA004_ERR_SIGMA.0).abs() < 0.03);
         assert!((log_sd(|d| d.1) - RNA004_ERR_SIGMA.1).abs() < 0.03);
-        // Low-quality reads (negative quality latent) carry more errors.
-        let mean_sub = |z: f64| {
-            let mut r = ChaCha8Rng::seed_from_u64(4);
-            (0..4000)
-                .map(|_| per_read_error_scales(&mut r, &cfg, Some(z)).0)
-                .sum::<f64>()
-        };
-        assert!(mean_sub(-1.5) > 1.5 * mean_sub(1.5));
     }
 
     #[test]
