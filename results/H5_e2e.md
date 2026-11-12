@@ -42,3 +42,26 @@ Command: `scripts/e2e_pulsar.sh <pulsar-integration> 20000` on bih-hpc, run from
 The ONT dRNA row was not comparable to the original H5 run: that run simulated RNA002, which was then the default. The table now shows both chemistries.
 
 2x250 note: junction F1 at 0 bp is 0.50, but 0.98 at 10 bp. The tiled long-short-read path often places junctions a few bases from the truth, and the two mates are aligned separately with no mate rescue. This is the next PULSAR item for 2x250.
+
+### Re-run with the merged PULSAR build (`integration/h5-h7` db52302 = above + `fix/pseudoexon-junction-recall` 60ce3e9 + `fix/ont-cdna` 16d49f9)
+
+Raw output: `results/raw/H5_e2e_merged.json`. Seed 42, 20k reads per run.
+
+| Run | mapping F1 | junction F1 (0 bp) | per-read junction recall / precision |
+|---|---:|---:|---|
+| SR PE reverse | 0.9991 | 1.000 | 0.996 / 0.999 |
+| SR PE unstranded | 0.9992 | 1.000 | 0.996 / 0.999 |
+| SR SE | 0.9989 | 1.000 | 0.995 / 0.998 |
+| SR 2x250 | **0.9869** (was 0.9810) | 0.620 (was 0.496) | 0.939 / 0.988 |
+| ONT dRNA RNA004 | 0.9987 | 0.849 | 0.880 / 0.875 |
+| ONT dRNA RNA002 | 0.9164 | 0.277 | 0.678 / 0.837 |
+| ONT cDNA | 0.9605 | 0.390 | 0.779 / 0.874 |
+| HiFi | 0.9986 | 0.912 | 0.863 / 0.827 |
+
+**Gate verdict: 7 of 8 runs pass; RNA002 dRNA still fails (0.916).**
+
+On this small synthetic genome the cDNA and HiFi scores barely move. The ONT cDNA fix matters on the whole genome: in H10, mapping F1 went from 0.860 to 0.914 against minimap2's 0.931.
+
+Still open:
+- **RNA002:** high-error (~10%) direct RNA needs shorter-k seeding, as noted in the `fix/ont-cdna` report.
+- **2x250 junction placement:** exact-coordinate junction F1 is still well below the 10 bp-tolerance figure.
