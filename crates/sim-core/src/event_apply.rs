@@ -13,6 +13,7 @@ use crate::events::{AltSite, DogTruth, EventKind, EventOutcome, EventSpec, Event
 use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{AllelicRegime, PhasedVariant};
 use crate::math::{f64_to_usize, sample_beta, sample_lognormal};
+use crate::pseudoexon_sites::{place_pseudoexon, pseudoexon_interval, snap_note};
 
 /// Map version-less gene ids (`ENSG00000075624`) to the annotation's versioned ids
 /// (`ENSG00000075624.18`, GENCODE) so event files work across annotation releases.
@@ -296,35 +297,6 @@ fn structural_event(
     Ok(())
 }
 
-fn pseudoexon_interval(spec: &EventSpec, parent: &Transcript) -> Result<Exon, SimError> {
-    if let (Some(s), Some(e)) = (spec.start, spec.end) {
-        if s == 0 || e < s {
-            return Err(bad(spec, "need 1 <= start <= end"));
-        }
-        return Ok(Exon {
-            start_0b: s - 1,
-            end_0b: e,
-        });
-    }
-    let (s, e) = parent
-        .introns()
-        .into_iter()
-        .max_by_key(|&(s, e)| (e - s, std::cmp::Reverse(s)))
-        .filter(|&(s, e)| e - s >= 400)
-        .ok_or_else(|| {
-            bad(
-                spec,
-                "no intron >= 400 bp for a default pseudoexon; give start/end",
-            )
-        })?;
-    let mid = usize::midpoint(s, e);
-    // 79 bp (not a multiple of 3): frameshifting TIMMDC1-like pseudoexon.
-    Ok(Exon {
-        start_0b: mid - 39,
-        end_0b: mid + 40,
-    })
-}
-
 /// SNV that creates (or, if already canonical, marks) the pseudoexon acceptor `AG` on `hap`.
 fn pseudoexon_causal_variant(
     spec: &EventSpec,
@@ -365,6 +337,30 @@ fn pseudoexon_causal_variant(
     Ok(causal_snv(spec, &tx.chrom, pos, (ref_b, alt), hap))
 }
 
+/// Explicit `pos` keeps the requested interval; otherwise snap to canonical AG/GT motifs.
+fn place_with_variant(
+    spec: &EventSpec,
+    parent: &Transcript,
+    requested: Exon,
+    seq: &[u8],
+    hap: u8,
+) -> Result<(Exon, PhasedVariant), SimError> {
+    if spec.pos.is_some() {
+        let var = pseudoexon_causal_variant(spec, parent, requested, seq, hap)?;
+        return Ok((requested, var));
+    }
+    let (pe, (pos, alt)) = place_pseudoexon(parent, requested, seq).ok_or_else(|| {
+        bad(
+            spec,
+            "no canonical AG/GT pseudoexon placement within 60 bp; give pos/alt",
+        )
+    })?;
+    Ok((
+        pe,
+        causal_snv(spec, &parent.chrom, pos, (seq[pos], alt), hap),
+    ))
+}
+
 fn pseudoexon_event(
     cfg: &SimConfig,
     spec: &EventSpec,
@@ -380,7 +376,10 @@ fn pseudoexon_event(
     {
         return Err(bad(spec, "gene already has a pseudoexon (one per gene)"));
     }
-    let pe = pseudoexon_interval(spec, &parent)?;
+    let hap = spec.haplotype.unwrap_or(1);
+    let requested = pseudoexon_interval(spec, &parent)?;
+    let seq = chrom_seq(reference, spec, &parent.chrom)?;
+    let (pe, var) = place_with_variant(spec, &parent, requested, seq, hap)?;
     let mut exons = parent.exons.clone();
     let at = exons.partition_point(|e| e.start_0b < pe.start_0b);
     exons.insert(at, pe);
@@ -390,7 +389,6 @@ fn pseudoexon_event(
             "pseudoexon must lie inside an intron, >= 20 bp from both exons",
         ));
     }
-    let hap = spec.haplotype.unwrap_or(1);
     let carrier = spec.psi.unwrap_or(0.8);
     let psi = (
         spec.psi_h1.unwrap_or(if hap == 1 { carrier } else { 0.0 }),
@@ -401,13 +399,6 @@ fn pseudoexon_event(
     } else {
         spec.nmd_escape.unwrap_or(0.25)
     };
-    let var = pseudoexon_causal_variant(
-        spec,
-        &parent,
-        pe,
-        chrom_seq(reference, spec, &parent.chrom)?,
-        hap,
-    )?;
     let mut tx = derived_tx(reference, &parent, spec, SpliceEventKind::CrypticPseudoexon)?;
     tx.exons = exons;
     tx.psi_h1 = psi.0;
@@ -415,10 +406,11 @@ fn pseudoexon_event(
     tx.baseline_psi = f64::midpoint(psi.0, psi.1);
     tx.nmd_survival = r;
     let params = format!(
-        "psi_h1={:.4};psi_h2={:.4};nmd_escape={r:.4};causal_pos_1b={}",
+        "psi_h1={:.4};psi_h2={:.4};nmd_escape={r:.4};causal_pos_1b={}{}",
         psi.0,
         psi.1,
-        var.pos_0b + 1
+        var.pos_0b + 1,
+        snap_note(requested, pe)
     );
     let mut row = base_row(spec, &parent, (pe.start_0b, pe.end_0b), params);
     row.haplotype = hap;
