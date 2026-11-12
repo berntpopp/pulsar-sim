@@ -178,7 +178,16 @@ fn push_truth_tags(aln: &TruthAlignment, out: &mut Vec<u8>) {
 }
 
 /// Decode a complete (BGZF-decompressed) BAM byte stream into alignments.
-pub fn decode_bam(mut r: impl Read) -> Result<Vec<TruthAlignment>, SimError> {
+pub fn decode_bam(r: impl Read) -> Result<Vec<TruthAlignment>, SimError> {
+    decode_bam_filtered(r, usize::MAX, |_| true)
+}
+
+/// Stream-decode a BAM, keeping at most `max_keep` records accepted by `keep` (bounded memory).
+pub fn decode_bam_filtered(
+    mut r: impl Read,
+    max_keep: usize,
+    keep: impl Fn(&TruthAlignment) -> bool,
+) -> Result<Vec<TruthAlignment>, SimError> {
     let bad = |m: &str| SimError::InvalidInput(format!("malformed BAM: {m}"));
     let mut magic = [0u8; 4];
     r.read_exact(&mut magic).map_err(|_| bad("missing magic"))?;
@@ -199,7 +208,7 @@ pub fn decode_bam(mut r: impl Read) -> Result<Vec<TruthAlignment>, SimError> {
         read_len(&mut r)?;
     }
     let mut out = Vec::new();
-    loop {
+    while out.len() < max_keep {
         let mut len4 = [0u8; 4];
         match r.read_exact(&mut len4) {
             Ok(()) => {}
@@ -210,7 +219,10 @@ pub fn decode_bam(mut r: impl Read) -> Result<Vec<TruthAlignment>, SimError> {
         let mut rec = vec![0u8; block_len];
         r.read_exact(&mut rec)
             .map_err(|_| bad("truncated record"))?;
-        out.push(decode_record(&rec, &names).ok_or_else(|| bad("record fields"))?);
+        let aln = decode_record(&rec, &names).ok_or_else(|| bad("record fields"))?;
+        if keep(&aln) {
+            out.push(aln);
+        }
     }
     Ok(out)
 }

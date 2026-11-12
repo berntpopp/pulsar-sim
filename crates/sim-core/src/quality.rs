@@ -1,0 +1,197 @@
+//! Per-cycle base-quality model: a latent Gaussian first-order Markov (AR(1)) chain over cycles,
+//! mapped through a platform's fitted marginal quality quantiles (Gaussian copula).
+//!
+//! `z_t = offset(cycle / len) + sqrt(read_var) * u_read + w_t`, `w_t = lag1 * w_{t-1} + innovation`,
+//! `Q_t = F^{-1}(Phi(z_t))`. Because `F^{-1}` is monotone, `Q_t` given `Q_{t-1}` and the cycle is a
+//! first-order Markov chain over quality values whose marginal matches the fitted dataset.
+
+use rand::Rng;
+
+use crate::config::{ReadMode, SimConfig};
+use crate::math::{f64_to_usize, sample_std_normal, usize_to_f64};
+
+/// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QualityProfile {
+    quantiles: [u8; 21],
+    offset: [f64; 21],
+    read_var: f64,
+    lag1: f64,
+}
+
+// Fitted on `ERR188383.Aligned.out.bam` (Geuvadis, HiSeq 2000 2x75, STAR; 4000 primary R1 reads).
+const ILLUMINA_R1: QualityProfile = QualityProfile {
+    quantiles: [
+        2, 2, 7, 9, 15, 20, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+    ],
+    offset: [
+        -1.057, -0.574, -0.188, -0.246, 0.411, 0.528, 0.501, 0.463, 0.409, 0.334, 0.245, 0.172,
+        0.069, -0.113, -0.076, -0.023, -0.135, -0.284, -0.418, -0.592, -0.685,
+    ],
+    read_var: 0.348,
+    lag1: 0.519,
+};
+
+// Fitted on `ERR188383.Aligned.out.bam` R2 mates (4000 primary reads).
+const ILLUMINA_R2: QualityProfile = QualityProfile {
+    quantiles: [
+        2, 7, 8, 9, 15, 21, 25, 27, 30, 31, 33, 34, 35, 37, 38, 39, 40, 41, 41, 41, 41,
+    ],
+    offset: [
+        -1.081, -0.584, -0.244, -0.074, 0.478, 0.464, 0.44, 0.405, 0.366, 0.316, 0.255, 0.181,
+        0.111, 0.019, -0.095, -0.13, -0.182, -0.289, -0.396, -0.569, -0.657,
+    ],
+    read_var: 0.376,
+    lag1: 0.506,
+};
+
+// Fitted on SG-NEx `K562_directRNA_replicate6.bam` (RNA002 chemistry, 567 primary reads).
+const ONT_DRNA: QualityProfile = QualityProfile {
+    quantiles: [
+        1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6, 9, 12, 16, 19, 22, 25, 30, 33, 62,
+    ],
+    offset: [
+        -0.057, 0.095, 0.116, 0.087, 0.094, 0.085, 0.101, 0.107, 0.091, 0.065, 0.081, 0.101, 0.051,
+        0.015, 0.043, 0.035, -0.009, -0.083, -0.182, -0.436, -0.754,
+    ],
+    read_var: 0.082,
+    lag1: 0.633,
+};
+
+// Fitted on SG-NEx `K562_directcDNA_replicate4.bam` (1015 primary reads).
+const ONT_CDNA: QualityProfile = QualityProfile {
+    quantiles: [
+        1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 4, 6, 8, 10, 12, 15, 17, 21, 25, 27, 30,
+    ],
+    offset: [
+        -0.162, 0.173, 0.164, 0.154, 0.149, 0.153, 0.135, 0.127, 0.11, 0.09, 0.095, 0.099, 0.044,
+        -0.049, -0.119, -0.154, -0.19, -0.216, -0.216, -0.191, -0.434,
+    ],
+    read_var: 0.075,
+    lag1: 0.682,
+};
+
+// Fitted on `alz.ccs.fastq.gz` (PacBio Sequel CCS, 100 reads; Q93 = `~` cap).
+const HIFI: QualityProfile = QualityProfile {
+    quantiles: [
+        1, 4, 5, 8, 13, 21, 29, 35, 43, 50, 65, 79, 93, 93, 93, 93, 93, 93, 93, 93, 93,
+    ],
+    offset: [
+        -0.103, -0.082, -0.085, -0.08, -0.084, -0.079, -0.079, -0.078, -0.073, -0.078, -0.074,
+        -0.083, -0.08, -0.078, -0.074, -0.074, -0.069, -0.078, -0.075, -0.077, -0.084,
+    ],
+    read_var: 0.343,
+    lag1: 0.027,
+};
+
+/// Tail-dense probability grid of the marginal quantile tables (keeps low-Q mass calibrated).
+const QUANTILE_GRID: [f64; 21] = [
+    0.0, 0.001, 0.0025, 0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6,
+    0.7, 0.8, 0.9, 0.95, 1.0,
+];
+
+const fn profile_for(mode: ReadMode, mate2: bool) -> &'static QualityProfile {
+    match (mode, mate2) {
+        (ReadMode::Sr, false) => &ILLUMINA_R1,
+        (ReadMode::Sr, true) => &ILLUMINA_R2,
+        (ReadMode::OntDrna, _) => &ONT_DRNA,
+        (ReadMode::OntCdna, _) => &ONT_CDNA,
+        (ReadMode::Hifi, _) => &HIFI,
+    }
+}
+
+/// Standard normal CDF via the Abramowitz-Stegun 7.1.26 `erf` approximation (`|err| < 1.5e-7`).
+fn std_normal_cdf(z: f64) -> f64 {
+    let x = z.abs() / std::f64::consts::SQRT_2;
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let poly = t
+        * (0.254_829_592
+            + t * (-0.284_496_736
+                + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+    let erf = 1.0 - poly * (-x * x).exp();
+    f64::midpoint(1.0, if z >= 0.0 { erf } else { -erf })
+}
+
+fn interp_offset(offset: &[f64; 21], rel: f64) -> f64 {
+    let pos = rel.clamp(0.0, 1.0) * 20.0;
+    let idx = f64_to_usize(pos).min(19);
+    let frac = pos - usize_to_f64(idx);
+    offset[idx] * (1.0 - frac) + offset[idx + 1] * frac
+}
+
+fn quantile_phred(quantiles: &[u8; 21], u: f64) -> u8 {
+    let u = u.clamp(0.0, 1.0);
+    let idx = QUANTILE_GRID.partition_point(|&g| g <= u).clamp(1, 20) - 1;
+    let frac = (u - QUANTILE_GRID[idx]) / (QUANTILE_GRID[idx + 1] - QUANTILE_GRID[idx]);
+    let q = f64::from(quantiles[idx]) * (1.0 - frac) + f64::from(quantiles[idx + 1]) * frac;
+    u8::try_from(f64_to_usize(q.round()).min(93)).unwrap_or(93)
+}
+
+/// Illumina `RTA3` (`NovaSeq`) 4-level binning to `Q2/Q12/Q23/Q37`.
+const fn rta3_bin(q: u8) -> u8 {
+    match q {
+        0..=2 => 2,
+        3..=17 => 12,
+        18..=29 => 23,
+        _ => 37,
+    }
+}
+
+/// Sample a Phred+33 quality track of `len` cycles in sequencing order.
+pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    mate2: bool,
+    len: usize,
+) -> Vec<u8> {
+    let p = profile_for(cfg.read_mode, mate2);
+    let binned = cfg.quality_binning && cfg.read_mode == ReadMode::Sr;
+    let read_effect = p.read_var.sqrt() * sample_std_normal(rng);
+    let within_sd = (1.0 - p.read_var).max(0.0).sqrt();
+    let innov_sd = within_sd * (1.0 - p.lag1 * p.lag1).max(0.0).sqrt();
+    let mut w = within_sd * sample_std_normal(rng);
+    let denom = usize_to_f64(len.saturating_sub(1).max(1));
+    (0..len)
+        .map(|cycle| {
+            if cycle > 0 {
+                w = p.lag1 * w + innov_sd * sample_std_normal(rng);
+            }
+            let z = interp_offset(&p.offset, usize_to_f64(cycle) / denom) + read_effect + w;
+            let q = quantile_phred(&p.quantiles, std_normal_cdf(z));
+            (if binned { rta3_bin(q) } else { q }) + 33
+        })
+        .collect()
+}
+
+/// Base-call error probability `10^(-Q/10)` of a Phred+33 quality byte.
+#[must_use]
+pub fn phred_error_prob(qual_ascii: u8) -> f64 {
+    10f64.powf(-f64::from(qual_ascii.saturating_sub(33)) / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn normal_cdf_matches_known_values() {
+        assert!((std_normal_cdf(0.0) - 0.5).abs() < 1e-7);
+        assert!((std_normal_cdf(1.96) - 0.975).abs() < 1e-3);
+        assert!((std_normal_cdf(-1.0) - 0.158_655).abs() < 1e-4);
+    }
+
+    #[test]
+    fn quality_track_is_autocorrelated_and_binnable() {
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        let track = sample_quality_track(&mut rng, &cfg, false, 75);
+        assert_eq!(track.len(), 75);
+        assert!(track.iter().all(|&q| (35..=74).contains(&q)));
+        cfg.quality_binning = true;
+        let binned = sample_quality_track(&mut rng, &cfg, true, 250);
+        assert!(binned.iter().all(|q| [35, 45, 56, 70].contains(q)));
+        assert!((phred_error_prob(b'+') - 0.1).abs() < 1e-12);
+    }
+}

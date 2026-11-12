@@ -8,14 +8,14 @@ use std::process::ExitCode;
 
 use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
-    ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness, build_synthetic_reference,
-    evaluate_realism, format_cigar, learn_profile_from_alignments, plan_run,
-    simulate_case_control_cohort, simulate_run,
+    ObservedDistributions, ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness,
+    build_synthetic_reference, compare_distributions, format_cigar, learn_profile_from_alignments,
+    plan_run, simulate_case_control_cohort, simulate_run,
 };
 use sim_io::{
-    io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
-    read_sam_or_bam, simulate_to_dir, write_cohort_outputs, write_profile_file,
-    write_realism_outputs,
+    io_err, load_config_file, load_external_reference, load_profile_file, parse_fasta_file,
+    parse_vcf_file, read_fastq_file, read_primary_alignments, read_sam_or_bam, simulate_to_dir,
+    write_cohort_outputs, write_profile_file, write_realism_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
 
@@ -61,12 +61,12 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
-           pulsar-sim realism [--seed <u64>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
+           pulsar-sim realism (--real-bam <real.bam> | --real-fastq <real.fq.gz>) --mode sr|ont-cdna|ont-drna|hifi [--fasta <real_ref.fa[.gz]>] [--sim-dir <dir>] [--reads <n>] [--seed <u64>] [--max-reads <n>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
            pulsar-sim export-fixtures --out-dir <dir>",
     )
 }
@@ -94,6 +94,8 @@ fn apply_switch(cfg: &mut SimConfig, flag: &str) -> bool {
         "--single" => cfg.paired = false,
         "--gzip" => cfg.fastq_gz = true,
         "--no-sam" => cfg.write_sam = false,
+        "--quality-binning" => cfg.quality_binning = true,
+        "--two-colour" => cfg.two_colour_chemistry = true,
         _ => return false,
     }
     true
@@ -156,6 +158,13 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--frag-sd" => cfg.frag_len_sd = parse_num(val, "--frag-sd")?,
             "--strandedness" => cfg.strandedness = Strandedness::parse_str(val)?,
             "--sample-id" => cfg.sample_id.clone_from(val),
+            "--antisense-rate" => cfg.antisense_rate = parse_num(val, "--antisense-rate")?,
+            "--internal-priming-rate" => {
+                cfg.internal_priming_rate = parse_num(val, "--internal-priming-rate")?;
+            }
+            "--kinnex-truncation-rate" => {
+                cfg.kinnex_truncation_rate = parse_num(val, "--kinnex-truncation-rate")?;
+            }
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown simulate flag '{other}'"
@@ -314,37 +323,112 @@ fn run_score(args: &[String]) -> Result<String, SimError> {
     serde_json::to_string_pretty(&report).map_err(|e| SimError::Serialization(e.to_string()))
 }
 
-fn run_realism(args: &[String]) -> Result<String, SimError> {
-    let mut seed = 42u64;
-    let mut out_json = PathBuf::from("results/raw/SIM_realism.json");
-    let mut out_md = PathBuf::from("results/realism.md");
-    let mut git_sha = String::from("HEAD");
+/// Parsed `realism` arguments.
+#[derive(Debug, Default)]
+struct RealismArgs {
+    real_bam: Option<PathBuf>,
+    real_fastq: Option<PathBuf>,
+    real_fasta: Option<PathBuf>,
+    sim_dir: Option<PathBuf>,
+    mode: ReadMode,
+    seed: u64,
+    reads: usize,
+    max_reads: usize,
+    out_json: PathBuf,
+    out_md: PathBuf,
+    git_sha: String,
+}
 
-    let mut idx = 0usize;
-    while idx < args.len() {
-        let flag = args[idx].as_str();
-        let val = args
-            .get(idx + 1)
+fn parse_realism_args(args: &[String]) -> Result<RealismArgs, SimError> {
+    let mut ra = RealismArgs {
+        seed: 42,
+        reads: 4000,
+        max_reads: 200_000,
+        out_json: PathBuf::from("results/raw/H4_realism.json"),
+        out_md: PathBuf::from("results/raw/H4_realism.md"),
+        git_sha: String::from("HEAD"),
+        ..RealismArgs::default()
+    };
+    for pair in args.chunks(2) {
+        let flag = pair[0].as_str();
+        let val = pair
+            .get(1)
             .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
         match flag {
-            "--seed" => {
-                seed = val
-                    .parse()
-                    .map_err(|_| SimError::InvalidInput(format!("invalid --seed '{val}'")))?;
-            }
-            "--out-json" => out_json = PathBuf::from(val),
-            "--out-md" => out_md = PathBuf::from(val),
-            "--git-sha" => git_sha.clone_from(val),
+            "--real-bam" => ra.real_bam = Some(PathBuf::from(val)),
+            "--real-fastq" => ra.real_fastq = Some(PathBuf::from(val)),
+            "--fasta" => ra.real_fasta = Some(PathBuf::from(val)),
+            "--sim-dir" => ra.sim_dir = Some(PathBuf::from(val)),
+            "--mode" => ra.mode = ReadMode::parse_str(val)?,
+            "--seed" => ra.seed = parse_num(val, "--seed")?,
+            "--reads" => ra.reads = parse_num(val, "--reads")?,
+            "--max-reads" => ra.max_reads = parse_num(val, "--max-reads")?,
+            "--out-json" => ra.out_json = PathBuf::from(val),
+            "--out-md" => ra.out_md = PathBuf::from(val),
+            "--git-sha" => ra.git_sha.clone_from(val),
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown realism flag '{other}'"
                 )));
             }
         }
-        idx += 2;
     }
-    let report = evaluate_realism(seed)?;
-    write_realism_outputs(&report, &out_json, &out_md, &git_sha)?;
+    Ok(ra)
+}
+
+/// Learn distributions from a REAL BAM/FASTQ and from simulated truth, then gate them (`H4`).
+fn run_realism(args: &[String]) -> Result<String, SimError> {
+    let ra = parse_realism_args(args)?;
+    let real_ref = ra.real_fasta.as_ref().map(parse_fasta_file).transpose()?;
+    let (real, real_src) = match (&ra.real_bam, &ra.real_fastq) {
+        (Some(bam), _) => {
+            let alns = read_primary_alignments(bam, ra.max_reads)?;
+            let d =
+                ObservedDistributions::from_alignments(&alns, real_ref.as_deref(), ra.max_reads);
+            (d, bam.display().to_string())
+        }
+        (None, Some(fq)) => {
+            let recs = read_fastq_file(fq)?;
+            (
+                ObservedDistributions::from_fastq(&recs, ra.max_reads),
+                fq.display().to_string(),
+            )
+        }
+        (None, None) => {
+            return Err(SimError::InvalidInput(String::from(
+                "realism requires --real-bam <bam> or --real-fastq <fq.gz>",
+            )));
+        }
+    };
+    let (sim, sim_src) = if let Some(dir) = &ra.sim_dir {
+        let alns = read_primary_alignments(dir.join("truth.bam"), ra.max_reads)?;
+        let sim_ref = parse_fasta_file(dir.join("reference.fa"))?;
+        let d = ObservedDistributions::from_alignments(&alns, Some(&sim_ref), ra.max_reads);
+        (d, dir.display().to_string())
+    } else {
+        let cfg = SimConfig {
+            seed: ra.seed,
+            read_count: ra.reads,
+            ..SimConfig::for_mode(ra.mode)
+        };
+        let run = simulate_run(&cfg, None, None)?;
+        let d = ObservedDistributions::from_alignments(
+            &run.alignments,
+            Some(&run.reference.chroms),
+            ra.max_reads,
+        );
+        (
+            d,
+            format!(
+                "in-memory synthetic genome, mode={}, seed={}, reads={}",
+                ra.mode.as_str(),
+                ra.seed,
+                ra.reads
+            ),
+        )
+    };
+    let report = compare_distributions(ra.mode, (&real_src, &sim_src), &sim, &real);
+    write_realism_outputs(&report, &ra.out_json, &ra.out_md, &ra.git_sha)?;
     serde_json::to_string_pretty(&report).map_err(|e| SimError::Serialization(e.to_string()))
 }
 

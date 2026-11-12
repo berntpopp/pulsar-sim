@@ -49,17 +49,15 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
 
 ---
 
-## `H4` — Empirical Distribution Realism Against Geuvadis & SG-NEx Reference Summaries
+## `H4` — Empirical Distribution Realism Against REAL Geuvadis, SG-NEx & PacBio Data
 
-- **Hypothesis:** `pulsar-sim` summary distributions for paired-end short reads (`sr` vs Geuvadis `ERR188383`) and Nanopore long reads (`ont-drna` / `ont-cdna` vs SG-NEx `Hct116`) satisfy pre-registered effect-size realism bounds across fragment/read length, Phred quality scores, indel lengths, splice donor/acceptor dinucleotide motifs, and `ont-drna` 3'→5' truncation ratios.
+- **Revision note (circular gate retired):** the original `H4` run compared simulated reads with "reference" samples drawn from the simulator's own parametric distributions (labelled Geuvadis/SG-NEx, but no real data was read). That gate was circular and its `PASS` carried no evidence; it is withdrawn. The gate thresholds below are unchanged; only the reference is now real data.
+- **Hypothesis:** distributions extracted from `pulsar-sim` truth BAMs match the same distributions extracted from real primary alignments: Illumina `sr` vs Geuvadis `ERR188383` (STAR, chrX), `ont-drna` / `ont-cdna` vs SG-NEx `K562_directRNA_replicate6` / `K562_directcDNA_replicate4` (minimap2, chr22), and `hifi` vs `alz.ccs.fastq.gz` (unaligned CCS; length and quality only). Simulations run on the same reference FASTA + GTF as the real data.
+- **Metrics (one extractor for both sides):** per-mate Phred quality, first/last 10% cycle quality, read length, unspliced-mate `TLEN <= 1 kb`, per-read mismatch rate (`NM - I - D`) and indel-event rate (long reads), mismatches-per-read classes (`sr`), indel length classes, soft-clipped and spliced read fractions, strand-agnostic junction motif mix (`GT-AG` / `GC-AG` / `AT-AC` / other).
 - **Quantitative Gate:**
-  - Two-sample Kolmogorov-Smirnov distance: $D_{\text{KS}} = \sup_x |F_{\text{sim}}(x) - F_{\text{real}}(x)| \le 0.10$ on all continuous distributions (short-read fragment length, `ont-drna` read length, `ont-cdna` read length, Phred quality, `ont-drna` 3'→5' truncation fraction).
-  - IQR-normalized 1-Wasserstein distance: $\widetilde{W}_1 = W_1(P_{\text{sim}}, Q_{\text{real}}) / \text{IQR}(Q_{\text{real}}) \le 0.10$ on all continuous distributions.
-  - Jensen-Shannon divergence (base-2): $\text{JSD}(P_{\text{sim}} \parallel Q_{\text{real}}) \le 0.02\text{ bits}$ on discrete/categorical distributions (indel length classes, splice donor/acceptor dinucleotide motifs `GT-AG` / `GC-AG` / `AT-AC`).
-- **Verification Command:**
-  ```bash
-  cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md
-  ```
+  - $D_{\text{KS}} \le 0.10$ and $\widetilde{W}_1 = W_1 / \text{IQR}(Q_{\text{real}}) \le 0.10$ on every continuous metric (range replaces IQR when $\text{IQR} = 0$).
+  - $\text{JSD}(P_{\text{sim}} \parallel Q_{\text{real}}) \le 0.02$ bits on every discrete metric.
+- **Verification Command:** see `results/H4_realism.md` (exact `simulate` + `realism --real-bam|--real-fastq --mode <mode> --sim-dir <dir> --fasta <ref>` invocations per platform).
 
 ---
 

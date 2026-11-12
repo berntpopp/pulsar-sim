@@ -7,9 +7,11 @@ pub mod engine;
 pub mod genome;
 pub mod haplotype;
 pub mod library;
+pub mod long_read;
 pub mod math;
 pub mod molecules;
 pub mod profile;
+pub mod quality;
 pub mod read_gen;
 pub mod realism;
 pub mod sites;
@@ -38,8 +40,13 @@ pub use haplotype::{
 pub use library::Strandedness;
 pub use molecules::{SampledMolecule, gc_survival_multiplier, sample_molecule, trace_gc_fraction};
 pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
-pub use read_gen::{FastqRecord, MoleculeResult, PreparedTx, SimRunOutput, TruthReadRow};
-pub use realism::{ContinuousMetricRow, DiscreteMetricRow, RealismReport, evaluate_realism};
+pub use read_gen::{
+    FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, SimRunOutput, TruthReadRow,
+};
+pub use realism::{
+    ContinuousMetricRow, DiscreteMetricRow, ObservedDistributions, RealismReport,
+    compare_distributions,
+};
 
 #[cfg(test)]
 mod tests {
@@ -177,13 +184,11 @@ mod tests {
             .r1_fastq
             .iter()
             .flat_map(|r| r.qual.iter().map(|&q| f64::from(q - 33)))
-            .take(500)
             .collect();
         let q_rep: Vec<f64> = replay
             .r1_fastq
             .iter()
             .flat_map(|r| r.qual.iter().map(|&q| f64::from(q - 33)))
-            .take(500)
             .collect();
         assert!(math::ks_two_sample(&q_orig, &q_rep) <= 0.10);
         assert!(math::wasserstein_iqr_norm(&q_orig, &q_rep) <= 0.10);
