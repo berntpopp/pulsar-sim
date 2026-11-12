@@ -53,11 +53,12 @@ for held in "${RUNS[@]}"; do
   [[ -s $f/q1.json ]] || $H4D quality mate1 "${fq1[@]}" >"$f/q1.json"
   [[ -s $f/q2.json ]] || $H4D quality mate2 "${fq2[@]}" >"$f/q2.json"
   [[ -s $f/slip.json ]] || $H4D slip "$IN/X.fa" "${bams[@]}" >"$f/slip.json"
+  [[ -s $f/qerr.json ]] || $H4D qerr "$IN/X.fa" "${bams[@]}" >"$f/qerr.json"
   [[ -s $f/expr.tsv ]] || $H4D expr "$IN/genes_chrX.gtf" "${bams[@]}" >"$f/expr.tsv"
   bin=$O/bin/pulsar-sim-$held
   if [[ ! -x $bin ]]; then
     rsync -a --delete --exclude target/ --exclude results/ "$SRC/" "$O/src_patch/"
-    $H4D patch "$O/src_patch" "$f/q1.json" "$f/q2.json" "$f/slip.json"
+    $H4D patch "$O/src_patch" "$f/q1.json" "$f/q2.json" "$f/slip.json" "$f/qerr.json"
     (cd "$O/src_patch" && CARGO_TARGET_DIR=$O/target cargo build --release -q)
     cp "$O/target/release/pulsar-sim" "$bin"
   fi
