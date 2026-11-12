@@ -7,7 +7,7 @@
 
 use rand::Rng;
 
-use crate::config::{ReadMode, SimConfig};
+use crate::config::{DrnaChemistry, ReadMode, SimConfig};
 use crate::math::{f64_to_usize, sample_std_normal, usize_to_f64};
 
 /// Fitted quality profile (21 marginal quantiles at `QUANTILE_GRID`, 21 latent cycle offsets at `k/20`).
@@ -46,7 +46,7 @@ const ILLUMINA_R2: QualityProfile = QualityProfile {
 };
 
 // Fitted on SG-NEx `K562_directRNA_replicate6.bam` (RNA002 chemistry, 567 primary reads).
-const ONT_DRNA: QualityProfile = QualityProfile {
+const ONT_DRNA_RNA002: QualityProfile = QualityProfile {
     quantiles: [
         1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6, 9, 12, 16, 19, 22, 25, 30, 33, 62,
     ],
@@ -56,6 +56,20 @@ const ONT_DRNA: QualityProfile = QualityProfile {
     ],
     read_var: 0.082,
     lag1: 0.633,
+};
+
+// Fitted on ONT open data `UHRR_HG002_2026.06` `HG002_RNA004_PolyA_1` (RNA004, Dorado HAC;
+// 5000 primary reads of the minimap2 fit half, `scripts/cluster/fit_platform.py`).
+const ONT_DRNA_RNA004: QualityProfile = QualityProfile {
+    quantiles: [
+        1, 1, 2, 3, 4, 5, 7, 9, 12, 15, 19, 21, 24, 25, 27, 28, 29, 30, 32, 34, 50,
+    ],
+    offset: [
+        -0.475, -0.216, -0.126, -0.069, -0.041, -0.014, 0.015, 0.022, 0.041, 0.045, 0.051, 0.072,
+        0.08, 0.1, 0.088, 0.088, 0.112, 0.104, 0.096, 0.04, -0.499,
+    ],
+    read_var: 0.156,
+    lag1: 0.828,
 };
 
 // Fitted on SG-NEx `K562_directcDNA_replicate4.bam` (1015 primary reads).
@@ -71,17 +85,18 @@ const ONT_CDNA: QualityProfile = QualityProfile {
     lag1: 0.682,
 };
 
-// Fitted on `alz.ccs.fastq.gz` (PacBio Sequel CCS, 100 reads; Q93 = `~` cap).
+// Fitted on PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (Revio-binned
+// Q3..Q50; 5000 primary reads of the minimap2 fit half, `scripts/cluster/fit_platform.py`).
 const HIFI: QualityProfile = QualityProfile {
     quantiles: [
-        1, 4, 5, 8, 13, 21, 29, 35, 43, 50, 65, 79, 93, 93, 93, 93, 93, 93, 93, 93, 93,
+        3, 3, 3, 10, 10, 17, 17, 22, 27, 35, 35, 40, 40, 40, 40, 40, 50, 50, 50, 50, 50,
     ],
     offset: [
-        -0.103, -0.082, -0.085, -0.08, -0.084, -0.079, -0.079, -0.078, -0.073, -0.078, -0.074,
-        -0.083, -0.08, -0.078, -0.074, -0.074, -0.069, -0.078, -0.075, -0.077, -0.084,
+        -0.063, -0.047, -0.036, -0.031, -0.027, -0.028, -0.028, -0.028, -0.027, -0.027, -0.026,
+        -0.029, -0.027, -0.028, -0.027, -0.027, -0.025, -0.026, -0.026, -0.026, -0.024,
     ],
-    read_var: 0.343,
-    lag1: 0.027,
+    read_var: 0.442,
+    lag1: -0.057,
 };
 
 /// Tail-dense probability grid of the marginal quantile tables (keeps low-Q mass calibrated).
@@ -90,11 +105,14 @@ const QUANTILE_GRID: [f64; 21] = [
     0.7, 0.8, 0.9, 0.95, 1.0,
 ];
 
-const fn profile_for(mode: ReadMode, mate2: bool) -> &'static QualityProfile {
-    match (mode, mate2) {
+const fn profile_for(cfg: &SimConfig, mate2: bool) -> &'static QualityProfile {
+    match (cfg.read_mode, mate2) {
         (ReadMode::Sr, false) => &ILLUMINA_R1,
         (ReadMode::Sr, true) => &ILLUMINA_R2,
-        (ReadMode::OntDrna, _) => &ONT_DRNA,
+        (ReadMode::OntDrna, _) => match cfg.drna_chemistry {
+            DrnaChemistry::Rna002 => &ONT_DRNA_RNA002,
+            DrnaChemistry::Rna004 => &ONT_DRNA_RNA004,
+        },
         (ReadMode::OntCdna, _) => &ONT_CDNA,
         (ReadMode::Hifi, _) => &HIFI,
     }
@@ -144,7 +162,7 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
     mate2: bool,
     len: usize,
 ) -> Vec<u8> {
-    let p = profile_for(cfg.read_mode, mate2);
+    let p = profile_for(cfg, mate2);
     let binned = cfg.quality_binning && cfg.read_mode == ReadMode::Sr;
     let read_effect = p.read_var.sqrt() * sample_std_normal(rng);
     let within_sd = (1.0 - p.read_var).max(0.0).sqrt();
@@ -193,5 +211,21 @@ mod tests {
         let binned = sample_quality_track(&mut rng, &cfg, true, 250);
         assert!(binned.iter().all(|q| [35, 45, 56, 70].contains(q)));
         assert!((phred_error_prob(b'+') - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn drna_chemistry_selects_quality_profile() {
+        let mean_q = |chem| {
+            let mut cfg = SimConfig::for_mode(ReadMode::OntDrna);
+            cfg.set_drna_chemistry(chem);
+            let mut rng = ChaCha8Rng::seed_from_u64(11);
+            let qs: Vec<f64> = (0..200)
+                .flat_map(|_| sample_quality_track(&mut rng, &cfg, false, 500))
+                .map(|q| f64::from(q - 33))
+                .collect();
+            qs.iter().sum::<f64>() / usize_to_f64(qs.len())
+        };
+        // RNA004 HAC (median Q27) is markedly better than RNA002 (median Q16).
+        assert!(mean_q(DrnaChemistry::Rna004) > mean_q(DrnaChemistry::Rna002) + 5.0);
     }
 }

@@ -27,3 +27,34 @@ sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 bytes = 0
 license = "CC0-1.0 (NIST Public Domain)"
 citation = "Wagner et al., Cell Genomics 2022 (doi:10.1016/j.xgen.2022.100219)"
+
+# Platform fits (v0.2): only the first 200k reads of each run are streamed
+# (`scripts/cluster/fit_platforms.sh`: `curl | samtools fastq -T '*' | head | gzip -n`);
+# sha256/bytes are of the derived subset FASTQ.gz, the url is the full source run.
+
+[[datasets]]
+id = "ont_open_data_hg002_rna004_polya1_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: HG002 poly(A) direct RNA, SQK-RNA004, Dorado HAC basecalls; first 200k reads (rna004.fq.gz). Fits the ont-drna rna004 quality/error/length model."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/HG002/RNA004/HG002_RNA004_PolyA_1/HG002_RNA004_PolyA_1.bam"
+sha256 = "7ea4eade0ae1383a37c4a263d853b705c2c194cbfbd2478fe354cb6ec18a9de3"
+bytes = 378736113
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_hg002_flnc_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, HG002 (DATA-Revio-HG002-1/2-FLNC/flnc.bam); first 200k FLNC reads (kinnex_flnc.fq.gz). Fits the hifi quality/error/length model."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-HG002-1/2-FLNC/flnc.bam"
+sha256 = "c8c130dffcec6d402a103730229808b010c49c10684e19f11364bcf395baf6d9"
+bytes = 306124457
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA HG002 Revio dataset (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_hg002_sreads_subset200k"
+description = "Same run, segmented S-reads before primer/poly(A) removal (1-Sreads/segmented.bam); first 200k reads (kinnex_sreads.fq.gz). Measures residual array artifacts (supplementary alignments, internal poly(A))."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-HG002-1/1-Sreads/segmented.bam"
+sha256 = "5245576183bf1c454e3e4cbaa6bc9bb9e46d979525c4b6aafeea6c5636958fd2"
+bytes = 304945896
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA HG002 Revio dataset (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"

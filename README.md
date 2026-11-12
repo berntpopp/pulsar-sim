@@ -14,9 +14,9 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | Platform (`--mode`) | Library options | Error / quality model (fitted on real data, `results/H4_realism.md`) |
 |---|---|---|
 | `sr` Illumina PE / SE (`--single`), 2x75–2x250 | `--strandedness reverse` (dUTP, default, 1% antisense leakage) / `forward` / `unstranded`; LogNormal inserts; adapter + poly-G read-through when insert < read | per-cycle Markov quality (R1/R2), quality-calibrated substitutions, optional NovaSeq Q-binning |
-| `ont-drna` | sense, 3'-anchored with 5' truncation, `U` alphabet | SG-NEx dRNA spectrum, homopolymer deletions, internal-adapter chimeras |
+| `ont-drna` | sense, 3'-anchored with 5' truncation, `U` alphabet; `--drna-chemistry rna004` (default) / `rna002` | RNA004: ONT open-data HG002 spectrum + quality; RNA002: SG-NEx; homopolymer deletions, internal-adapter chimeras |
 | `ont-cdna` | unstranded (50/50), internal priming at A-rich stretches | SG-NEx cDNA spectrum, ligation chimeras |
-| `hifi` (Iso-Seq / Kinnex) | sense FLNC | homopolymer-indel HiFi errors, Kinnex unsplit / truncated-array artifacts |
+| `hifi` (Iso-Seq / Kinnex) | sense FLNC | PacBio Kinnex Revio HG002 FLNC spectrum + binned quality, homopolymer deletions, 2.1% chimeras; truncated-array rate opt-in |
 
 - **Streaming engine:** bounded memory (~200 MB synthetic, 8.1 GB on GRCh38 + GENCODE v46 + HG002), byte-identical output for any `--threads`, spec-conformant BGZF `truth.bam` (`samtools quickcheck`-clean), parallel BGZF `--gzip` FASTQ, optional `truth.sam` (`--no-sam`), per-file SHA-256 in `truth.prov.json`.
 - **Throughput:** ~200k read pairs/s with BAM + FASTQ.gz on 16 threads (synthetic); 1M stranded pairs on the whole human genome in 61 s (`results/H6_whole_genome_scaling.md`).

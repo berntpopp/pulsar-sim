@@ -8,9 +8,9 @@ use std::process::ExitCode;
 
 use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
-    CohortDesign, ObservedDistributions, ReadMode, RunPlan, ScenarioPreset, SimConfig, SimError,
-    Strandedness, TpmTable, build_synthetic_reference, compare_distributions, format_cigar,
-    learn_profile_from_alignments, plan_cohort, plan_run, simulate_run,
+    CohortDesign, DrnaChemistry, ObservedDistributions, ReadMode, RunPlan, ScenarioPreset,
+    SimConfig, SimError, Strandedness, TpmTable, build_synthetic_reference, compare_distributions,
+    format_cigar, learn_profile_from_alignments, plan_cohort, plan_run, simulate_run,
 };
 use sim_io::{
     io_err, load_cohort_design, load_config_file, load_events_file, load_external_reference,
@@ -179,6 +179,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--internal-priming-rate" => {
                 cfg.internal_priming_rate = parse_num(val, "--internal-priming-rate")?;
             }
+            "--drna-chemistry" => cfg.set_drna_chemistry(DrnaChemistry::parse_str(val)?),
             "--kinnex-truncation-rate" => {
                 cfg.kinnex_truncation_rate = parse_num(val, "--kinnex-truncation-rate")?;
             }
