@@ -38,7 +38,7 @@ pub(crate) fn pseudoexon_interval(spec: &EventSpec, parent: &Transcript) -> Resu
             )
         })?;
     let mid = usize::midpoint(s, e);
-    // 79 bp (not a multiple of 3): frameshifting TIMMDC1-like pseudoexon.
+    // 79 bp (not a multiple of 3): a frameshifting pseudoexon.
     Ok(Exon {
         start_0b: mid - 39,
         end_0b: mid + 40,

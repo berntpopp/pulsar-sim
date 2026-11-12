@@ -134,7 +134,6 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
             Strand::Plus
         };
         let (gene_id, tx_id) = extract_gtf_ids(cols[8]);
-        let w = isoform_weight(cols[8]);
         let exon = Exon {
             start_0b: start_1b.saturating_sub(1),
             end_0b: end_1b,
@@ -143,6 +142,7 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
             txs[i].exons.push(exon);
         } else {
             by_id.insert(tx_id.clone(), txs.len());
+            let w = isoform_weight(cols[8]);
             txs.push(Transcript {
                 tx_id,
                 gene_id,
