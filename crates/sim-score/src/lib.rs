@@ -302,11 +302,7 @@ fn cigar_indel_recall(truth_alns: &[TruthAlignment], mapped_cand: &AlnMap<'_>) -
             let c_indels = extract_cigar_indels(c.pos_0b, &c.cigar);
             matched += t_indels
                 .iter()
-                .filter(|(t_ins, t_pos)| {
-                    c_indels
-                        .iter()
-                        .any(|(c_ins, c_pos)| c_ins == t_ins && c_pos.abs_diff(*t_pos) <= 10)
-                })
+                .filter(|t| c_indels.iter().any(|c| same_indel_event(t, c)))
                 .count();
         }
     }
@@ -317,17 +313,34 @@ fn cigar_indel_recall(truth_alns: &[TruthAlignment], mapped_cand: &AlnMap<'_>) -
     }
 }
 
-fn extract_cigar_indels(pos_0b: usize, ops: &[CigarOp]) -> Vec<(bool, usize)> {
-    let (mut curr, mut out) = (pos_0b, Vec::new());
+/// One CIGAR indel: `(is_insertion, ref_pos_0b, length, read_offset)`.
+type CigarIndel = (bool, usize, usize, usize);
+
+/// Same indel type and either within `+-10 bp`, or the same-length event shifted along the same
+/// alignment diagonals (`delta ref == delta read`) — e.g. a homopolymer/tandem-repeat indel placed
+/// at another equivalent offset. Reference-free, so representation-invariant for any repeat length.
+fn same_indel_event(t: &CigarIndel, c: &CigarIndel) -> bool {
+    t.0 == c.0 && (c.1.abs_diff(t.1) <= 10 || (c.2 == t.2 && c.1 + t.3 == t.1 + c.3))
+}
+
+fn extract_cigar_indels(pos_0b: usize, ops: &[CigarOp]) -> Vec<CigarIndel> {
+    let (mut curr, mut q, mut out) = (pos_0b, 0, Vec::new());
     for &op in ops {
         match op {
-            CigarOp::M(n) | CigarOp::N(n) => curr += n,
-            CigarOp::I(_) => out.push((true, curr)),
+            CigarOp::M(n) => {
+                curr += n;
+                q += n;
+            }
+            CigarOp::N(n) => curr += n,
+            CigarOp::I(n) => {
+                out.push((true, curr, n, q));
+                q += n;
+            }
             CigarOp::D(n) => {
-                out.push((false, curr));
+                out.push((false, curr, n, q));
                 curr += n;
             }
-            CigarOp::S(_) => {}
+            CigarOp::S(n) => q += n,
         }
     }
     out
@@ -614,5 +627,38 @@ pub(crate) fn f1_from_pr(p: f64, r: f64) -> f64 {
         0.0
     } else {
         2.0 * p * r / (p + r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CigarOp, extract_cigar_indels, same_indel_event};
+
+    #[test]
+    fn repeat_shifted_indel_counts_as_recovered() {
+        // Truth: 2 bp deletion after 50 read bases; candidate places it 20 bp right in the repeat.
+        let t = extract_cigar_indels(100, &[CigarOp::M(50), CigarOp::D(2), CigarOp::M(100)]);
+        let c = extract_cigar_indels(
+            105,
+            &[CigarOp::S(5), CigarOp::M(65), CigarOp::D(2), CigarOp::M(80)],
+        );
+        assert_eq!((t[0], c[0]), ((false, 150, 2, 50), (false, 170, 2, 70)));
+        assert!(same_indel_event(&t[0], &c[0]));
+        assert!(
+            !same_indel_event(&t[0], &(false, 170, 3, 70)),
+            "length differs"
+        );
+        assert!(
+            !same_indel_event(&t[0], &(false, 170, 2, 50)),
+            "different diagonal"
+        );
+        assert!(
+            !same_indel_event(&t[0], &(true, 150, 2, 50)),
+            "type differs"
+        );
+        assert!(
+            same_indel_event(&t[0], &(false, 158, 5, 9)),
+            "legacy +-10 bp window kept"
+        );
     }
 }
