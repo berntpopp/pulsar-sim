@@ -44,6 +44,7 @@ run() {
   run sr_single sr --single; echo ,
   run sr_2x250 sr --read-len 250 --frag-mean 500 --frag-sd 80; echo ,
   run ont_drna ont-drna; echo ,
+  run ont_drna_rna002 ont-drna --drna-chemistry rna002; echo ,
   run ont_cdna ont-cdna; echo ,
   run hifi hifi
   echo "}}"
