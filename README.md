@@ -65,7 +65,7 @@ Parameters per kind: `intron_retention {intron, psi}`, `alt_ss {intron, site = "
 `pseudoexon {start, end, haplotype, psi, nmd_escape, pos?, alt?}`, `sqtl {tx, psi_h1, psi_h2}`,
 `allelic_imbalance {aaf, haplotype}`, `monoallelic {haplotype = silenced, leak?}`,
 `readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`.
-Real clinical example: `presets/clinical_deep_intronic.toml` (TIMMDC1 c.596+2146A>G donor-gain pseudoexon on GRCh38 + GENCODE v46, coordinates derived from the reference sequence).
+Real clinical example: `presets/clinical_deep_intronic.toml` (TIMMDC1 c.596+2146A>G, an 80 bp cryptic pseudoexon at chr3:119515860-119515939 on GRCh38 + GENCODE v46, checked against Ensembl, the reference motifs and SpliceAI).
 Truth: `truth_events.tsv` (expected vs observed haplotype molecule counts), `truth_dog.tsv`,
 chimera junctions in `truth_junctions.tsv` (`event_kind = readthrough_chimera`), causal variants in
 `truth_variants.vcf` (`ID` / `INFO/EVENT`).
