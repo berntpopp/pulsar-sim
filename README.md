@@ -18,7 +18,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | `ont-cdna` | unstranded (50/50), internal priming at A-rich stretches | SG-NEx cDNA spectrum, ligation chimeras |
 | `hifi` (Iso-Seq / Kinnex) | sense FLNC | PacBio Kinnex Revio HG002 FLNC spectrum + binned quality, homopolymer deletions, 2.1% chimeras; truncated-array rate opt-in |
 
-Configs saved before the RNA004 default have no `drna_chemistry` key and now load as `rna004`; add `drna_chemistry = "rna002"` to reproduce an old dRNA run. With a GENCODE GTF, isoforms are weighted from its tags: `Ensembl_canonical` 10×, `retained_intron` 0.3×, and non-poly(A) small-RNA genes 0.01×. An `--expression-tsv` table overrides these weights.
+Configs saved before the RNA004 default have no `drna_chemistry` key and now load as `rna004`; add `drna_chemistry = "rna002"` to reproduce an old dRNA run. With a GENCODE GTF, isoforms are weighted from its tags: `Ensembl_canonical` 10×, `retained_intron` 0.3×, and non-poly(A) small-RNA genes 0.01×. Transcript-level rows in `--expression-tsv` override them; gene-level rows keep them for the split between isoforms.
 
 - **Streaming engine:** bounded memory (~200 MB synthetic, 8.1 GB on GRCh38 + GENCODE v46 + HG002), byte-identical output for any `--threads`, spec-conformant BGZF `truth.bam` (`samtools quickcheck`-clean), parallel BGZF `--gzip` FASTQ, optional `truth.sam` (`--no-sam`), per-file SHA-256 in `truth.prov.json`.
 - **Throughput:** ~200k read pairs/s with BAM + FASTQ.gz on 16 threads (synthetic); 1M stranded pairs on the whole human genome in 61 s (`results/H6_whole_genome_scaling.md`).
