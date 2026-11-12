@@ -1,11 +1,14 @@
 //! `sim-score` — Truth-vs-alignment and variant/phasing/splicing evaluator for `pulsar-sim`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod cohort_score;
 mod junction_score;
+mod junction_set;
 mod perturb;
+
+use junction_set::{eval_junctions, eval_read_junctions};
 
 pub use cohort_score::{
     CallFormat, CountAgreement, CountScore, OutlierScore, score_counts, score_outliers,
@@ -138,7 +141,7 @@ pub fn score_bundle(
     }
 }
 
-type AlnMap<'a> = HashMap<(&'a str, u16), &'a TruthAlignment>;
+pub(crate) type AlnMap<'a> = HashMap<(&'a str, u16), &'a TruthAlignment>;
 type VarsByChrom<'a> = HashMap<&'a str, Vec<&'a PhasedVariant>>;
 
 fn build_mapped_lookup(alns: &[TruthAlignment]) -> AlnMap<'_> {
@@ -239,37 +242,6 @@ fn expand_cigar_steps(pos_0b: usize, ops: &[CigarOp]) -> (Vec<(char, usize)>, us
     (steps, del_bases, ins_bases)
 }
 
-fn eval_junctions(truth: &[TruthAlignment], cand: &[TruthAlignment]) -> (f64, f64) {
-    let (t_juncs, c_juncs) = (unique_introns(truth), unique_introns(cand));
-    if t_juncs.is_empty() && c_juncs.is_empty() {
-        return (1.0, 1.0);
-    }
-    (
-        match_junction_f1(&t_juncs, &c_juncs, 0),
-        match_junction_f1(&t_juncs, &c_juncs, 10),
-    )
-}
-
-/// Minimum read support for a junction to enter the junction-set F1 (single noisy long reads
-/// otherwise dominate precision; LRGASP-style evaluations also threshold support).
-const MIN_JUNCTION_SUPPORT: usize = 2;
-
-fn unique_introns(alns: &[TruthAlignment]) -> Vec<(String, usize, usize)> {
-    let mut counts: HashMap<(String, usize, usize), usize> = HashMap::new();
-    for a in alns.iter().filter(|a| a.flag & 0x904 == 0) {
-        for (s, e) in extract_cigar_introns(a.pos_0b, &a.cigar) {
-            *counts.entry((a.chrom.clone(), s, e)).or_default() += 1;
-        }
-    }
-    let mut out: Vec<_> = counts
-        .into_iter()
-        .filter(|&(_, n)| n >= MIN_JUNCTION_SUPPORT)
-        .map(|(k, _)| k)
-        .collect();
-    out.sort();
-    out
-}
-
 /// Correct locus: same chromosome and start within 5 bp, or reference intervals overlapping by
 /// at least half of the truth span (long reads whose noisy ends an aligner soft-clips).
 fn same_locus(t: &TruthAlignment, c: &TruthAlignment) -> bool {
@@ -287,57 +259,6 @@ fn same_locus(t: &TruthAlignment, c: &TruthAlignment) -> bool {
     2 * overlap >= t_end - t.pos_0b
 }
 
-fn eval_read_junctions(truth: &[TruthAlignment], mapped_cand: &AlnMap<'_>) -> (f64, f64) {
-    let (mut t_hit, mut t_all, mut c_hit, mut c_all) = (0usize, 0usize, 0usize, 0usize);
-    for t in truth {
-        let t_int = extract_cigar_introns(t.pos_0b, &t.cigar);
-        let c_int = mapped_cand
-            .get(&(t.qname.as_str(), t.flag & 0xC0))
-            .filter(|c| c.chrom == t.chrom)
-            .map(|c| extract_cigar_introns(c.pos_0b, &c.cigar))
-            .unwrap_or_default();
-        t_all += t_int.len();
-        c_all += c_int.len();
-        t_hit += t_int.iter().filter(|i| c_int.contains(i)).count();
-        c_hit += c_int.iter().filter(|i| t_int.contains(i)).count();
-    }
-    let ratio = |a: usize, b: usize| {
-        if b == 0 {
-            1.0
-        } else {
-            usize_to_f64(a) / usize_to_f64(b)
-        }
-    };
-    (ratio(t_hit, t_all), ratio(c_hit, c_all))
-}
-
-fn match_junction_f1(
-    truth: &[(String, usize, usize)],
-    cand: &[(String, usize, usize)],
-    tol: usize,
-) -> f64 {
-    let matched_truth = count_matched_introns(truth, cand, tol);
-    let matched_cand = count_matched_introns(cand, truth, tol);
-    f1_from_pr(
-        usize_to_f64(matched_cand) / usize_to_f64(cand.len().max(1)),
-        usize_to_f64(matched_truth) / usize_to_f64(truth.len().max(1)),
-    )
-}
-
-fn count_matched_introns(
-    src: &[(String, usize, usize)],
-    target: &[(String, usize, usize)],
-    tol: usize,
-) -> usize {
-    src.iter()
-        .filter(|(sc, ss, se)| {
-            target
-                .iter()
-                .any(|(tc, ts, te)| tc == sc && ts.abs_diff(*ss) <= tol && te.abs_diff(*se) <= tol)
-        })
-        .count()
-}
-
 fn eval_variants(truth_vars: &[PhasedVariant], cand_vars: &[PhasedVariant]) -> (f64, f64) {
     let t_snps: Vec<&PhasedVariant> = truth_vars.iter().filter(|v| v.is_snv()).collect();
     let c_snps: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| v.is_snv()).collect();
@@ -353,14 +274,13 @@ fn variant_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
     if truth.is_empty() && cand.is_empty() {
         return 1.0;
     }
+    let truth_set: HashSet<(&str, usize, &[u8], &[u8])> = truth
+        .iter()
+        .map(|t| (t.chrom.as_str(), t.pos_0b, &*t.ref_bases, &*t.alt_bases))
+        .collect();
     let tp = cand
         .iter()
-        .filter(|c| {
-            truth.iter().any(|t| {
-                (t.chrom.as_str(), t.pos_0b, &t.ref_bases, &t.alt_bases)
-                    == (c.chrom.as_str(), c.pos_0b, &c.ref_bases, &c.alt_bases)
-            })
-        })
+        .filter(|c| truth_set.contains(&(c.chrom.as_str(), c.pos_0b, &*c.ref_bases, &*c.alt_bases)))
         .count();
     f1_from_pr(
         usize_to_f64(tp) / usize_to_f64(cand.len().max(1)),
@@ -417,13 +337,13 @@ fn eval_editing_fpr(sites: &[RnaEditingSite], cand_vars: &[PhasedVariant]) -> f6
     if sites.is_empty() {
         return 0.0;
     }
+    let called: HashSet<(&str, usize)> = cand_vars
+        .iter()
+        .map(|v| (v.chrom.as_str(), v.pos_0b))
+        .collect();
     let fp = sites
         .iter()
-        .filter(|s| {
-            cand_vars
-                .iter()
-                .any(|v| v.chrom == s.chrom && v.pos_0b == s.pos_0b)
-        })
+        .filter(|s| called.contains(&(s.chrom.as_str(), s.pos_0b)))
         .count();
     usize_to_f64(fp) / usize_to_f64(sites.len())
 }
@@ -436,7 +356,7 @@ fn eval_phasing(
 ) -> (f64, usize) {
     let has_explicit_hp2 = cand.iter().any(|a| a.hp == 2);
     let mut concordant_vec = Vec::new();
-    let mut block_spans: Vec<(u32, usize, usize)> = Vec::new();
+    let mut block_spans: HashMap<u32, (usize, usize)> = HashMap::new();
 
     for t in truth {
         if let Some(&c) = cand_map.get(&(t.qname.as_str(), t.flag & 0xC0)) {
@@ -445,12 +365,11 @@ fn eval_phasing(
             if c_hp != 0 {
                 concordant_vec.push((t.ps, c_hp == t.hp));
             }
-            if let Some(b) = block_spans.iter_mut().find(|b| b.0 == c_ps) {
-                b.1 = b.1.min(c.pos_0b);
-                b.2 = b.2.max(c.pos_0b + c.seq.len());
-            } else {
-                block_spans.push((c_ps, c.pos_0b, c.pos_0b + c.seq.len()));
-            }
+            let b = block_spans
+                .entry(c_ps)
+                .or_insert((c.pos_0b, c.pos_0b + c.seq.len()));
+            b.0 = b.0.min(c.pos_0b);
+            b.1 = b.1.max(c.pos_0b + c.seq.len());
         }
     }
     let (mut switches, mut transitions) = (0usize, 0usize);
@@ -463,7 +382,12 @@ fn eval_phasing(
         }
     }
     let switch_err = usize_to_f64(switches) / usize_to_f64(transitions.max(1));
-    (switch_err, compute_block_n50(block_spans))
+    let mut spans: Vec<(u32, usize, usize)> = block_spans
+        .into_iter()
+        .map(|(ps, (a, b))| (ps, a, b))
+        .collect();
+    spans.sort_unstable();
+    (switch_err, compute_block_n50(spans))
 }
 
 fn compute_block_n50(block_spans: Vec<(u32, usize, usize)>) -> usize {
@@ -655,18 +579,21 @@ fn eval_asj_f1_internal(
     asj_truth: &[sim_core::AsjTruth],
     phased_introns: &[(&str, usize, usize, u8)],
 ) -> f64 {
+    let mut counts: HashMap<(&str, usize, usize), (usize, usize)> = HashMap::new();
+    for &(chr, s, e, hp) in phased_introns {
+        let c = counts.entry((chr, s, e)).or_default();
+        if hp == 1 {
+            c.0 += 1;
+        } else if hp == 2 {
+            c.1 += 1;
+        }
+    }
     let (mut tp, mut cand_sum, mut truth_sum) = (0usize, 0usize, 0usize);
     for row in asj_truth {
-        let (mut h1, mut h2) = (0usize, 0usize);
-        for &(chr, s, e, hp) in phased_introns {
-            if chr == row.chrom && s == row.intron_start_0b && e == row.intron_end_0b {
-                if hp == 1 {
-                    h1 += 1;
-                } else if hp == 2 {
-                    h2 += 1;
-                }
-            }
-        }
+        let (h1, h2) = counts
+            .get(&(row.chrom.as_str(), row.intron_start_0b, row.intron_end_0b))
+            .copied()
+            .unwrap_or_default();
         let direct = h1.min(row.h1_reads) + h2.min(row.h2_reads);
         let flipped = h2.min(row.h1_reads) + h1.min(row.h2_reads);
         tp += direct.max(flipped);
@@ -682,7 +609,7 @@ fn eval_asj_f1_internal(
     )
 }
 
-fn f1_from_pr(p: f64, r: f64) -> f64 {
+pub(crate) fn f1_from_pr(p: f64, r: f64) -> f64 {
     if p + r <= 1e-12 {
         0.0
     } else {
