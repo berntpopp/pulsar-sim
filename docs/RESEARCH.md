@@ -144,3 +144,17 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 - **Per-read error spread:** Beta or logit-normal per-read error priors for ONT, and ZMW-pass-dependent error for HiFi; extra error at homopolymers of 4 nt or more and at DRACH motifs. Not done; the simulator already applies a per-read error scale.
 - **Quality scores:** snap HiFi qualities to Revio's discrete Phred bins, and drive RNA004 qualities with an AR(1) process (ρ ≈ 0.7) plus 25 nt end drops. Not done.
 - **Benchmark pitfalls it named:** dropping diploid HG002 variants, which hides paralog and HLA mismapping (our H5–H8 runs use the HG002 VCF); simulating mRNA only, without pre-mRNA, poly(A) or Kinnex concatemers (the simulator already models pre-mRNA, poly(A) and chimeras); and comparing indel junctions without normalising them (the H8 scorer is now shift-invariant).
+
+## 6. Comparison with `tralala-sim` (2026-11-12)
+
+`../tralala-sim` (same author, Rust, pre-release v0.1) simulates diploid tandem-repeat haplotypes from data-only locus packs and hands each haplotype to a read simulator through TOML command adapters (PBSIM3, ReSeq2, NanoSim) or a built-in `native_basic` one. It is a DNA/WGS tool; `pulsar-sim` is a transcriptome tool with its own clean-room error models. Compared design by design:
+
+| Area | tralala-sim | pulsar-sim | Decision |
+|---|---|---|---|
+| Read models | external simulators via argv templates; a determinism class (`exact` / `sorted_exact` / `none`) is recorded per adapter | native Rust models fitted on public runs (H4/H4b) | keep native: external GPL simulators stay black-box oracles (clean room, one static binary, ~200K pairs/s) |
+| Provenance fingerprint | covers config (key-order invariant) **and input/model file content** (G18) | config TOML hash and streamed output hashes, but inputs only by path | **adopted:** `truth.prov.json` now has `input_sha256` for FASTA, GTF, VCF and expression table |
+| Determinism | `threads=1` vs `8` byte-identical, double-run identical | same (H2 test `multithreaded_simulation_is_bitwise_deterministic_h2`, cohort test) | already equivalent |
+| Golden regressions | golden parity files (G1–G16) and blessed argv fixtures (`TRALALA_BLESS=1`) | statistical gates (H4–H10) but no byte-level golden for a small run | open: add one blessed golden hash for a tiny synthetic run so unintended model changes show up in `check.sh` |
+| Truth formats | `truth.vcf` + catalogues for ExpansionHunter/TRGT/LongTR/straglr/strkit | truth BAM/SAM, VCF, junction/event/ASE/outlier/DE TSVs | equivalent in spirit; formats differ by domain |
+| Packaging | static musl binary, container, CITATION.cff, bioconda draft, one ADR per dependency | none of these | open maturity item (release work, no model impact) |
+| Repeat loci | Markov-chain repeat units conditioned on exact length | not modelled | idea: repeat expansions that act through RNA (DMPK 3' UTR CTG, C9orf72 intronic G4C2 retention, FGF14 GAA) could take tralala haplotypes as the template for transcription; deferred until PULSAR has a repeat-aware track |

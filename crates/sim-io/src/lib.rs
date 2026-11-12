@@ -54,6 +54,10 @@ pub struct ProvenanceManifest {
     pub config_sha256: String,
     /// Hex-encoded SHA-256 digest of every streamed output file (`file_name -> sha256`).
     pub output_sha256: BTreeMap<String, String>,
+    /// SHA-256 of each input file by config field (`fasta_path`, `gtf_path`, ...): the config hash
+    /// only covers paths, so a changed file behind the same path must still change provenance.
+    #[serde(default)]
+    pub input_sha256: BTreeMap<String, String>,
     /// Total simulated RNA molecules.
     pub read_count: usize,
     /// Total emitted SAM alignment records.
@@ -230,6 +234,7 @@ fn write_sidecars(
         scenario: cfg.scenario.map(|s| String::from(s.as_str())),
         config_sha256: cfg.config_sha256()?,
         output_sha256,
+        input_sha256: writer::input_sha256(cfg)?,
         read_count: cfg.read_count,
         alignment_count,
     };
