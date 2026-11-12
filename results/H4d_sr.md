@@ -1,5 +1,6 @@
 # H4d — `sr` structural realism by mechanism (leave-one-out over four Geuvadis runs)
 
+- **Update (C4, `51e7104`):** the `mismatches_per_read` regression is fixed: 4/4 in `model` and `full` (was 3/4); no metric lost a cell. See the C4 section at the end.
 - **Verdict:** C1 (per-cycle quality) **ACCEPTED**, C2 (homopolymer slippage + fixed-cycle mates) **ACCEPTED**, C3 (LOO expression table as the `sr` validation harness) **REJECTED** by its pre-registered gate (TLEN `D_KS` wins only 1/4 folds). H4b-gate passes over 11 metrics x 4 held-out runs: `base` 19/44, `model` (C1+C2) 29/44, `full` (C1+C2+C3) 33/44.
 - **Pre-registration:** `experiments/HYPOTHESES.md` H4d, committed in `d83fe69` before any run; amended in `205b330` before any LOO result (fixed-cycle mates; first submission cancelled during its build).
 - **Code under test:** `205b330` (branch `fix/sr-structure`); baseline `1d1edb3` (`v0.2-maturity`). Each fold patches a scratch copy with constants fitted on the other three runs.
@@ -59,7 +60,7 @@ Simulation per arm: chrX subset, 4000 pairs, `--read-len 75 --frag-mean 185 --fr
 2. **C2 PASS.** `full` beats `expr` on 4/4 folds; mean `JSD` 0.0250 -> 0.0183. Gate cells 2/4 -> 3/4 (0/4 at baseline). `read_length_bp` 0/4 -> 4/4.
 3. **C3 FAIL.** `spliced_read` 4/4 and `junction_motif` 4/4 (0/4 -> 4/4 gate cells), but `unspliced_tlen_bp` wins `D_KS` on only 1/4 folds (`W_1` improves on 4/4). Not adopted as the harness; recorded as evidence that the spliced and motif gaps come from the expression draw.
 
-## What got worse
+## What got worse (at `205b330`; fixed by C4 below)
 
 - `mismatches_per_read`: `JSD` 0.002-0.005 -> 0.007-0.022; ERR188454 now fails (4/4 -> 3/4). Cause: `sr` substitutions are drawn from the emitted quality, and C1 now reproduces the real Q2 tails, which give `p = 0.63` per base. In real HiSeq data Q2 is a "do not trust" marker (read-segment quality control), not a calibrated error rate. The fix is to draw substitutions for Q2 bases at a measured rate. That is not done here.
 
@@ -69,3 +70,20 @@ Simulation per arm: chrX subset, 4000 pairs, `--read-len 75 --frag-mean 185 --fr
 - First/last-cycle quality on ERR188383 and ERR204916: 0.01-0.03 above the floor.
 - `indel_length_class` on ERR188454 (0.032 vs floor 0.020). The length law was not changed (H4b rejected a refit).
 - Committed constants are fitted on all four runs. Every number above comes from fold builds that never saw the held-out run.
+
+## Amendment 2: C4 measured low-quality substitution rate (`51e7104`)
+
+- **Measurement** (`h4d_sr.py qerr`, STAR-aligned M bases only; germline sites with >= 2 mismatching reads and >= 20% of covering reads **excluded**, 86-101 sites per run): Q2 mismatch rate 0.141 / 0.171 / 0.170 / 0.092 (ERR188383 / 428 / 454 / 204916), Q3-Q10 0.114 / 0.114 / 0.091 / 0.152. Phred gives 0.63 at Q2. Q5-Q10 measured individually lie near Phred (0.06-0.22), so one pooled Q3-Q10 rate is used. Caveat: bases STAR soft-clipped are not counted, so low-quality tail rates are a lower bound.
+- **Change:** `sr` substitutions at Q <= 2 and Q3-Q10 are drawn at the pooled measured rates (`SR_LOW_Q_ERR`, 0.1436 / 0.1177 on all four runs). Q11+ stays Phred. LOO folds refit on three runs (Q2 0.135-0.161, Q3-Q10 0.106-0.127).
+- **Command:** `H4D_OUT=$SCRATCH/h4d_sr_c4 sbatch -p short -c 8 --mem 16G -t 3:00:00 --exclude=hpc-cpu-43 scripts/cluster/h4d_loo.sh` (job 31127629, seeds 42/43/44), `python3 -I scripts/cluster/h4d_table.py results/raw/H4d_c4 > results/raw/H4d_c4_table.md`.
+
+| Held-out | `mismatches_per_read` `full` before (`205b330`) | after (`51e7104`) | Floor |
+|---|---:|---:|---:|
+| ERR188383 | 0.0182 | 0.0030 P | 0.0017 |
+| ERR188428 | 0.0190 | 0.0063 P | 0.0019 |
+| ERR188454 | 0.0218 (fail) | 0.0059 P | 0.0028 |
+| ERR204916 | 0.0072 | 0.0047 P | 0.0048 |
+
+- **Gate PASS:** `mismatches_per_read` 4/4 in `model` and `full`. Every other metric keeps its pass count (`full`: 4,3,2,2,4,0,3,4,4,4 over the order of the table above). Mean distances are within seed noise: largest change `indel_length_class` `full` 0.0183 -> 0.0198 (tolerance 0.002). C2's fold wins drop from 4/4 to 3/4, still at its gate.
+- H4b-gate passes over 44 cells: `base` 19, `model` 30, `full` 34.
+- **Fixed-read-length test on the old code:** `sr_indels_shift_the_read_but_keep_its_cycle_count` added to the `8c70d0d` tree fails (`all(|a| a.seq.len() == 100)`), and passes from `205b330` on.
