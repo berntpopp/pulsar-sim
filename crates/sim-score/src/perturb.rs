@@ -129,7 +129,10 @@ mod tests {
             &perturb_shift_junction(&b.alignments),
             Some(&b.variants),
         );
-        assert!(p_junc.junction_f1_0bp < 1.0 && (p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
+        // One read's +4 bp shift is a single-read junction: filtered from the set F1 (min support 2),
+        // penalised by the per-read junction metrics.
+        assert!(p_junc.read_junction_recall_0bp < 1.0 && p_junc.read_junction_precision_0bp < 1.0);
+        assert!((p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
 
         let p_indel = score_bundle(&b, &perturb_drop_indel(&b.alignments), Some(&b.variants));
         assert!(
