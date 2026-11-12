@@ -183,3 +183,14 @@ Still failing:
 - RNA004 spliced fraction.
 
 Gate: **FAIL**.
+
+### Update: GENCODE-aware isoform weights
+
+The GTF parser now weights isoforms from GENCODE attributes. `Ensembl_canonical` isoforms get 10×, `retained_intron` isoforms 0.3×, and non-poly(A) small-RNA genes (snoRNA, snRNA, miRNA, misc_RNA and similar) 0.01×; those small-RNA genes also have their gene TPM depleted. GTFs without these tags are unchanged. The idea is the top-ranked fix from a Gemini 4 Carbon (High) brainstorm run through the `agy` CLI, recorded in `docs/RESEARCH.md`.
+
+| Mode | Passed before | Passed now | Read-length median (sim / real) | Spliced fraction (sim / real) |
+|---|---:|---:|---|---|
+| `ont-drna` (RNA004) | 3/10 | **4/10** | 599 → 836 / 1041 bp | 0.54 → 0.60 / 0.73 (now PASS) |
+| `hifi` (Kinnex FLNC) | 5/10 | 5/10 | 767 → 1071 / 1856 bp | 0.66 → 0.74 / 0.80 |
+
+Read length still fails on both platforms. The HiFi gap is consistent with Kinnex cDNA size selection, which the simulator does not model. Gate: **FAIL**.

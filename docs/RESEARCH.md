@@ -134,3 +134,13 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 
 - All GPL-2.0 / GPL-3.0 simulators (`RSEM`, `ART`, `art_modern`, `BEERS2`, `CAMPAREE`, `ASimulatoR`, `splice_sim`, `NanoSim`/`Trans-NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, `AsaruSim`) were audited strictly via their published papers and mathematical equations. **Zero lines of GPL/LGPL source code were copied, ported, or translated.**
 - All `pulsar-sim` code is original clean-room Rust under `MIT OR Apache-2.0`, enforced via `cargo deny check`.
+
+### Gemini 4 Carbon brainstorm on long-read realism (2026-11-12, `agy` CLI)
+
+`agy --sandbox --model "Gemini 4 Carbon (High)" -p "<H4 failure summary>"` was run from an empty directory with no tools; the answer came from the model's own knowledge. Its ranked suggestions, and what we did with each:
+
+- **Read length and spliced fraction:** restrict to poly(A)+ biotypes, give about 80% of each gene's TPM to its MANE/canonical isoform, and down-weight `retained_intron` isoforms. Implemented as GENCODE isoform weights in the GTF parser; see H4 in `results/H4_realism.md`.
+- **Kinnex short-insert cutoff** below about 400 bp, and an RNA004 3′-anchored truncation hazard of about 0.0004 per bp. Not done.
+- **Per-read error spread:** Beta or logit-normal per-read error priors for ONT, and ZMW-pass-dependent error for HiFi; extra error at homopolymers of 4 nt or more and at DRACH motifs. Not done; the simulator already applies a per-read error scale.
+- **Quality scores:** snap HiFi qualities to Revio's discrete Phred bins, and drive RNA004 qualities with an AR(1) process (ρ ≈ 0.7) plus 25 nt end drops. Not done.
+- **Benchmark pitfalls it named:** dropping diploid HG002 variants, which hides paralog and HLA mismapping (our H5–H8 runs use the HG002 VCF); simulating mRNA only, without pre-mRNA, poly(A) or Kinnex concatemers (the simulator already models pre-mRNA, poly(A) and chimeras); and comparing indel junctions without normalising them (the H8 scorer is now shift-invariant).
