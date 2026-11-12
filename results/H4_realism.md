@@ -105,3 +105,62 @@ pulsar-sim realism --mode hifi --real-fastq $D/nanoseq/alz.ccs.fastq.gz --sim-di
 - **Junction motif "other" (26–27% simulated on chr22)** comes from expressed annotated transcripts with non-canonical introns (pseudogenes) in `chr22_1-17500000.gtf`, i.e. the expression model, not alignment.
 - **Per-read error rates match in median** (dRNA mismatch 0.040 vs 0.040, indel 0.064 vs 0.062; cDNA 0.030 vs 0.031) and dRNA mismatch passes; indel-rate tails remain too heavy (`W_1/IQR` > 0.5).
 - **Not measured:** HiFi error spectrum (no aligned local HiFi/Kinnex data), RNA004 dRNA (SG-NEx BAMs are RNA002), R1-vs-R2 difference (ERR188383 R2 is not measurably worse than R1).
+
+## v0.2 platform fits: `ont-drna` RNA004 and `hifi` Kinnex vs HELD-OUT real reads
+
+- **Verdict:** `FAIL` (`ont-drna` RNA004 2 / 10, `hifi` 3 / 10 gated metrics pass).
+- **Git SHA:** `f8eea10` (release build on slurm-hpc). **Seed:** `42`. **Raw JSON:** `results/raw/H4_realism_{ont-drna,hifi}_fit.json`.
+- **Real data** (`data_manifest.toml`): first 200k reads of ONT open data `HG002_RNA004_PolyA_1` (RNA004, Dorado HAC) and of PacBio Kinnex full-length RNA Revio HG002 `flnc.bam`, minimap2-aligned to GRCh38 (`-ax splice -uf -k14` / `-ax splice:hq -uf`). Reads are split by a read-name hash: the FIT half fed `scripts/cluster/fit_platform.py` (30% subsample), and the disjoint HELD-OUT half (~100k primary reads) is the realism reference below.
+- **Simulated side:** GRCh38 chr1 + chr22, GENCODE v46, 20k reads, default `ont-drna` (now `rna004`) / `hifi` presets.
+
+```bash
+sbatch -p short -c 16 --mem 32G -t 3:00:00 scripts/cluster/fit_platforms.sh   # fetch subsets, align, split
+samtools view -s 42.3 rna004_fit.bam | python3 -I scripts/cluster/fit_platform.py GRCh38.fa 30000   # likewise kinnex_*
+scripts/cluster_run.sh --cpus 16 --mem 48G --time 1:00:00 -- bash -c 'cargo build --release && scripts/cluster/h4_fit_platforms.sh'
+```
+
+### `ont-drna` (`drna_chemistry = "rna004"`)
+
+| Metric | Real median | Sim median | `D_KS` | `W_1 / IQR` | Gate |
+|---|---:|---:|---:|---:|---|
+| `quality_r1` | 26 | 27 | 0.0607 | 0.1071 | `FAIL` |
+| `quality_first_10pct_cycles` | 24 | 25 | 0.1034 | 0.1729 | `FAIL` |
+| `quality_last_10pct_cycles` | 25 | 24 | 0.0995 | 0.1655 | `FAIL` |
+| `read_length_bp` | 1041 | 600 | 0.2481 | 0.3040 | `FAIL` |
+| `mismatch_rate_per_read` | 0.0053 | 0.0049 | 0.1133 | 0.2836 | `FAIL` |
+| `indel_rate_per_read` | 0.0088 | 0.0109 | 0.2051 | 0.7389 | `FAIL` |
+
+| Metric | Real probs | Sim probs | `JSD (bits)` | Gate |
+|---|---|---|---:|---|
+| `indel_length_class` (1/2/3/>=4 bp) | 0.567, 0.221, 0.105, 0.107 | 0.732, 0.145, 0.072, 0.052 | 0.02259 | `FAIL` |
+| `soft_clipped_read` | 0.003, 0.997 | 0.000, 1.000 | 0.00150 | `PASS` |
+| `spliced_read` | 0.267, 0.734 | 0.461, 0.540 | 0.02962 | `FAIL` |
+| `junction_motif` | 0.989, 0.008, 0.001, 0.003 | 0.938, 0.038, 0.002, 0.023 | 0.01482 | `PASS` |
+
+### `hifi` (Kinnex FLNC)
+
+| Metric | Real median | Sim median | `D_KS` | `W_1 / IQR` | Gate |
+|---|---:|---:|---:|---:|---|
+| `quality_r1` | 40 | 40 | 0.0885 | 0.2170 | `FAIL` |
+| `quality_first_10pct_cycles` | 40 | 40 | 0.0680 | 0.0520 | `PASS` |
+| `quality_last_10pct_cycles` | 40 | 40 | 0.1789 | 0.9470 | `FAIL` |
+| `read_length_bp` | 1856 | 775 | 0.5755 | 1.1714 | `FAIL` |
+| `mismatch_rate_per_read` | 0.0006 | 0.0000 | 0.2001 | 0.3920 | `FAIL` |
+| `indel_rate_per_read` | 0.0012 | 0.0020 | 0.1808 | 0.2535 | `FAIL` |
+
+| Metric | Real probs | Sim probs | `JSD (bits)` | Gate |
+|---|---|---|---:|---|
+| `indel_length_class` (1/2/3/>=4 bp) | 0.922, 0.047, 0.012, 0.020 | 0.738, 0.141, 0.071, 0.051 | 0.04739 | `FAIL` |
+| `soft_clipped_read` | 0.310, 0.690 | 0.000, 1.000 | 0.17572 | `FAIL` |
+| `spliced_read` | 0.203, 0.798 | 0.344, 0.656 | 0.01841 | `PASS` |
+| `junction_motif` | 0.981, 0.009, 0.001, 0.009 | 0.941, 0.037, 0.002, 0.021 | 0.00864 | `PASS` |
+
+### Interpretation
+
+- **Error rates are now real-data fitted and close in median** (RNA004 mismatch 0.0049 vs 0.0053 per read; RNA002 had ~0.04). The HiFi homopolymer multiplier fitted by least squares on the deletion curve (40.6, commit `261574b`) produced 5x too many indels (`indel_rate` `W_1/IQR` 1.68); recalibrating to the mean deletion rate (11.2, `f8eea10`) brought it to 0.25. The remaining gap: the linear hp curve cannot be convex like the real one (RNA004 p_del 0.55% → 4.26%, HiFi 0.029% → 1.45% from hp 1 to >= 6).
+- **Indel length class fails on both** because the simulator uses one global length law (74/14/7/5%); RNA004 has longer (57/22/10/11%) and HiFi shorter (92/5/1/2%) indels. A per-platform length law is the obvious next step.
+- **HiFi mismatches:** real FLNC mismatches (0.106%/base) are dominated by HG002 germline variants. The model uses an estimated 0.05% sequencing substitution rate (not VCF-masked), and the default run adds no germline variants, so sim < real here by design.
+- **Soft clipping (HiFi):** real FLNC is primer/poly(A)-trimmed (31% of reads unclipped), while the simulator always emits a soft-clipped poly(A).
+- **Read length / spliced fraction:** as before, these are dominated by the expression model (no HG002 transcript abundances) and the 5' truncation mixture, which was not refitted (no transcript assignment).
+- **Quality:** marginals are close (`D_KS` 0.06–0.09), but `W_1/IQR` fails. Revio's 8-level binned qualities make IQR-normalised W1 hypersensitive (IQR = 0 → range), and the RNA004 copula is slightly too smooth at the read ends.
+- **Kinnex artifacts measured (S-reads, `1-Sreads/segmented.bam`):** 4.1% supplementary/primary vs 2.1% in FLNC (now `hifi` `chimera_rate = 0.021`). Internal poly(A) runs (>= 15 nt, > 60 nt from read ends) appear in 21.8% of S-reads vs 11.9% of FLNC. `kinnex_truncation_rate` stays opt-in (0) because no direct measurement separates it from RNA degradation.
