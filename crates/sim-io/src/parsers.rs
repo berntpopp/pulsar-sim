@@ -2,10 +2,11 @@
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 use flate2::Compression;
+use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use sim_core::{
     Chrom, Exon, FastqRecord, PhasedVariant, ReferenceData, SimError, SpliceEventKind, Strand,
@@ -14,10 +15,47 @@ use sim_core::{
 
 use crate::io_err;
 
-/// Parse a FASTA file from disk into `Vec<Chrom>`.
+/// Read a text file, transparently decompressing `.gz` (gzip or BGZF).
+fn read_text(path: &Path) -> Result<String, SimError> {
+    let mut raw = String::new();
+    let file = File::open(path).map_err(|e| io_err(path, e))?;
+    let res = if path.extension().is_some_and(|ext| ext == "gz") {
+        MultiGzDecoder::new(file).read_to_string(&mut raw)
+    } else {
+        std::io::BufReader::new(file).read_to_string(&mut raw)
+    };
+    res.map_err(|e| io_err(path, e))?;
+    Ok(raw)
+}
+
+/// Parse a FASTA(.gz) file from disk into `Vec<Chrom>`.
 pub fn parse_fasta_file(path: impl AsRef<Path>) -> Result<Vec<Chrom>, SimError> {
-    let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
-    parse_fasta_str(&raw)
+    parse_fasta_str(&read_text(path.as_ref())?)
+}
+
+/// Parse a FASTQ(.gz) file (4-line records) into `Vec<FastqRecord>`.
+pub fn read_fastq_file(path: impl AsRef<Path>) -> Result<Vec<FastqRecord>, SimError> {
+    let raw = read_text(path.as_ref())?;
+    let lines: Vec<&str> = raw.lines().collect();
+    lines
+        .chunks(4)
+        .filter(|c| c.len() == 4)
+        .map(|c| {
+            let name = c[0].strip_prefix('@').ok_or_else(|| {
+                SimError::InvalidInput(format!("FASTQ record without '@': {}", c[0]))
+            })?;
+            if c[1].len() != c[3].len() {
+                return Err(SimError::InvalidInput(format!(
+                    "FASTQ seq/qual length mismatch: {name}"
+                )));
+            }
+            Ok(FastqRecord {
+                name: String::from(name.split_whitespace().next().unwrap_or(name)),
+                seq: c[1].as_bytes().to_vec(),
+                qual: c[3].as_bytes().to_vec(),
+            })
+        })
+        .collect()
 }
 
 /// Parse FASTA text into `Vec<Chrom>`.

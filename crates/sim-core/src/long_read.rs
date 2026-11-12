@@ -26,13 +26,13 @@ pub(crate) struct LongSpan {
 
 /// 5' truncation fraction removed from the 3'-anchored molecule.
 ///
-/// `ont-drna`: 3'->5' pore/degradation mixture. `ont-cdna`: RT drop-off mixture (55% near
+/// `ont-drna`: 3'->5' pore/degradation mixture. `ont-cdna`: RT drop-off mixture (75% near
 /// full-length). `hifi`: FLNC reads are ~92% full-length. `ponytail:` cDNA/HiFi mixtures are
 /// hand-set (no transcript-assigned local data); fit against `realism` read-length rows.
 fn sample_truncation<R: Rng + ?Sized>(rng: &mut R, mode: ReadMode) -> f64 {
     let frac = match mode {
         ReadMode::OntDrna => sample_drna_truncation_fraction(rng),
-        ReadMode::OntCdna if rng.gen_bool(0.55) => sample_beta(rng, 1.2, 8.5),
+        ReadMode::OntCdna if rng.gen_bool(0.75) => sample_beta(rng, 1.2, 8.5),
         ReadMode::OntCdna => sample_beta(rng, 2.0, 2.8),
         ReadMode::Hifi if rng.gen_bool(0.92) => sample_beta(rng, 1.0, 60.0),
         ReadMode::Hifi => sample_beta(rng, 1.5, 3.0),

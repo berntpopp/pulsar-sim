@@ -347,9 +347,9 @@ impl SimConfig {
             // 1.9% ins, 2.9% del events; p_del rises 3.9x from homopolymer length 1 to >= 6;
             // 15.9% supplementary/primary (chimeras); 1.7% excess A-rich 3' ends (internal priming).
             ReadMode::OntCdna => {
-                cfg.sub_rate = 0.033;
-                cfg.ins_rate = 0.014;
-                cfg.del_rate = 0.020;
+                cfg.sub_rate = 0.034;
+                cfg.ins_rate = 0.016;
+                cfg.del_rate = 0.023;
                 cfg.homopolymer_indel_multiplier = 3.9;
                 cfg.chimera_rate = 0.159;
                 cfg.internal_priming_rate = 0.02;
@@ -358,9 +358,9 @@ impl SimConfig {
             // 4.2% del events (deletion bases > mismatches > insertions); p_del 2.75x at hp >= 6;
             // 2.6% supplementary/primary (internal-adapter chimeras).
             ReadMode::OntDrna => {
-                cfg.sub_rate = 0.040;
-                cfg.ins_rate = 0.016;
-                cfg.del_rate = 0.031;
+                cfg.sub_rate = 0.044;
+                cfg.ins_rate = 0.019;
+                cfg.del_rate = 0.038;
                 cfg.homopolymer_indel_multiplier = 2.75;
                 cfg.chimera_rate = 0.026;
             }

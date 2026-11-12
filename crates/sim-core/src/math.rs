@@ -130,10 +130,11 @@ pub fn sample_beta_binomial<R: Rng + ?Sized>(rng: &mut R, n: usize, pi: f64, rho
 
 /// Sample ONT direct RNA (`dRNA`) 3'->5' truncation fraction in `[0.0, 0.85]`.
 ///
-/// Models a two-component mixture: 45% near-full-length transcripts (`Beta(1.2, 8.5)`)
-/// and 55% 3'-anchored pore/degradation truncations (`Beta(2.2, 2.8)`).
+/// Models a two-component mixture (weights tuned against SG-NEx `K562_directRNA_replicate6`
+/// read lengths on chr22): 70% near-full-length transcripts (`Beta(1.2, 8.5)`)
+/// and 30% 3'-anchored pore/degradation truncations (`Beta(2.2, 2.8)`).
 pub fn sample_drna_truncation_fraction<R: Rng + ?Sized>(rng: &mut R) -> f64 {
-    if rng.gen_bool(0.45) {
+    if rng.gen_bool(0.70) {
         sample_beta(rng, 1.2, 8.5).clamp(0.0, 0.85)
     } else {
         sample_beta(rng, 2.2, 2.8).clamp(0.0, 0.85)
@@ -190,7 +191,7 @@ pub fn ks_two_sample(sim: &[f64], real: &[f64]) -> f64 {
     max_d
 }
 
-/// Compute IQR-normalized 1-Wasserstein distance `W_1(sim, real) / IQR(real)`.
+/// Compute IQR-normalized 1-Wasserstein distance `W_1(sim, real) / IQR(real)` (range if `IQR = 0`).
 #[must_use]
 pub fn wasserstein_iqr_norm(sim: &[f64], real: &[f64]) -> f64 {
     if sim.is_empty() || real.is_empty() {
@@ -209,8 +210,14 @@ pub fn wasserstein_iqr_norm(sim: &[f64], real: &[f64]) -> f64 {
         w1_sum += (qa - qb).abs();
     }
     let w1 = w1_sum / usize_to_f64(steps);
-    let iqr = (quantile_sorted(&b, 0.75) - quantile_sorted(&b, 0.25)).max(1e-6);
-    w1 / iqr
+    let iqr = quantile_sorted(&b, 0.75) - quantile_sorted(&b, 0.25);
+    // Degenerate IQR (e.g. HiFi Q93 plateau): normalise by the real range instead.
+    let scale = if iqr > 1e-9 {
+        iqr
+    } else {
+        b[b.len() - 1] - b[0]
+    };
+    w1 / scale.max(1e-6)
 }
 
 fn quantile_sorted(sorted: &[f64], q: f64) -> f64 {
