@@ -25,6 +25,37 @@ cargo run --release -- score --truth-dir out/demo --sam out/demo/truth.sam --out
 cargo run --release -- realism --mode sr --real-bam real.bam --fasta real_ref.fa.gz --sim-dir out/demo
 ```
 
+## Biological events (`[[event]]`)
+
+Events target a gene / transcript id of the synthetic genome or of an external annotation
+(`--fasta ref.fa[.gz] --gtf ann.gtf[.gz]`), either inline in `sim.toml` or via `--events events.toml`.
+Exon / intron numbers are 1-based in transcript (5'->3') order; `start` / `end` / `pos` are 1-based genomic.
+Without `tx`, the longest annotated isoform of `gene` is used. Events apply in file order.
+
+```toml
+[[event]]
+id = "SKIP3"          # unique; becomes tx suffix, VCF ID and INFO/EVENT
+kind = "exon_skip"    # exon_skip | intron_retention | alt_ss | pseudoexon | sqtl | ptc_nmd
+gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera
+exon = 3
+psi = 0.3             # or psi_h1 / psi_h2 (haplotype-specific)
+
+[[event]]
+id = "PTC1"
+kind = "ptc_nmd"      # SNV on `haplotype`; NMD target iff > 55 nt upstream of the last EJ
+gene = "ENSG00000093072"
+haplotype = 1
+nmd_escape = 0.2      # expected AAF = r / (1 + r)
+```
+
+Parameters per kind: `intron_retention {intron, psi}`, `alt_ss {intron, site = "a5ss"|"a3ss", shift, psi}`,
+`pseudoexon {start, end, haplotype, psi, nmd_escape, pos?, alt?}`, `sqtl {tx, psi_h1, psi_h2}`,
+`allelic_imbalance {aaf, haplotype}`, `monoallelic {haplotype = silenced, leak?}`,
+`readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`.
+Truth: `truth_events.tsv` (expected vs observed haplotype molecule counts), `truth_dog.tsv`,
+chimera junctions in `truth_junctions.tsv` (`event_kind = readthrough_chimera`), causal variants in
+`truth_variants.vcf` (`ID` / `INFO/EVENT`).
+
 ## Architecture
 
 - `crates/sim-core`: Pure, synchronous, zero-filesystem-I/O simulation engine and mandatory self-verifier.

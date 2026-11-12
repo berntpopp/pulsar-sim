@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::events::{EventSpec, validate_specs};
 use crate::library::Strandedness;
 
 /// Errors arising during configuration validation, simulation, or scoring.
@@ -268,6 +269,9 @@ pub struct SimConfig {
     pub internal_priming_rate: f64,
     /// `hifi` Kinnex/MAS-seq truncated-array rate (segment loses its 3' end and poly(A)).
     pub kinnex_truncation_rate: f64,
+    /// Spec-driven biological events (`[[event]]` tables), applied in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub event: Vec<EventSpec>,
 }
 
 impl Default for SimConfig {
@@ -324,6 +328,7 @@ impl Default for SimConfig {
             antisense_rate: 0.01,
             internal_priming_rate: 0.0,
             kinnex_truncation_rate: 0.0,
+            event: Vec::new(),
         }
     }
 }
@@ -482,7 +487,7 @@ impl SimConfig {
                 "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
             )));
         }
-        Ok(())
+        validate_specs(&self.event)
     }
 }
 
