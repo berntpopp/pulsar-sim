@@ -105,3 +105,12 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   ```bash
   sbatch -p short -c 8 --mem 32G -t 2:00:00 scripts/cluster/h8_indel_diag.sh
   ```
+
+## `H9` — Event × Platform Coverage on Real Genes
+
+- **Hypothesis:** each of the 10 event kinds can be placed on real GRCh38 + GENCODE v46 genes, and each one shows up in the reads of all five library setups (short-read paired-end, short-read single-end, ONT dRNA, ONT cDNA, HiFi) at its expected share and alt-allele fraction.
+- **Quantitative Gate:** for every event × platform cell, `|observed - expected|` must be at most `max(0.05, 4·sqrt(p(1-p)/n))`, both for the event's share of gene molecules and for the alt-allele fraction, with `n` > 0 gene molecules.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  scripts/cluster_run.sh --cpus 16 --mem 32G --time 1:00:00 -- bash -c 'cargo build --release -q && scripts/cluster/h9_event_matrix.sh'
+  ```
