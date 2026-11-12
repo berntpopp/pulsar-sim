@@ -148,16 +148,13 @@ pub fn sample_polya_len<R: Rng + ?Sized>(rng: &mut R) -> usize {
 
 /// Sample an empirical short-indel length (`1..=4 bp`: 74%, 14%, 7%, 5%).
 pub fn sample_empirical_indel_len<R: Rng + ?Sized>(rng: &mut R) -> usize {
+    sample_indel_len(rng, [74, 88, 95])
+}
+
+/// Indel length 1..=4 from cumulative percents `cdf` of lengths 1, 2 and 3.
+pub fn sample_indel_len<R: Rng + ?Sized>(rng: &mut R, cdf: [u8; 3]) -> usize {
     let roll: u8 = rng.gen_range(0..100);
-    if roll < 74 {
-        1
-    } else if roll < 88 {
-        2
-    } else if roll < 95 {
-        3
-    } else {
-        4
-    }
+    1 + cdf.iter().filter(|&&c| roll >= c).count()
 }
 
 /// Compute the two-sample Kolmogorov-Smirnov distance `D_KS = sup_x |F_sim(x) - F_real(x)|`.
