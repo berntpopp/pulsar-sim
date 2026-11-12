@@ -249,7 +249,8 @@ pub struct SimConfig {
     pub de_gene_count: usize,
     /// Fraction of molecules originating from unspliced nascent pre-mRNA (`CAMPAREE`/`BEERS2`).
     pub pre_mrna_fraction: f64,
-    /// Fraction of molecules forming in-vitro cDNA ligation chimeras (`Badread`/`TKSM`).
+    /// Fraction of chimeric molecules: cDNA ligation chimeras (`ont-cdna`/`sr`), internal-adapter
+    /// read-through (`ont-drna`), or Kinnex/MAS-seq unsplit segments (`hifi`).
     pub chimera_rate: f64,
     /// Fraction of reads that are PCR duplicates of preceding fragments (`BEERS2`/`TKSM`).
     pub pcr_dup_rate: f64,
@@ -257,6 +258,16 @@ pub struct SimConfig {
     pub gc_bias_strength: f64,
     /// Number of latent rank-`q` sequencing-center batch confounders in cohort mode (`FRASER 2.0`).
     pub cohort_batch_factors: usize,
+    /// Illumina `RTA3` (`NovaSeq`) 4-level quality binning (`Q2/Q12/Q23/Q37`) in `sr` mode.
+    pub quality_binning: bool,
+    /// 2-colour SBS chemistry (NovaSeq/NextSeq): adapter read-through ends in poly-G (no signal = G).
+    pub two_colour_chemistry: bool,
+    /// dUTP second-strand leakage: probability a `reverse`-stranded fragment reads sense.
+    pub antisense_rate: f64,
+    /// `ont-cdna` oligo-dT internal priming probability at A-rich transcript stretches.
+    pub internal_priming_rate: f64,
+    /// `hifi` Kinnex/MAS-seq truncated-array rate (segment loses its 3' end and poly(A)).
+    pub kinnex_truncation_rate: f64,
 }
 
 impl Default for SimConfig {
@@ -282,9 +293,11 @@ impl Default for SimConfig {
             synthetic_genome: true,
             synthetic_snp_count: 24,
             synthetic_indel_count: 8,
+            // `sr` substitutions follow the emitted quality; indels fitted on ERR188383 (STAR):
+            // 0 insertions and 10 deletions in 5.9e5 aligned bases.
             sub_rate: 0.002,
-            ins_rate: 0.0005,
-            del_rate: 0.0005,
+            ins_rate: 0.000_01,
+            del_rate: 0.000_02,
             homopolymer_indel_multiplier: 3.0,
             ase_skew_fraction: 0.30,
             exon_skip_count: 2,
@@ -306,6 +319,11 @@ impl Default for SimConfig {
             pcr_dup_rate: 0.0,
             gc_bias_strength: 0.0,
             cohort_batch_factors: 0,
+            quality_binning: false,
+            two_colour_chemistry: false,
+            antisense_rate: 0.01,
+            internal_priming_rate: 0.0,
+            kinnex_truncation_rate: 0.0,
         }
     }
 }
@@ -325,23 +343,34 @@ impl SimConfig {
         };
         match mode {
             ReadMode::Sr => {}
+            // SG-NEx `K562_directcDNA_replicate4.bam` (minimap2, chr22): per aligned base 3.6% sub,
+            // 1.9% ins, 2.9% del events; p_del rises 3.9x from homopolymer length 1 to >= 6;
+            // 15.9% supplementary/primary (chimeras); 1.7% excess A-rich 3' ends (internal priming).
             ReadMode::OntCdna => {
-                cfg.sub_rate = 0.010;
-                cfg.ins_rate = 0.005;
-                cfg.del_rate = 0.007;
-                cfg.homopolymer_indel_multiplier = 3.5;
+                cfg.sub_rate = 0.033;
+                cfg.ins_rate = 0.014;
+                cfg.del_rate = 0.020;
+                cfg.homopolymer_indel_multiplier = 3.9;
+                cfg.chimera_rate = 0.159;
+                cfg.internal_priming_rate = 0.02;
             }
+            // SG-NEx `K562_directRNA_replicate6.bam` (RNA002, minimap2, chr22): 4.3% sub, 2.2% ins,
+            // 4.2% del events (deletion bases > mismatches > insertions); p_del 2.75x at hp >= 6;
+            // 2.6% supplementary/primary (internal-adapter chimeras).
             ReadMode::OntDrna => {
-                cfg.sub_rate = 0.012;
-                cfg.ins_rate = 0.006;
-                cfg.del_rate = 0.009;
-                cfg.homopolymer_indel_multiplier = 4.0;
+                cfg.sub_rate = 0.040;
+                cfg.ins_rate = 0.016;
+                cfg.del_rate = 0.031;
+                cfg.homopolymer_indel_multiplier = 2.75;
+                cfg.chimera_rate = 0.026;
             }
+            // HiFi >= Q30 with homopolymer-indel-dominated errors (Wenger et al. 2019,
+            // `10.1038/s41587-019-0217-9`); no aligned local HiFi data to fit.
             ReadMode::Hifi => {
-                cfg.sub_rate = 0.001;
-                cfg.ins_rate = 0.0004;
-                cfg.del_rate = 0.0004;
-                cfg.homopolymer_indel_multiplier = 2.0;
+                cfg.sub_rate = 0.000_2;
+                cfg.ins_rate = 0.000_1;
+                cfg.del_rate = 0.000_15;
+                cfg.homopolymer_indel_multiplier = 12.0;
             }
         }
         cfg
@@ -438,6 +467,9 @@ impl SimConfig {
             ("pre_mrna_fraction", self.pre_mrna_fraction),
             ("chimera_rate", self.chimera_rate),
             ("pcr_dup_rate", self.pcr_dup_rate),
+            ("antisense_rate", self.antisense_rate),
+            ("internal_priming_rate", self.internal_priming_rate),
+            ("kinnex_truncation_rate", self.kinnex_truncation_rate),
         ] {
             if !(0.0..=1.0).contains(&rate) {
                 return Err(SimError::InvalidInput(format!(

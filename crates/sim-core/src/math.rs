@@ -4,8 +4,6 @@ use std::cmp::Ordering;
 
 use rand::Rng;
 
-use crate::config::ReadMode;
-
 /// Convert a bounded `usize` count or coordinate to `f64`.
 #[must_use]
 #[allow(
@@ -159,24 +157,6 @@ pub fn sample_empirical_indel_len<R: Rng + ?Sized>(rng: &mut R) -> usize {
     } else {
         4
     }
-}
-
-/// Sample a Phred+33 ASCII quality byte (`'!'..='J'`) conditioned on `ReadMode` and cycle position.
-pub fn sample_phred_ascii<R: Rng + ?Sized>(
-    rng: &mut R,
-    mode: ReadMode,
-    pos: usize,
-    len: usize,
-) -> u8 {
-    let rel = usize_to_f64(pos) / usize_to_f64(len.max(1));
-    let q_float = match mode {
-        ReadMode::Sr => sample_normal(rng, 35.5 - 3.5 * rel * rel, 2.2),
-        ReadMode::OntDrna => sample_normal(rng, 18.5, 3.1),
-        ReadMode::OntCdna => sample_normal(rng, 19.5, 3.0),
-        ReadMode::Hifi => sample_normal(rng, 38.0, 1.5),
-    };
-    let q = u8::try_from(f64_to_usize(q_float.round()).clamp(8, 41)).unwrap_or(35);
-    q + 33
 }
 
 /// Compute the two-sample Kolmogorov-Smirnov distance `D_KS = sup_x |F_sim(x) - F_real(x)|`.
