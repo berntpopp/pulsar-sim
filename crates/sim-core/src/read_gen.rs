@@ -335,7 +335,14 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
 ) -> Vec<ReadBaseStep> {
     let (slice, reverse, mate2) = read;
     let total = slice.len();
-    let track = sample_quality_track(rng, cfg, mate2, total);
+    // `sr` windows padded past the read (fixed-cycle reads) keep the `read_len`-cycle profile.
+    let cycles = if cfg.read_mode == ReadMode::Sr {
+        cfg.read_len.min(total)
+    } else {
+        total
+    };
+    let mut track = sample_quality_track(rng, cfg, mate2, cycles);
+    track.resize(total.max(cycles), track.last().copied().unwrap_or(b'I'));
     let scale = per_read_error_scale(rng, cfg);
     let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
     let len_cdf = indel_len_cdf(cfg);

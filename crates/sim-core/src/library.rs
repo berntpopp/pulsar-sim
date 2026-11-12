@@ -163,21 +163,16 @@ fn sequence_short<R: Rng + ?Sized>(
         ReadArtifact::None
     };
     let mut ed_hits = Vec::new();
-    let mut read = |s: usize, rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
-        let window = (&trace[s..s + ins], rev, mate2);
-        let mut steps = mutate_slice_to_steps(rng, cfg, window, editing_sites, hits);
-        if ins < rlen {
-            append_adapter_readthrough(rng, cfg, &mut steps, (rlen, rev, mate2));
-        }
-        steps
+    let frag = (&trace[frag_start..frag_end], editing_sites);
+    let mut read = |rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
+        sequence_mate(rng, cfg, frag, (ins, rlen, rev, mate2), hits)
     };
     let mates = if cfg.paired {
-        let left = read(frag_start, false, !r1_left, &mut ed_hits);
-        let right = read(frag_end - ins, true, r1_left, &mut ed_hits);
+        let left = read(false, !r1_left, &mut ed_hits);
+        let right = read(true, r1_left, &mut ed_hits);
         (left, Some(right))
     } else {
-        let s = if r1_left { frag_start } else { frag_end - ins };
-        (read(s, !r1_left, false, &mut ed_hits), None)
+        (read(!r1_left, false, &mut ed_hits), None)
     };
     let (alns, r1_fq, r2_fq) =
         emit_short_records(&qname, mates, chrom_seq, p_tx, (mol, cfg, r1_left))?;
@@ -196,6 +191,45 @@ fn sequence_short<R: Rng + ?Sized>(
         row,
         edited_site_hits: ed_hits,
     })
+}
+
+/// Template bases read past the insert end so deletions do not shorten a fixed-cycle read.
+const INDEL_PAD: usize = 8;
+
+/// One fixed-cycle mate of `rlen` bases from the fragment's start (or end, when `rev`): indels shift
+/// the read along the template instead of changing its length; a short insert reads into adapter.
+fn sequence_mate<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    frag: (&[TxBase], &[RnaEditingSite]),
+    read: (usize, usize, bool, bool),
+    hits: &mut Vec<(usize, bool)>,
+) -> Vec<ReadBaseStep> {
+    let ((trace, editing_sites), (ins, rlen, rev, mate2)) = (frag, read);
+    let n = (ins + INDEL_PAD).min(trace.len());
+    let window = if rev {
+        &trace[trace.len() - n..]
+    } else {
+        &trace[..n]
+    };
+    let mut own = Vec::new();
+    let mut steps = mutate_slice_to_steps(rng, cfg, (window, rev, mate2), editing_sites, &mut own);
+    if steps.len() > ins {
+        if rev {
+            steps.drain(..steps.len() - ins);
+        } else {
+            steps.truncate(ins);
+        }
+    }
+    hits.extend(own.into_iter().filter(|&(i, _)| {
+        editing_sites
+            .get(i)
+            .is_some_and(|e| steps.iter().any(|s| s.ref_pos_0b == Some(e.pos_0b)))
+    }));
+    if steps.len() < rlen {
+        append_adapter_readthrough(rng, cfg, &mut steps, (rlen, rev, mate2));
+    }
+    steps
 }
 
 type ShortRecords = (Vec<TruthAlignment>, FastqRecord, Option<FastqRecord>);
@@ -392,6 +426,19 @@ mod platform_tests {
     use crate::config::{ReadMode, SimConfig};
     use crate::engine::simulate_run;
     use crate::read_gen::ReadArtifact;
+
+    #[test]
+    fn sr_indels_shift_the_read_but_keep_its_cycle_count() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_count = 300;
+        cfg.read_len = 100;
+        (cfg.ins_rate, cfg.del_rate) = (0.01, 0.01);
+        let out = simulate_run(&cfg, None, None).expect("sim");
+        let has =
+            |pick: fn(&CigarOp) -> bool| out.alignments.iter().any(|a| a.cigar.iter().any(pick));
+        assert!(has(|op| matches!(op, CigarOp::I(_))) && has(|op| matches!(op, CigarOp::D(_))));
+        assert!(out.alignments.iter().all(|a| a.seq.len() == 100));
+    }
 
     #[test]
     fn adapter_readthrough_only_when_insert_shorter_than_read() {

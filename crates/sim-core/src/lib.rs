@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn profile_learning_roundtrip() {
         let mut cfg = SimConfig::for_mode(ReadMode::Sr);
-        cfg.read_count = 120;
+        cfg.read_count = 600;
         cfg.sample_id = String::from("CASE_01");
         cfg.seed = 542;
         let orig = simulate_run(&cfg, None, None).expect("source run");
@@ -194,7 +194,7 @@ mod tests {
 
         let mut replay_cfg = SimConfig::for_mode(ReadMode::Sr);
         replay_cfg.apply_profile(&parsed);
-        replay_cfg.read_count = 120;
+        replay_cfg.read_count = 600;
         let replay = simulate_run(&replay_cfg, None, None).expect("replay sim");
         let q_orig: Vec<f64> = orig
             .r1_fastq
