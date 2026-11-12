@@ -164,3 +164,22 @@ scripts/cluster_run.sh --cpus 16 --mem 48G --time 1:00:00 -- bash -c 'cargo buil
 - **Read length / spliced fraction:** as before, these are dominated by the expression model (no HG002 transcript abundances) and the 5' truncation mixture, which was not refitted (no transcript assignment).
 - **Quality:** marginals are close (`D_KS` 0.06–0.09), but `W_1/IQR` fails. Revio's 8-level binned qualities make IQR-normalised W1 hypersensitive (IQR = 0 → range), and the RNA004 copula is slightly too smooth at the read ends.
 - **Kinnex artifacts measured (S-reads, `1-Sreads/segmented.bam`):** 4.1% supplementary/primary vs 2.1% in FLNC (now `hifi` `chimera_rate = 0.021`). Internal poly(A) runs (>= 15 nt, > 60 nt from read ends) appear in 21.8% of S-reads vs 11.9% of FLNC. `kinnex_truncation_rate` stays opt-in (0) because no direct measurement separates it from RNA degradation.
+
+### Update: per-platform indel lengths and HiFi poly(A) trimming
+
+The indel-length law is now chosen per platform: RNA004 uses cumulative 57/79/89% for 1/2/3 bp and HiFi uses 92/97/98%; every other mode keeps the global 74/88/95%. About 31% of HiFi reads now carry no poly(A) soft clip, because real Kinnex FLNC is trimmed. Both numbers were measured on the fit half of the same public HG002 runs. The held-out half below is the same sample, so these comparisons are not an independent validation.
+
+Re-run with `scripts/cluster/h4_fit_platforms.sh` (seed 42, 20k simulated reads per mode):
+
+| Mode | Passed before | Passed now | Newly passing |
+|---|---:|---:|---|
+| `ont-drna` (RNA004) | 2/10 | 3/10 | `indel_length_class` (JSD 0.0001) |
+| `hifi` (Kinnex FLNC) | 3/10 | 5/10 | `indel_length_class` (0.0001), `soft_clipped_read` (0.0000) |
+
+Still failing:
+- Read length: the simulated median is 599 vs 1041 bp for RNA004 and 767 vs 1856 bp for HiFi. Read length follows the transcript-length and expression mix plus the 5′ truncation model, none of which were refitted.
+- Quality distributions.
+- Per-read mismatch and indel spread. The simulated median is 0 HiFi mismatches per read, while real reads also carry HG002 germline SNVs and this run had no VCF.
+- RNA004 spliced fraction.
+
+Gate: **FAIL**.

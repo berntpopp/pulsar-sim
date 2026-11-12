@@ -13,7 +13,7 @@ use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
     RnaEditingSite, SpliceOutlierTruth, TxBase, build_haplotype_transcript,
 };
-use crate::math::{sample_empirical_indel_len, sample_polya_len};
+use crate::math::{sample_indel_len, sample_polya_len};
 use crate::molecules::trace_gc_fraction;
 use crate::quality::{phred_error_prob, sample_quality_track};
 use crate::sites::SiteIndex;
@@ -275,12 +275,29 @@ pub(crate) fn build_pair_truth_row(
     }
 }
 
+/// Cumulative percent of 1/2/3 bp read-error indels (rest >= 4 bp), per platform. RNA004 and `HiFi`
+/// from the `fit_platforms` minimap2 alignments of public HG002 reads (germline indels not masked).
+const fn indel_len_cdf(cfg: &SimConfig) -> [u8; 3] {
+    match (cfg.read_mode, cfg.drna_chemistry) {
+        (ReadMode::OntDrna, DrnaChemistry::Rna004) => [57, 79, 89],
+        (ReadMode::Hifi, _) => [92, 97, 98],
+        _ => [74, 88, 95],
+    }
+}
+
+/// Fraction of `HiFi` (Kinnex FLNC) reads with no residual poly(A) soft clip.
+const HIFI_UNCLIPPED_FRACTION: f64 = 0.31;
+
 pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
     rng: &mut R,
     steps: &mut Vec<ReadBaseStep>,
     strand: Strand,
     mode: ReadMode,
 ) {
+    // Kinnex FLNC is poly(A)-trimmed: 31% of real Revio HG002 FLNC reads align with no soft clip.
+    if mode == ReadMode::Hifi && rng.gen_bool(HIFI_UNCLIPPED_FRACTION) {
+        return;
+    }
     let polya_len = sample_polya_len(rng).min(24);
     let qual = match mode {
         ReadMode::OntDrna | ReadMode::OntCdna => b'5',
@@ -321,6 +338,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     let track = sample_quality_track(rng, cfg, mate2, total);
     let scale = per_read_error_scale(rng, cfg);
     let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
+    let len_cdf = indel_len_cdf(cfg);
     let mut out = Vec::with_capacity(total + 8);
     let mut skip_del = 0usize;
     for (idx, item) in slice.iter().enumerate() {
@@ -334,7 +352,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             homopolymer_len(slice, idx),
         );
         if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < del_rate * hp_mult {
-            skip_del = sample_empirical_indel_len(rng) - 1;
+            skip_del = sample_indel_len(rng, len_cdf) - 1;
             continue;
         }
         let qual = track[if reverse { total - 1 - idx } else { idx }];
@@ -355,7 +373,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
         if !at_end && rng.gen_range(0.0..1.0) < ins_rate * hp_mult {
             out.extend(std::iter::repeat_n(
                 step(None),
-                sample_empirical_indel_len(rng),
+                sample_indel_len(rng, len_cdf),
             ));
         }
     }
@@ -497,5 +515,17 @@ mod tests {
         let trace = trace_of(b"ACGAAAAAAAACGT");
         assert_eq!(homopolymer_len(&trace, 5), 8);
         assert_eq!(homopolymer_len(&trace, 1), 1);
+    }
+
+    #[test]
+    fn indel_lengths_follow_platform_cdf() {
+        let mut rng = ChaCha8Rng::seed_from_u64(7);
+        let hifi = SimConfig::for_mode(ReadMode::Hifi);
+        let draws: Vec<usize> = (0..20_000)
+            .map(|_| sample_indel_len(&mut rng, indel_len_cdf(&hifi)))
+            .collect();
+        let one_bp = draws.iter().filter(|&&l| l == 1).count();
+        assert!((17_900..18_900).contains(&one_bp), "{one_bp}");
+        assert!(draws.iter().all(|l| (1..=4).contains(l)));
     }
 }
