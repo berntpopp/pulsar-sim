@@ -55,7 +55,8 @@ for v in $VARIANTS; do
   for out in 1 2 U; do
     d=$L/$name/$out && bin=$d/pulsar-sim && mkdir -p "$d"
     if [[ ! -x $bin ]]; then
-      rm -rf "$d/src" && mkdir -p "$d/src" && git -C "$SRC" archive "$sha" | tar -x -C "$d/src"
+      rm -rf "$d/src" && mkdir -p "$d/src" # $L/tars/<sha>.tar = `git archive <sha>` when SRC has no .git
+      if [[ -s $L/tars/$sha.tar ]]; then cat "$L/tars/$sha.tar"; else git -C "$SRC" archive "$sha"; fi | tar -x -C "$d/src"
       if [[ $name != base ]]; then
         set=${TRAINSET[$out]}
         "$PY" -I "$SRC/scripts/cluster/h4c_loo.py" "$d/src" "$L/fits/q_$set.json" "$L/fits/surv_$set.json" "$L/fits/err_$set.json" \
