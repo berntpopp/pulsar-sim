@@ -194,6 +194,10 @@ pub struct EventTruth {
     pub expected_psi: Option<(f64, f64)>,
     /// Model-expected fraction of in-scope molecules from the event haplotype (`H1` if `0`).
     pub expected_aaf: Option<f64>,
+    /// Model-expected share of the gene's sampled units (short-read fragments or long-read
+    /// molecules) drawn from in-scope isoforms; compare with `obs_mols / gene_mols`, not with the
+    /// molecule-level `expected_psi` (short-read fragments scale with isoform length).
+    pub expected_obs_share: Option<f64>,
     /// Observed in-scope molecules `(H1, H2)`.
     pub obs_mols: (usize, usize),
     /// Observed gene molecules `(H1, H2)`.
@@ -260,6 +264,9 @@ impl EventOutcome {
         for row in &mut self.truth {
             row.expected_aaf = h1_fraction(prepared, cdf, |t| in_scope(row, t))
                 .map(|f1| if row.haplotype == 2 { 1.0 - f1 } else { f1 });
+            let gene_mass = cdf_mass(prepared, cdf, |t| t.gene_id == row.gene_id);
+            row.expected_obs_share = (gene_mass > 0.0)
+                .then(|| cdf_mass(prepared, cdf, |t| in_scope(row, t)) / gene_mass);
         }
         for (gene, _, _) in &self.ase {
             if let (Some(f1), Some(g)) = (
@@ -286,6 +293,23 @@ fn in_scope(row: &EventTruth, tx: &crate::genome::Transcript) -> bool {
     } else {
         row.event_tx_ids.contains(&tx.tx_id)
     }
+}
+
+/// Sampling probability mass of transcripts matching `pred`.
+fn cdf_mass(
+    prepared: &[PreparedTx],
+    cdf: &[f64],
+    pred: impl Fn(&crate::genome::Transcript) -> bool,
+) -> f64 {
+    let mut last = 0.0_f64;
+    let mut mass = 0.0_f64;
+    for (p, &c) in prepared.iter().zip(cdf) {
+        if pred(&p.tx) {
+            mass += c - last;
+        }
+        last = c;
+    }
+    mass
 }
 
 /// Expected `H1` fraction of molecules drawn from transcripts matching `pred`.

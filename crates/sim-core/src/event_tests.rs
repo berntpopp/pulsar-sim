@@ -74,6 +74,11 @@ fn exon_skip_reads_carry_skip_junction_at_configured_psi() {
     };
     let (ls, lp) = (0.4 * eff("GENE3.1.SK"), 0.6 * eff("GENE3.1"));
     let want = ls / (ls + lp);
+    let share = r.expected_obs_share.expect("expected_obs_share");
+    assert!(
+        (share - want).abs() < 0.05,
+        "expected_obs_share {share} vs {want}"
+    );
     let parent = out
         .truth_reads
         .iter()
