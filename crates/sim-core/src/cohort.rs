@@ -16,6 +16,17 @@ use crate::math::{sample_beta, usize_to_f64};
 use crate::molecules::gc_survival_multiplier;
 use crate::read_gen::PreparedTx;
 
+/// First cryptic-pseudoexon isoform per gene (one pass; per-gene scans were `O(genes x tx)`).
+fn cryptic_by_gene(reference: &ReferenceData) -> HashMap<&str, &Transcript> {
+    let mut map = HashMap::new();
+    for t in &reference.transcripts {
+        if t.event_kind == SpliceEventKind::CrypticPseudoexon {
+            map.entry(t.gene_id.as_str()).or_insert(t);
+        }
+    }
+    map
+}
+
 /// Draw per-gene ASE truth (`pi_g` and `AllelicRegime`) across all genes in `reference`.
 #[must_use]
 pub fn build_gene_ase_priors(cfg: &SimConfig, reference: &ReferenceData) -> Vec<GeneAseTruth> {
@@ -35,13 +46,12 @@ pub fn build_gene_ase_priors(cfg: &SimConfig, reference: &ReferenceData) -> Vec<
         cfg.monoallelic_gene_count
     };
 
+    let cryptic = cryptic_by_gene(reference);
     genes
         .into_iter()
         .enumerate()
         .map(|(idx, (gene_id, chrom))| {
-            let cryptic_tx = reference.transcripts.iter().find(|t| {
-                t.gene_id == gene_id && t.event_kind == SpliceEventKind::CrypticPseudoexon
-            });
+            let cryptic_tx = cryptic.get(gene_id.as_str()).copied();
             let (regime, pi_truth, is_skewed) = if force_null {
                 (
                     AllelicRegime::Balanced,
@@ -117,13 +127,12 @@ pub fn build_de_truth(
 ) -> Vec<DifferentialGeneTruth> {
     let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "de", &cfg.sample_id, 0));
     let mut de_left = cfg.de_gene_count;
+    let cryptic = cryptic_by_gene(reference);
     ase_truth
         .iter()
         .map(|ase| {
             let control_tpm = baseline_tpm.get(&ase.gene_id).copied().unwrap_or(0.0);
-            let cryptic_tx = reference.transcripts.iter().find(|t| {
-                t.gene_id == ase.gene_id && t.event_kind == SpliceEventKind::CrypticPseudoexon
-            });
+            let cryptic_tx = cryptic.get(ase.gene_id.as_str()).copied();
             if let Some(c_tx) = cryptic_tx {
                 build_toxic_de_row(ase, control_tpm, c_tx, variants)
             } else {
