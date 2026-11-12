@@ -275,7 +275,7 @@ mod tests {
         assert!((0.4..0.6).contains(&f), "unstranded sense fraction {f}");
         cfg.paired = false;
         let se = simulate_run(&cfg, None, None).expect("se");
-        assert!(se.r2_fastq.is_empty());
+        assert_eq!(se.r2_fastq.len(), 0);
         assert!(se.alignments.iter().all(|a| a.flag & 0x1 == 0));
         assert_eq!(se.alignments.len(), 400);
     }
