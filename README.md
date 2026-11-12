@@ -9,6 +9,19 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 - **Strand-Aware RNA Editing:** `ADAR` (`A→G` on `+`, `T→C` on `-` in `5'-UAG-3'` / `Alu` clusters) and `APOBEC` (`C→T` on `+`, `G→A` on `-` in `5'-UCA-3'`) recorded in `truth_editing.tsv` and excluded from `truth_variants.vcf`.
 - **Aligner-Agnostic Scoring (`pulsar-sim score`):** Evaluates any SAM/BAM/VCF/TSV output against ground truth across mapping accuracy, base-level CIGAR/indel accuracy, splice junction F1 (`0 bp` and `±10 bp`), SNP/indel F1, RNA editing false-positive rate, MEC switch error & phase block N50, ASE Spearman *r* and ASJ F1; `score-outliers` / `score-counts` / `score-junction-counts` score caller p-values, gene counts and FRASER junction counts against cohort truth.
 
+## Platforms, Libraries & Performance
+
+| Platform (`--mode`) | Library options | Error / quality model (fitted on real data, `results/H4_realism.md`) |
+|---|---|---|
+| `sr` Illumina PE / SE (`--single`), 2x75–2x250 | `--strandedness reverse` (dUTP, default, 1% antisense leakage) / `forward` / `unstranded`; LogNormal inserts; adapter + poly-G read-through when insert < read | per-cycle Markov quality (R1/R2), quality-calibrated substitutions, optional NovaSeq Q-binning |
+| `ont-drna` | sense, 3'-anchored with 5' truncation, `U` alphabet | SG-NEx dRNA spectrum, homopolymer deletions, internal-adapter chimeras |
+| `ont-cdna` | unstranded (50/50), internal priming at A-rich stretches | SG-NEx cDNA spectrum, ligation chimeras |
+| `hifi` (Iso-Seq / Kinnex) | sense FLNC | homopolymer-indel HiFi errors, Kinnex unsplit / truncated-array artifacts |
+
+- **Streaming engine:** bounded memory (~200 MB synthetic, 8.1 GB on GRCh38 + GENCODE v46 + HG002), byte-identical output for any `--threads`, spec-conformant BGZF `truth.bam` (`samtools quickcheck`-clean), parallel BGZF `--gzip` FASTQ, optional `truth.sam` (`--no-sam`), per-file SHA-256 in `truth.prov.json`.
+- **Throughput:** ~200k read pairs/s with BAM + FASTQ.gz on 16 threads (synthetic); 1M stranded pairs on the whole human genome in 61 s (`results/H6_whole_genome_scaling.md`).
+- **Validation:** `results/H4_realism.md` (real-data realism), `results/H5_e2e.md` (every PULSAR platform, `scripts/e2e_pulsar.sh`), `results/H6_whole_genome_scaling.md`, `results/H7_pilot.md` (real-genome rare-disease cohort through PULSAR + pulsar-analyses; `scripts/cluster/h7_cohort_benchmark.sh`). Heavy runs go to SLURM via `scripts/cluster_run.sh`.
+
 ## Quick Start
 
 ```bash
