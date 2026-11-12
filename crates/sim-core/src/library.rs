@@ -448,8 +448,9 @@ mod platform_tests {
         cfg.frag_len_mean = 130.0;
         cfg.frag_len_sd = 60.0;
         cfg.antisense_rate = 0.0;
-        // Sequencing or germline insertions at a read end are legitimately soft-clipped; exclude them.
-        cfg.ins_rate = 0.0;
+        // Insertions at a read end are legitimately soft-clipped, and a deletion near the end of an
+        // insert barely longer than the read reads into adapter; exclude both.
+        (cfg.ins_rate, cfg.del_rate) = (0.0, 0.0);
         cfg.synthetic_indel_count = 0;
         cfg.two_colour_chemistry = true;
         let out = simulate_run(&cfg, None, None).expect("sim");

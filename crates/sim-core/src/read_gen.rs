@@ -325,7 +325,7 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
 ///
 /// `read = (slice, reverse, mate2)`: `reverse` reads right-to-left in genome order (cycle 0 is the
 /// last base); `mate2` selects the R2 quality profile. In `sr` mode substitutions are drawn from the
-/// emitted quality (`p = 10^(-Q/10)`), so the quality string is calibrated by construction.
+/// emitted quality (`p = 10^(-Q/10)`, measured rates for Q <= 10), so the qualities are calibrated.
 pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
@@ -411,7 +411,7 @@ fn emit_base<R: Rng + ?Sized>(
         ed_hits.push((ed_idx, edited));
     }
     let p_sub = if cfg.read_mode == ReadMode::Sr {
-        phred_error_prob(qual)
+        sr_sub_prob(qual)
     } else {
         (cfg.sub_rate * scale).min(1.0)
     };
@@ -419,6 +419,20 @@ fn emit_base<R: Rng + ?Sized>(
         base = substitute_base(base, rng.gen_range(0..3));
     }
     base
+}
+
+/// Measured per-base mismatch rate of aligned `[Q2, Q3..=Q10]` bases (germline sites excluded) in four
+/// Geuvadis `HiSeq` 2000 runs (`scripts/cluster/h4d_sr.py qerr`): Q2 is a "do not trust" marker,
+/// not `p = 0.63`, and the sparse Q3-Q10 bins sit near 12%. Q11+ stays Phred-calibrated.
+const SR_LOW_Q_ERR: [f64; 2] = [0.1436, 0.1177];
+
+/// `sr` substitution probability of a base with Phred+33 quality byte `qual`.
+fn sr_sub_prob(qual: u8) -> f64 {
+    match qual.saturating_sub(33) {
+        0..=2 => SR_LOW_Q_ERR[0],
+        3..=10 => SR_LOW_Q_ERR[1],
+        _ => phred_error_prob(qual),
+    }
 }
 
 /// Mean-one log-normal per-read error-rate multiplier (read-to-read accuracy heterogeneity).
@@ -557,11 +571,13 @@ mod tests {
             );
             for (s, t) in steps.iter().zip(&trace) {
                 observed += f64::from(u8::from(s.base != t.base));
-                expected += phred_error_prob(s.qual);
+                expected += sr_sub_prob(s.qual);
             }
         }
         let rel = (observed - expected).abs() / expected;
         assert!(rel < 0.08, "observed {observed} vs expected {expected}");
+        assert!((sr_sub_prob(b'#') - SR_LOW_Q_ERR[0]).abs() < 1e-12);
+        assert!((sr_sub_prob(b'5') - phred_error_prob(b'5')).abs() < 1e-12);
     }
 
     #[test]

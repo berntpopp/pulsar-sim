@@ -4,7 +4,8 @@
     python3 -I h4d_sr.py quality <mate1|mate2> a_1.fq.gz b_1.fq.gz ...   > qual_r1.json
     python3 -I h4d_sr.py slip X.fa a.bam b.bam ...                        > slip.json
     python3 -I h4d_sr.py expr genes.gtf a.bam b.bam ...                   > expression.tsv
-    python3 -I h4d_sr.py patch <srcdir> qual_r1.json qual_r2.json slip.json
+    python3 -I h4d_sr.py qerr X.fa a.bam b.bam ...                        > qerr.json
+    python3 -I h4d_sr.py patch <srcdir> qual_r1.json qual_r2.json slip.json [qerr.json]
 
 `quality`: per-cycle-anchor marginal quantiles (21 anchors at k/20 x QUANTILE_GRID) plus the copula
 read variance share and lag-1 autocorrelation of the probability-integral-transformed track
@@ -13,6 +14,8 @@ read variance share and lag-1 autocorrelation of the probability-integral-transf
 and the insertion share of those events (the `read_gen.rs` `sr` slippage model).
 `expr`: gene TPM (`gene_id TPM`) from read-1 counts per gene (first exonic gene hit), divided by the
 mean isoform effective length (`spliced length - 185 + 1`), mean CPM over runs (equal weight).
+`qerr`: per-base mismatch rate of aligned (M) bases with Q2 and with Q3-Q10, pooled over runs
+(equal weight). Germline sites (>= 2 mismatching reads and >= 20% of covering reads) are excluded.
 `patch`: experiment builds only, never run on the committed tree.
 """
 import bisect
@@ -186,6 +189,36 @@ def expr(gtf, bams):
     return "\n".join(lines)
 
 
+def qerr(fasta, bams):
+    seq = "".join(l.strip() for l in open(fasta) if not l.startswith(">")).upper()
+    rates = []
+    for bam in bams:
+        obs, cov, mm = [], Counter(), Counter()
+        for f in sam(bam):
+            p, q = int(f[3]) - 1, 0
+            for n, op in ((int(n), op) for n, op in CIG.findall(f[5])):
+                if op == "M":
+                    for k in range(n):
+                        x = f[9][q + k] != seq[p + k] and seq[p + k] != "N"
+                        cov[p + k] += 1
+                        mm[p + k] += x
+                        obs.append((ord(f[10][q + k]) - 33, x, p + k))
+                    p, q = p + n, q + n
+                elif op in "DN":
+                    p += n
+                elif op in "IS":
+                    q += n
+        germ = {i for i in mm if mm[i] >= 2 and mm[i] / cov[i] >= 0.2}
+        err, tot = Counter(), Counter()
+        for qv, x, i in obs:
+            if i not in germ and qv <= 10:
+                err[qv > 2] += x
+                tot[qv > 2] += 1
+        rates.append([err[b] / tot[b] for b in (False, True)])
+    return {"q2": round(statistics.fmean(r[0] for r in rates), 4),
+            "q3_10": round(statistics.fmean(r[1] for r in rates), 4), "per_run": rates}
+
+
 def sub(text, pattern, repl):
     new, n = re.subn(pattern, lambda _m: repl, text, count=1, flags=re.S)
     if n != 1:
@@ -193,7 +226,7 @@ def sub(text, pattern, repl):
     return new
 
 
-def patch(src, q1, q2, sl):
+def patch(src, q1, q2, sl, qe=None):
     ql, rg = f"{src}/crates/sim-core/src/quality.rs", f"{src}/crates/sim-core/src/read_gen.rs"
     text = open(ql).read()
     for name, path in (("ILLUMINA_R1", q1), ("ILLUMINA_R2", q2)):
@@ -206,6 +239,10 @@ def patch(src, q1, q2, sl):
     s = json.load(open(sl))
     text = sub(open(rg).read(), r"const SR_SLIP: \[f64; 3\] = \[[^\]]*\];",
                f"const SR_SLIP: [f64; 3] = [{s['logit_a']}, {s['logit_b']}, {s['ins_share']}];")
+    if qe:
+        e = json.load(open(qe))
+        text = sub(text, r"const SR_LOW_Q_ERR: \[f64; 2\] = \[[^\]]*\];",
+                   f"const SR_LOW_Q_ERR: [f64; 2] = [{e['q2']}, {e['q3_10']}];")
     open(rg, "w").write(text)
 
 
@@ -217,6 +254,8 @@ def main():
         print(json.dumps(slip(args[0], args[1:])))
     elif cmd == "expr":
         print(expr(args[0], args[1:]))
+    elif cmd == "qerr":
+        print(json.dumps(qerr(args[0], args[1:])))
     elif cmd == "patch":
         patch(*args)
     else:
