@@ -60,3 +60,14 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   ```bash
   cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md
   ```
+
+---
+
+## `H5` — End-to-End Platform Coverage with the PULSAR Aligner
+
+- **Hypothesis:** Every library/platform combination PULSAR supports (Illumina PE dUTP-stranded, PE unstranded, SE, 2x250 PE; ONT dRNA; ONT cDNA; PacBio HiFi) can be simulated, aligned by PULSAR, and scored with `pulsar-sim score` from a valid BGZF `truth.bam` / PULSAR BAM or SAM.
+- **Quantitative Gate:** every run completes (no simulator, aligner, or scorer error) and `mapping_f1 >= 0.95` per run. Junction F1 on the synthetic genome (31 junctions) is reported but not gated: single-read false junctions dominate at this size.
+- **Verification Command:**
+  ```bash
+  scripts/e2e_pulsar.sh <path/to/pulsar> 20000
+  ```
