@@ -162,32 +162,33 @@ pub fn build_pre_mrna_window(
     pre
 }
 
-/// Append a cDNA adapter + chimeric partner tail as soft-clipped bases (`Badread`/`TKSM` model).
+/// Append a platform adapter + chimeric partner as soft-clipped bases (`Badread`/`TKSM` model):
+/// cDNA ligation chimera (`ont-cdna`/`sr`), dRNA internal adapter, or Kinnex unsplit segment.
 pub fn append_chimera_soft_clip<R: Rng + ?Sized>(
     rng: &mut R,
     steps: &mut Vec<ReadBaseStep>,
     partner_trace: &[TxBase],
     strand: Strand,
+    mode: ReadMode,
 ) {
-    const ADAPTER: &[u8] = b"AAGCAGTGGTATCAACGCAGAGTAC";
-    let partner_take = partner_trace.len().min(20);
-    let mut clip = Vec::with_capacity(12 + partner_take);
-    for &b in &ADAPTER[..12] {
-        clip.push(ReadBaseStep {
-            ref_pos_0b: None,
-            base: b,
-            qual: b'5',
-            is_soft_clip: true,
-        });
-    }
+    // `ponytail:` placeholder adapter sequences; partner length caps are hand-set per platform.
+    let (adapter, partner_cap, qual): (&[u8], usize, u8) = match mode {
+        ReadMode::Sr | ReadMode::OntCdna => (b"AAGCAGTGGTATCAACGCAGAGTAC", 20, b'5'),
+        ReadMode::OntDrna => (b"GGCTTCTTCTTGCTCTTAGGTAGTAGGTTC", 300, b'5'),
+        ReadMode::Hifi => (b"AGCTTACTTGTGAAGA", 4000, b'~'),
+    };
+    let partner_take = partner_trace.len().min(partner_cap);
+    let mut clip = Vec::with_capacity(adapter.len() + partner_take);
+    let clip_step = |base| ReadBaseStep {
+        ref_pos_0b: None,
+        base,
+        qual,
+        is_soft_clip: true,
+    };
+    clip.extend(adapter.iter().map(|&b| clip_step(b)));
     for item in partner_trace.iter().take(partner_take) {
         let base = if rng.gen_bool(0.02) { b'A' } else { item.base };
-        clip.push(ReadBaseStep {
-            ref_pos_0b: None,
-            base,
-            qual: b'5',
-            is_soft_clip: true,
-        });
+        clip.push(clip_step(base));
     }
     match strand {
         Strand::Plus => steps.extend(clip),

@@ -7,12 +7,20 @@ use crate::cigar::{ReadBaseStep, TruthAlignment, cigar_ref_span, compose_and_ver
 use crate::config::{ReadMode, ScenarioPreset, SimConfig, SimError};
 use crate::genome::Strand;
 use crate::haplotype::{RnaEditingSite, TxBase};
-use crate::math::{f64_to_usize, sample_normal};
+use crate::long_read::select_long_read_span;
+use crate::math::{f64_to_usize, sample_lognormal};
 use crate::molecules::{SampledMolecule, append_chimera_soft_clip, to_fastq_record};
+use crate::quality::sample_quality_track;
 use crate::read_gen::{
-    MoleculeResult, PreparedTx, append_polya_soft_clip, build_pair_truth_row, make_aln_meta,
-    mutate_slice_to_steps, select_long_read_span,
+    FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, append_polya_soft_clip,
+    build_pair_truth_row, make_aln_meta, mutate_slice_to_steps,
 };
+
+/// `TruSeq` R1 / R2 3' adapter sequences read when the insert is shorter than the read.
+const TRUSEQ_R1_ADAPTER: &[u8] = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA";
+const TRUSEQ_R2_ADAPTER: &[u8] = b"AGATCGGAAGAGCGTCGTGTAGGGAAAGAGTGT";
+/// Shortest sequenced insert (bases); shorter inserts than `read_len` read into the adapter.
+const MIN_INSERT: usize = 35;
 
 /// Library strand protocol relative to the transcript (`RSeQC`/`salmon` nomenclature).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -41,10 +49,12 @@ impl Strandedness {
     }
 
     /// Draw whether R1 (or the single long read) is sense to the transcript.
-    pub fn read1_is_sense<R: Rng + ?Sized>(self, rng: &mut R) -> bool {
+    ///
+    /// `antisense_rate` is the dUTP second-strand leakage of `Reverse` libraries.
+    pub fn read1_is_sense<R: Rng + ?Sized>(self, rng: &mut R, antisense_rate: f64) -> bool {
         match self {
             Self::Forward => true,
-            Self::Reverse => false,
+            Self::Reverse => antisense_rate > 0.0 && rng.gen_bool(antisense_rate.clamp(0.0, 1.0)),
             Self::Unstranded => rng.gen_bool(0.5),
         }
     }
@@ -84,21 +94,22 @@ fn sequence_long<R: Rng + ?Sized>(
 ) -> Result<MoleculeResult, SimError> {
     let (mol, trace, partner_trace, editing_sites) = ctx;
     let qname = format!("{}:L{:06}", cfg.sample_id, mol.mol_idx + 1);
-    let (slice_start, slice_end, trunc_permille) =
-        select_long_read_span(rng, cfg.read_mode, trace.len(), p_tx.tx.strand);
-    let sense = cfg.strandedness.read1_is_sense(rng);
+    let span = select_long_read_span(rng, cfg, trace, p_tx.tx.strand);
+    let sense = cfg.strandedness.read1_is_sense(rng, 0.0);
     let is_rev = (p_tx.tx.strand == Strand::Minus) == sense;
     let mut ed_hits = Vec::new();
     let mut steps = mutate_slice_to_steps(
         rng,
         cfg,
-        (&trace[slice_start..slice_end], is_rev),
+        (&trace[span.start..span.end], is_rev, false),
         editing_sites,
         &mut ed_hits,
     );
+    let mut artifact = span.artifact;
     if let Some(p_tr) = partner_trace {
-        append_chimera_soft_clip(rng, &mut steps, p_tr, p_tx.tx.strand);
-    } else {
+        append_chimera_soft_clip(rng, &mut steps, p_tr, p_tx.tx.strand, cfg.read_mode);
+        artifact = ReadArtifact::Chimera;
+    } else if artifact == ReadArtifact::None {
         append_polya_soft_clip(rng, &mut steps, p_tx.tx.strand, cfg.read_mode);
     }
     let mut flag = if is_rev { 0x10 } else { 0 };
@@ -113,7 +124,7 @@ fn sequence_long<R: Rng + ?Sized>(
         cfg,
         p_tx,
         (&aln, None),
-        (mol.haplotype, edited_cnt, trunc_permille),
+        (mol.haplotype, edited_cnt, span.trunc_permille, artifact),
     );
     let use_uracil = cfg.uracil_alphabet && cfg.read_mode == ReadMode::OntDrna;
     let fq = to_fastq_record(&qname, &aln.seq, &aln.qual, is_rev, use_uracil);
@@ -136,55 +147,47 @@ fn sequence_short<R: Rng + ?Sized>(
     let (mol, trace, editing_sites) = ctx;
     let qname = format!("{}:R{:06}", cfg.sample_id, mol.mol_idx + 1);
     let rlen = cfg.read_len.min(trace.len().div_euclid(2).max(30));
-    let frag_len = if mol.is_pcr_duplicate {
-        f64_to_usize(cfg.frag_len_mean)
-    } else {
-        f64_to_usize(sample_normal(rng, cfg.frag_len_mean, cfg.frag_len_sd))
-    }
-    .clamp(rlen + 10, trace.len());
+    let frag_len =
+        sample_fragment_len(rng, cfg, mol).clamp(MIN_INSERT.min(trace.len()), trace.len());
     let start_max = trace.len().saturating_sub(frag_len);
     let frag_start = (start_max * usize::from(mol.rel_start_permille)).div_euclid(1000);
     let frag_end = (frag_start + frag_len).min(trace.len());
-    let r1_sense = cfg.strandedness.read1_is_sense(rng);
+    let r1_sense = cfg.strandedness.read1_is_sense(rng, cfg.antisense_rate);
     let r1_left = (p_tx.tx.strand == Strand::Plus) == r1_sense;
-    let mut ed_hits = Vec::new();
-    let mut mutate = |s: usize, e: usize, rev: bool, hits: &mut Vec<(usize, bool)>| {
-        mutate_slice_to_steps(rng, cfg, (&trace[s..e], rev), editing_sites, hits)
-    };
-    let (alns, r1_fq, r2_fq) = if cfg.paired {
-        let left = mutate(frag_start, frag_start + rlen, false, &mut ed_hits);
-        let right = mutate(frag_end - rlen, frag_end, true, &mut ed_hits);
-        let pair = compose_pair(
-            &qname,
-            (&left, &right),
-            chrom_seq,
-            p_tx,
-            (mol, cfg, r1_left),
-        )?;
-        let [r1, r2] = pair;
-        let fq1 = to_fastq_record(&qname, &r1.seq, &r1.qual, !r1_left, cfg.uracil_alphabet);
-        let fq2 = to_fastq_record(&qname, &r2.seq, &r2.qual, r1_left, cfg.uracil_alphabet);
-        (vec![r1, r2], fq1, Some(fq2))
+    let ins = rlen.min(frag_end - frag_start);
+    let artifact = if cfg.strandedness == Strandedness::Reverse && r1_sense {
+        ReadArtifact::Antisense
+    } else if ins < rlen {
+        ReadArtifact::AdapterReadthrough
     } else {
-        let (s, e) = if r1_left {
-            (frag_start, frag_start + rlen)
-        } else {
-            (frag_end - rlen, frag_end)
-        };
-        let steps = mutate(s, e, !r1_left, &mut ed_hits);
-        let flag = (if r1_left { 0 } else { 0x10 }) | dup_flag(mol);
-        let meta = make_aln_meta(&qname, p_tx, mol.haplotype, (flag, "*", None, 0));
-        let aln = compose_and_verify_alignment(&steps, chrom_seq, &p_tx.tx.exons, meta)?;
-        let fq = to_fastq_record(&qname, &aln.seq, &aln.qual, !r1_left, cfg.uracil_alphabet);
-        (vec![aln], fq, None)
+        ReadArtifact::None
     };
+    let mut ed_hits = Vec::new();
+    let mut read = |s: usize, rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
+        let window = (&trace[s..s + ins], rev, mate2);
+        let mut steps = mutate_slice_to_steps(rng, cfg, window, editing_sites, hits);
+        if ins < rlen {
+            append_adapter_readthrough(rng, cfg, &mut steps, (rlen, rev, mate2));
+        }
+        steps
+    };
+    let mates = if cfg.paired {
+        let left = read(frag_start, false, !r1_left, &mut ed_hits);
+        let right = read(frag_end - ins, true, r1_left, &mut ed_hits);
+        (left, Some(right))
+    } else {
+        let s = if r1_left { frag_start } else { frag_end - ins };
+        (read(s, !r1_left, false, &mut ed_hits), None)
+    };
+    let (alns, r1_fq, r2_fq) =
+        emit_short_records(&qname, mates, chrom_seq, p_tx, (mol, cfg, r1_left))?;
     let edited_cnt = ed_hits.iter().filter(|(_, e)| *e).count();
     let row = build_pair_truth_row(
         &qname,
         cfg,
         p_tx,
         (&alns[0], alns.get(1)),
-        (mol.haplotype, edited_cnt, 0),
+        (mol.haplotype, edited_cnt, 0, artifact),
     );
     Ok(MoleculeResult {
         r1_fq,
@@ -193,6 +196,100 @@ fn sequence_short<R: Rng + ?Sized>(
         row,
         edited_site_hits: ed_hits,
     })
+}
+
+type ShortRecords = (Vec<TruthAlignment>, FastqRecord, Option<FastqRecord>);
+
+/// Compose and verify single-end or paired alignments and their FASTQ records.
+fn emit_short_records(
+    qname: &str,
+    mates: (Vec<ReadBaseStep>, Option<Vec<ReadBaseStep>>),
+    chrom_seq: &[u8],
+    p_tx: &PreparedTx,
+    spec: (&SampledMolecule, &SimConfig, bool),
+) -> Result<ShortRecords, SimError> {
+    let (mol, cfg, r1_left) = spec;
+    let (first, second) = mates;
+    if let Some(right) = second {
+        let [r1, r2] = compose_pair(qname, (&first, &right), chrom_seq, p_tx, spec)?;
+        let fq1 = to_fastq_record(qname, &r1.seq, &r1.qual, !r1_left, cfg.uracil_alphabet);
+        let fq2 = to_fastq_record(qname, &r2.seq, &r2.qual, r1_left, cfg.uracil_alphabet);
+        return Ok((vec![r1, r2], fq1, Some(fq2)));
+    }
+    let flag = (if r1_left { 0 } else { 0x10 }) | dup_flag(mol);
+    let meta = make_aln_meta(qname, p_tx, mol.haplotype, (flag, "*", None, 0));
+    let aln = compose_and_verify_alignment(&first, chrom_seq, &p_tx.tx.exons, meta)?;
+    let fq = to_fastq_record(qname, &aln.seq, &aln.qual, !r1_left, cfg.uracil_alphabet);
+    Ok((vec![aln], fq, None))
+}
+
+/// Log-normal insert length with arithmetic `frag_len_mean` / `frag_len_sd` (PCR duplicates reuse the mean).
+fn sample_fragment_len<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    mol: &SampledMolecule,
+) -> usize {
+    if mol.is_pcr_duplicate {
+        return f64_to_usize(cfg.frag_len_mean);
+    }
+    let m = cfg.frag_len_mean.max(1.0);
+    let sigma2 = (1.0 + (cfg.frag_len_sd / m).powi(2)).ln();
+    f64_to_usize(sample_lognormal(rng, m.ln() - 0.5 * sigma2, sigma2.sqrt()))
+}
+
+/// Soft-clip the `TruSeq` adapter (then poly-G on 2-colour chemistry, random bases otherwise) after
+/// an insert shorter than the read, at the read's sequencing 3' end.
+fn append_adapter_readthrough<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    steps: &mut Vec<ReadBaseStep>,
+    read: (usize, bool, bool),
+) {
+    let (rlen, reverse, mate2) = read;
+    let n = rlen.saturating_sub(steps.len());
+    if n == 0 {
+        return;
+    }
+    let track = sample_quality_track(rng, cfg, mate2, rlen);
+    let adapter = if mate2 {
+        TRUSEQ_R2_ADAPTER
+    } else {
+        TRUSEQ_R1_ADAPTER
+    };
+    let mut clip: Vec<ReadBaseStep> = (0..n)
+        .map(|k| {
+            let base = adapter.get(k).copied().unwrap_or_else(|| {
+                if cfg.two_colour_chemistry {
+                    b'G'
+                } else {
+                    b"ACGT"[rng.gen_range(0..4)]
+                }
+            });
+            ReadBaseStep {
+                ref_pos_0b: None,
+                base: if reverse { complement(base) } else { base },
+                qual: track[rlen - n + k],
+                is_soft_clip: true,
+            }
+        })
+        .collect();
+    if reverse {
+        clip.reverse();
+        clip.append(steps);
+        *steps = clip;
+    } else {
+        steps.extend(clip);
+    }
+}
+
+const fn complement(b: u8) -> u8 {
+    match b {
+        b'A' => b'T',
+        b'T' => b'A',
+        b'C' => b'G',
+        b'G' => b'C',
+        other => other,
+    }
 }
 
 const fn dup_flag(mol: &SampledMolecule) -> u16 {
@@ -267,7 +364,13 @@ mod tests {
     fn strandedness_and_single_end_orientation() {
         let mut cfg = SimConfig::for_mode(ReadMode::Sr);
         cfg.read_count = 400;
+        cfg.antisense_rate = 0.0;
         assert!(r1_sense_fraction(&cfg) < 1e-9, "dUTP R1 must be antisense");
+        cfg.antisense_rate = 0.05;
+        cfg.read_count = 2000;
+        let leak = r1_sense_fraction(&cfg);
+        assert!((0.03..0.07).contains(&leak), "dUTP leakage fraction {leak}");
+        cfg.read_count = 400;
         cfg.strandedness = Strandedness::Forward;
         assert!(r1_sense_fraction(&cfg) > 1.0 - 1e-9);
         cfg.strandedness = Strandedness::Unstranded;
@@ -278,5 +381,84 @@ mod tests {
         assert_eq!(se.r2_fastq.len(), 0);
         assert!(se.alignments.iter().all(|a| a.flag & 0x1 == 0));
         assert_eq!(se.alignments.len(), 400);
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use std::collections::HashMap;
+
+    use crate::cigar::CigarOp;
+    use crate::config::{ReadMode, SimConfig};
+    use crate::engine::simulate_run;
+    use crate::read_gen::ReadArtifact;
+
+    #[test]
+    fn adapter_readthrough_only_when_insert_shorter_than_read() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_count = 600;
+        cfg.read_len = 100;
+        cfg.frag_len_mean = 130.0;
+        cfg.frag_len_sd = 60.0;
+        cfg.antisense_rate = 0.0;
+        cfg.two_colour_chemistry = true;
+        let out = simulate_run(&cfg, None, None).expect("sim");
+        let art: HashMap<&str, ReadArtifact> = out
+            .truth_reads
+            .iter()
+            .map(|r| (r.qname.as_str(), r.artifact))
+            .collect();
+        let mut n_adapter = 0;
+        for a in &out.alignments {
+            let clip: usize = a
+                .cigar
+                .iter()
+                .map(|op| if let CigarOp::S(n) = *op { n } else { 0 })
+                .sum();
+            let is_rt = art[a.qname.as_str()] == ReadArtifact::AdapterReadthrough;
+            assert_eq!(clip > 0, is_rt, "{} clip={clip}", a.qname);
+            if is_rt {
+                assert_eq!(a.seq.len(), 100);
+                n_adapter += 1;
+                let mut read: Vec<u8> = a.seq.clone();
+                if a.flag & 0x10 != 0 {
+                    read.reverse();
+                    for b in &mut read {
+                        *b = super::complement(*b);
+                    }
+                }
+                let tail = &read[read.len() - clip..];
+                assert!(tail.starts_with(&b"AGATCGGAAGAGC"[..clip.min(13)]));
+                if clip > 40 {
+                    assert!(tail[33..].iter().all(|&b| b == b'G'), "2-colour poly-G");
+                }
+            }
+        }
+        assert!(
+            n_adapter > 20,
+            "expected adapter read-through reads, got {n_adapter}"
+        );
+    }
+
+    #[test]
+    fn supports_2x250_and_long_read_artifacts() {
+        let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+        cfg.read_len = 250;
+        cfg.frag_len_mean = 500.0;
+        cfg.frag_len_sd = 90.0;
+        cfg.read_count = 60;
+        let out = simulate_run(&cfg, None, None).expect("2x250");
+        assert!(out.r1_fastq.iter().any(|r| r.seq.len() == 250));
+        let mut hifi = SimConfig::for_mode(ReadMode::Hifi);
+        hifi.read_count = 200;
+        hifi.chimera_rate = 0.1;
+        hifi.kinnex_truncation_rate = 0.1;
+        let run = simulate_run(&hifi, None, None).expect("kinnex");
+        for kind in [ReadArtifact::Chimera, ReadArtifact::KinnexTruncated] {
+            assert!(
+                run.truth_reads.iter().any(|r| r.artifact == kind),
+                "{kind:?}"
+            );
+        }
     }
 }

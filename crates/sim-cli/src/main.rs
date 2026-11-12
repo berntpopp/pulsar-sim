@@ -60,7 +60,7 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
@@ -93,6 +93,8 @@ fn apply_switch(cfg: &mut SimConfig, flag: &str) -> bool {
         "--single" => cfg.paired = false,
         "--gzip" => cfg.fastq_gz = true,
         "--no-sam" => cfg.write_sam = false,
+        "--quality-binning" => cfg.quality_binning = true,
+        "--two-colour" => cfg.two_colour_chemistry = true,
         _ => return false,
     }
     true
@@ -155,6 +157,13 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--frag-sd" => cfg.frag_len_sd = parse_num(val, "--frag-sd")?,
             "--strandedness" => cfg.strandedness = Strandedness::parse_str(val)?,
             "--sample-id" => cfg.sample_id.clone_from(val),
+            "--antisense-rate" => cfg.antisense_rate = parse_num(val, "--antisense-rate")?,
+            "--internal-priming-rate" => {
+                cfg.internal_priming_rate = parse_num(val, "--internal-priming-rate")?;
+            }
+            "--kinnex-truncation-rate" => {
+                cfg.kinnex_truncation_rate = parse_num(val, "--kinnex-truncation-rate")?;
+            }
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown simulate flag '{other}'"
