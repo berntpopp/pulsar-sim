@@ -21,7 +21,7 @@ fn opt(v: Option<f64>) -> String {
 /// Write `truth_events.tsv` (one row per applied event, observed counts after simulation).
 pub fn write_events_tsv(path: &Path, rows: &[EventTruth]) -> Result<(), SimError> {
     let mut out = String::from(
-        "event_id\tkind\tgene_id\ttx_id\tevent_tx_ids\tchrom\tstart_0b\tend_0b\tstrand\thaplotype\tparams\texpected_psi_h1\texpected_psi_h2\texpected_aaf\tobs_mols_h1\tobs_mols_h2\tobserved_aaf\tgene_mols_h1\tgene_mols_h2\n",
+        "event_id\tkind\tgene_id\ttx_id\tevent_tx_ids\tchrom\tstart_0b\tend_0b\tstrand\thaplotype\tparams\texpected_psi_h1\texpected_psi_h2\texpected_aaf\texpected_obs_share\tobs_mols_h1\tobs_mols_h2\tobserved_aaf\tobserved_obs_share\tgene_mols_h1\tgene_mols_h2\n",
     );
     for r in rows {
         let (o1, o2) = r.obs_mols;
@@ -29,6 +29,9 @@ pub fn write_events_tsv(path: &Path, rows: &[EventTruth]) -> Result<(), SimError
         let carrier = if r.haplotype == 2 { o2 } else { o1 };
         #[expect(clippy::cast_precision_loss, reason = "molecule counts << 2^52")]
         let observed = (total > 0).then(|| carrier as f64 / total as f64);
+        let gene_total = r.gene_mols.0 + r.gene_mols.1;
+        #[expect(clippy::cast_precision_loss, reason = "molecule counts << 2^52")]
+        let obs_share = (gene_total > 0).then(|| total as f64 / gene_total as f64);
         let scope = if r.event_tx_ids.is_empty() {
             String::from("*")
         } else {
@@ -36,7 +39,7 @@ pub fn write_events_tsv(path: &Path, rows: &[EventTruth]) -> Result<(), SimError
         };
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{scope}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{o1}\t{o2}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{scope}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{o1}\t{o2}\t{}\t{}\t{}\t{}",
             r.event_id,
             r.kind.as_str(),
             r.gene_id,
@@ -50,7 +53,9 @@ pub fn write_events_tsv(path: &Path, rows: &[EventTruth]) -> Result<(), SimError
             opt(r.expected_psi.map(|p| p.0)),
             opt(r.expected_psi.map(|p| p.1)),
             opt(r.expected_aaf),
+            opt(r.expected_obs_share),
             opt(observed),
+            opt(obs_share),
             r.gene_mols.0,
             r.gene_mols.1
         );

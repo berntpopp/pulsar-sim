@@ -382,8 +382,8 @@ mod tests {
             let r = ev_rows.iter().find(|r| r[0] == "PTC").expect("PTC row");
             assert!(out.join(&s[0]).join("truth_dog.tsv").exists());
             // Event gene molecules are the same streamed reads the cohort count matrix reports.
-            assert_eq!(num(&r[17]) + num(&r[18]), num(&gene3[i + 1]), "{}", s[0]);
-            let (o1, o2) = (num(&r[14]), num(&r[15]));
+            assert_eq!(num(&r[19]) + num(&r[20]), num(&gene3[i + 1]), "{}", s[0]);
+            let (o1, o2) = (num(&r[15]), num(&r[16]));
             let expected = num(&r[13]);
             assert!((expected - 0.2).abs() < 1e-3, "expected_aaf {expected}");
             let n = o1 + o2;

@@ -59,6 +59,7 @@ fn base_row(
         params,
         expected_psi: None,
         expected_aaf: None,
+        expected_obs_share: None,
         obs_mols: (0, 0),
         gene_mols: (0, 0),
     }
