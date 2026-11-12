@@ -246,9 +246,7 @@ pub fn compose_and_verify_alignment(
     let first_idx = steps
         .iter()
         .position(|s| !s.is_soft_clip && s.ref_pos_0b.is_some())
-        .ok_or_else(|| {
-            SimError::InvalidInput(format!("read {} has no reference-mapped bases", meta.qname))
-        })?;
+        .ok_or_else(|| SimError::UnanchoredRead(meta.qname.clone()))?;
     let last_idx = steps
         .iter()
         .rposition(|s| !s.is_soft_clip && s.ref_pos_0b.is_some())
