@@ -65,3 +65,26 @@ On this small synthetic genome the cDNA and HiFi scores barely move. The ONT cDN
 Still open:
 - **RNA002:** high-error (~10%) direct RNA needs shorter-k seeding, as noted in the `fix/ont-cdna` report.
 - **2x250 junction placement:** exact-coordinate junction F1 is still well below the 10 bp-tolerance figure.
+
+### Re-run with `fix/high-error-seeding` (a902fb8, fast-forwarded onto `integration/h5-h7`)
+
+The change adds a dense k=15 closed-syncmer seed table over annotated exons (Edgar 2021), used only for noisy long reads. It also fixes two long-read chain-scoring bugs: per-locus seed thinning, and intron jumps getting credit for overlapping seeds. Numbers are from the branch agent's runs of `scripts/e2e_pulsar.sh <build> 20000` (seed 42); the raw files are on bih-hpc under `pulsar-seed/`.
+
+| Run | before | after |
+|---|---:|---:|
+| ONT dRNA RNA002 | 0.916 | **0.977** |
+| ONT cDNA | 0.961 | 0.990 |
+| ONT dRNA RNA004 | 0.9987 | 0.9991 |
+| HiFi | 0.9986 | 0.9981 |
+| short-read rows | — | byte-identical BAM records |
+
+**Gate verdict: PASS (8/8 runs, mapping F1 >= 0.95).**
+
+Whole-genome check, 200k reads each. Values are mapping F1 / per-read junction recall / per-read junction precision:
+
+| Read set | PULSAR | minimap2 |
+|---|---|---|
+| ONT cDNA | 0.944 / 0.860 / 0.942 | 0.931 / 0.917 / 0.986 |
+| RNA002 dRNA | 0.915 / 0.789 / 0.911 | 0.910 / 0.901 / 0.983 |
+
+PULSAR now leads minimap2 on mapping F1 for both, but still trails it on exact junction placement for noisy reads.
