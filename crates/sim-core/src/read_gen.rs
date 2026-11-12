@@ -343,8 +343,8 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     };
     let mut track = sample_quality_track(rng, cfg, mate2, cycles);
     track.resize(total.max(cycles), track.last().copied().unwrap_or(b'I'));
-    let scale = per_read_error_scale(rng, cfg);
-    let (del_rate, ins_rate) = (cfg.del_rate * scale, cfg.ins_rate * scale);
+    let (scale, indel_scale) = per_read_error_scales(rng, cfg);
+    let (del_rate, ins_rate) = (cfg.del_rate * indel_scale, cfg.ins_rate * indel_scale);
     let len_cdf = indel_len_cdf(cfg);
     let mut out = Vec::with_capacity(total + 8);
     let mut skip_del = 0usize;
@@ -435,14 +435,30 @@ fn sr_sub_prob(qual: u8) -> f64 {
     }
 }
 
+/// RNA004 per-read log-normal SDs of the (substitution, indel) error scales, fitted by Monte Carlo
+/// on the per-read counts of the pooled same-lab HAC runs (`h4c_err_fit.py`, H4c `C3b`): real
+/// per-read indel rates are much narrower than mismatch rates.
+const RNA004_ERR_SIGMA: (f64, f64) = (0.7, 0.45);
+
+/// Mean-one `(substitution, indel)` per-read error-rate multipliers: RNA004 draws two log-normals
+/// with their own SD from one shared latent; other modes share one multiplier.
+fn per_read_error_scales<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> (f64, f64) {
+    if cfg.read_mode != ReadMode::OntDrna || cfg.drna_chemistry != DrnaChemistry::Rna004 {
+        let s = per_read_error_scale(rng, cfg);
+        return (s, s);
+    }
+    let (sub, indel) = RNA004_ERR_SIGMA;
+    let e = crate::math::sample_std_normal(rng);
+    let scale = |sigma: f64| (sigma * e - 0.5 * sigma * sigma).exp();
+    (scale(sub), scale(indel))
+}
+
 /// Mean-one log-normal per-read error-rate multiplier (read-to-read accuracy heterogeneity).
 ///
 /// `sigma` = observed per-read log-SD of mismatch rate minus binomial noise: SG-NEx
-/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58,
-/// ONT `HG002_RNA004_PolyA_1` 0.83 -> 0.75 (~7 mismatches per read, Poisson log-variance 0.13).
+/// `K562_directRNA_replicate6` 0.47 -> 0.43, `K562_directcDNA_replicate4` 0.61 -> 0.58.
 fn per_read_error_scale<R: Rng + ?Sized>(rng: &mut R, cfg: &SimConfig) -> f64 {
     let sigma: f64 = match cfg.read_mode {
-        ReadMode::OntDrna if cfg.drna_chemistry == DrnaChemistry::Rna004 => 0.75,
         ReadMode::OntDrna => 0.43,
         ReadMode::OntCdna => 0.58,
         // Kinnex FLNC per-read log mismatch SD is 0.98 (`fit_platforms`); `ponytail:` that includes
@@ -599,6 +615,22 @@ mod tests {
             assert!((per_run - want).abs() < 0.1 * want, "L={len}: {per_run}");
             assert!(i * sr.ins_rate > 3.0 * d * sr.del_rate);
         }
+    }
+
+    #[test]
+    fn rna004_indel_scale_is_narrower_than_substitution_scale() {
+        let cfg = SimConfig::for_mode(ReadMode::OntDrna);
+        let mut rng = ChaCha8Rng::seed_from_u64(2);
+        let draws: Vec<(f64, f64)> = (0..4000)
+            .map(|_| per_read_error_scales(&mut rng, &cfg))
+            .collect();
+        let log_sd = |f: fn(&(f64, f64)) -> f64| {
+            let v: Vec<f64> = draws.iter().map(|d| f(d).ln()).collect();
+            let m = v.iter().sum::<f64>() / 4000.0;
+            (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / 4000.0).sqrt()
+        };
+        assert!((log_sd(|d| d.0) - RNA004_ERR_SIGMA.0).abs() < 0.03);
+        assert!((log_sd(|d| d.1) - RNA004_ERR_SIGMA.1).abs() < 0.03);
     }
 
     #[test]
