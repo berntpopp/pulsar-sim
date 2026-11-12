@@ -134,6 +134,7 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
             Strand::Plus
         };
         let (gene_id, tx_id) = extract_gtf_ids(cols[8]);
+        let w = isoform_weight(cols[8]);
         let exon = Exon {
             start_0b: start_1b.saturating_sub(1),
             end_0b: end_1b,
@@ -149,9 +150,9 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
                 strand,
                 exons: vec![exon],
                 event_kind: SpliceEventKind::Annotated,
-                baseline_psi: 1.0,
-                psi_h1: 1.0,
-                psi_h2: 1.0,
+                baseline_psi: w,
+                psi_h1: w,
+                psi_h2: w,
                 nmd_survival: 1.0,
                 hap_survival: (1.0, 1.0),
                 is_annotated: true,
@@ -167,6 +168,41 @@ pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
         )));
     }
     Ok(txs)
+}
+
+/// Gene types that are not poly(A)+ and are depleted from poly(A)-selected libraries.
+const NON_POLYA_GENE_TYPES: [&str; 10] = [
+    "snRNA",
+    "snoRNA",
+    "miRNA",
+    "misc_RNA",
+    "scaRNA",
+    "rRNA",
+    "rRNA_pseudogene",
+    "Mt_tRNA",
+    "Mt_rRNA",
+    "vault_RNA",
+];
+
+/// Relative isoform weight from GENCODE attributes (`1.0` when the GTF has no such tags).
+///
+/// `Ensembl_canonical` isoforms dominate long-read poly(A)+ data, retained-intron isoforms are
+/// minor, and small non-poly(A) RNAs are near-absent; this sets realistic read-length and spliced
+/// fractions under the default log-normal expression (H4).
+fn isoform_weight(attrs: &str) -> f64 {
+    let has = |key: &str, val: &str| attrs.contains(&format!("{key} \"{val}\""));
+    if NON_POLYA_GENE_TYPES.iter().any(|t| has("gene_type", t)) {
+        return 0.01;
+    }
+    let mut w = if has("tag", "Ensembl_canonical") {
+        10.0
+    } else {
+        1.0
+    };
+    if has("transcript_type", "retained_intron") {
+        w *= 0.3;
+    }
+    w
 }
 
 fn extract_gtf_ids(attrs: &str) -> (String, String) {
@@ -358,4 +394,37 @@ pub fn load_external_reference(
         chroms,
         transcripts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gencode_tags_set_isoform_weights() {
+        let row = |tx: &str, extra: &str| {
+            format!(
+                "c\tsrc\texon\t1\t10\t.\t+\t.\tgene_id \"G\"; transcript_id \"{tx}\"; {extra}\n"
+            )
+        };
+        let gtf = [
+            row(
+                "CANON",
+                "gene_type \"protein_coding\"; tag \"Ensembl_canonical\";",
+            ),
+            row(
+                "RI",
+                "gene_type \"protein_coding\"; transcript_type \"retained_intron\";",
+            ),
+            row("PLAIN", ""),
+            row("SNO", "gene_type \"snoRNA\"; tag \"Ensembl_canonical\";"),
+        ]
+        .concat();
+        let w: Vec<f64> = parse_gtf_str(&gtf)
+            .expect("parse")
+            .iter()
+            .map(|t| t.baseline_psi)
+            .collect();
+        assert_eq!(w, vec![10.0, 0.3, 1.0, 0.01]);
+    }
 }

@@ -74,6 +74,19 @@ pub fn baseline_expression(
             for v in genes.values_mut() {
                 *v = sample_lognormal(&mut rng, BASELINE_MEANLOG, BASELINE_SDLOG);
             }
+            // Non-poly(A) small-RNA genes (every isoform at the GTF parser's 0.01 weight) are
+            // depleted by that weight; all other genes keep their draw.
+            let mut depletion: HashMap<&str, f64> = HashMap::new();
+            for tx in &reference.transcripts {
+                let d = depletion.entry(tx.gene_id.as_str()).or_insert(0.0);
+                *d = d.max(tx.baseline_psi.min(1.0));
+            }
+            for (gene, v) in &mut genes {
+                let d = depletion.get(gene.as_str()).copied().unwrap_or(1.0);
+                if d <= 0.01 {
+                    *v *= d;
+                }
+            }
         }
         Some(t) => {
             genes = table_gene_tpm(reference, t);
