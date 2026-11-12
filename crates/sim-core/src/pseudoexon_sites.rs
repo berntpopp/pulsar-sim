@@ -1,7 +1,7 @@
 //! Splice-site-aware pseudoexon placement and causal variant (donor-gain model).
 //!
 //! Deep-intronic pseudoexons are activated when a variant creates a splice site that pairs with a
-//! pre-existing cryptic one (e.g. TIMMDC1 c.596+2146A>G creates a donor; Kremer et al. 2017).
+//! pre-existing cryptic one (e.g. CFTR c.3718-2477C>T creates a donor).
 //! Aligners only accept novel junctions with canonical motifs, so the carrier haplotype must
 //! read `AG` before and `GT` after the pseudoexon (transcript orientation).
 
