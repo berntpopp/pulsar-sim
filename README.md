@@ -21,8 +21,8 @@ cargo run --release -- simulate --scenario long-microexon-indel --out-dir out/mi
 # Score candidate alignments against truth
 cargo run --release -- score --truth-dir out/demo --sam out/demo/truth.sam --out out/demo/score.json
 
-# Run realism evaluation (Geuvadis ERR188383 & SG-NEx Hct116 dRNA/cDNA summaries)
-cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md
+# Realism (H4): compare simulated truth against a REAL BAM (see results/H4_realism.md)
+cargo run --release -- realism --mode sr --real-bam real.bam --fasta real_ref.fa.gz --sim-dir out/demo
 ```
 
 ## Architecture
