@@ -4,8 +4,9 @@ use crate::cigar::{
     CigarOp, TruthAlignment, cigar_ref_span, extract_cigar_introns, verify_read_invariant,
 };
 use crate::config::SimConfig;
-use crate::engine::{plan_run, simulate_run};
+use crate::engine::{finalize_truth, plan_run, simulate_run, stream_run};
 use crate::events::{EventKind, EventTruth, parse_events_toml};
+use crate::expression::effective_length;
 use crate::genome::{SpliceEventKind, Strand};
 use crate::math::usize_to_f64;
 use crate::read_gen::SimRunOutput;
@@ -60,11 +61,19 @@ fn read_base_at(a: &TruthAlignment, pos: usize) -> Option<u8> {
 
 #[test]
 fn exon_skip_reads_carry_skip_junction_at_configured_psi() {
-    let out = sim(
+    let cfg = cfg_with(
         "[[event]]\nid = \"SK\"\nkind = \"exon_skip\"\ngene = \"GENE3\"\nexon = 2\npsi = 0.4\n",
         6000,
     );
+    let out = simulate_run(&cfg, None, None).expect("sim");
     let r = row(&out, "SK");
+    // `psi` is a molecule fraction; short-read fragments are drawn proportional to effective length.
+    let eff = |id: &str| {
+        let tx = out.reference.transcripts.iter().find(|t| t.tx_id == id);
+        effective_length(tx.expect("tx"), &cfg)
+    };
+    let (ls, lp) = (0.4 * eff("GENE3.1.SK"), 0.6 * eff("GENE3.1"));
+    let want = ls / (ls + lp);
     let parent = out
         .truth_reads
         .iter()
@@ -76,8 +85,8 @@ fn exon_skip_reads_carry_skip_junction_at_configured_psi() {
         .filter(|t| t.tx_id == "GENE3.1.SK")
         .count();
     assert!(
-        (frac(event, parent) - 0.4).abs() < 0.05,
-        "psi {}",
+        (frac(event, parent) - want).abs() < 0.05,
+        "fragment fraction {} vs {want}",
         frac(event, parent)
     );
     assert_eq!((r.start_0b, r.end_0b), (9_800, 10_040));
@@ -155,10 +164,20 @@ fn sqtl_sets_haplotype_specific_isoform_usage() {
 
 #[test]
 fn ptc_nmd_alt_allele_fraction_matches_escape_ratio() {
-    let out = sim(
+    // Log-normal baseline TPM can leave GENE3 nearly silent; pin all expression to it.
+    let cfg = cfg_with(
         "[[event]]\nid = \"PTC\"\nkind = \"ptc_nmd\"\ngene = \"GENE3\"\nhaplotype = 1\nnmd_escape = 0.25\n",
-        16_000,
+        6000,
     );
+    let tpm = std::collections::HashMap::from([(String::from("GENE3"), 1e6)]);
+    let plan = plan_run(&cfg, None, None, Some(&tpm)).expect("plan");
+    let mut out = SimRunOutput::empty(&plan);
+    let tally = stream_run(&cfg, &plan, |chunk| {
+        out.extend_from_chunk(chunk);
+        Ok(())
+    })
+    .expect("stream");
+    out.set_truth(finalize_truth(&cfg, &plan, &tally));
     let r = row(&out, "PTC");
     let expected = 0.25 / 1.25;
     assert!((r.expected_aaf.expect("aaf") - expected).abs() < 1e-6);

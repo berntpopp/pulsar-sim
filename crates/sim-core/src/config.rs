@@ -198,6 +198,8 @@ pub struct SimConfig {
     pub gtf_path: Option<PathBuf>,
     /// Optional path to a phased VCF file.
     pub vcf_path: Option<PathBuf>,
+    /// Optional baseline abundance table (`gene_id`/`tx_id` + `TPM`; salmon `quant.sf`, RSEM).
+    pub expression_tsv: Option<PathBuf>,
     /// Output directory where FASTQ and ground-truth files are written.
     pub out_dir: PathBuf,
     /// Write `R1.fq.gz`/`R2.fq.gz` (parallel BGZF) instead of plain `R1.fq`/`R2.fq`.
@@ -238,10 +240,6 @@ pub struct SimConfig {
     pub apobec_ctou_rate: f64,
     /// Emit `U` instead of `T` in FASTQ sequences for direct RNA (`ont-drna`) when enabled.
     pub uracil_alphabet: bool,
-    /// Number of cohort samples to simulate for `FRASER 2.0`-style outlier tables.
-    pub cohort_samples: usize,
-    /// Number of outlier splice events injected across the cohort.
-    pub cohort_outlier_count: usize,
     /// Disable nonsense-mediated decay (`NMD`) degradation (e.g. cycloheximide mode).
     pub nmd_inhibition: bool,
     /// Number of genes regulated under parental imprinting / monoallelic expression.
@@ -257,8 +255,6 @@ pub struct SimConfig {
     pub pcr_dup_rate: f64,
     /// Quadratic fragment/isoform GC survival curve strength around `GC = 0.50` (`Polyester`).
     pub gc_bias_strength: f64,
-    /// Number of latent rank-`q` sequencing-center batch confounders in cohort mode (`FRASER 2.0`).
-    pub cohort_batch_factors: usize,
     /// Illumina `RTA3` (`NovaSeq`) 4-level quality binning (`Q2/Q12/Q23/Q37`) in `sr` mode.
     pub quality_binning: bool,
     /// 2-colour SBS chemistry (NovaSeq/NextSeq): adapter read-through ends in poly-G (no signal = G).
@@ -291,6 +287,7 @@ impl Default for SimConfig {
             fasta_path: None,
             gtf_path: None,
             vcf_path: None,
+            expression_tsv: None,
             out_dir: PathBuf::from("sim_out"),
             fastq_gz: false,
             write_sam: true,
@@ -315,8 +312,6 @@ impl Default for SimConfig {
             adar_atoi_rate: 2e-4,
             apobec_ctou_rate: 2e-5,
             uracil_alphabet: false,
-            cohort_samples: 6,
-            cohort_outlier_count: 2,
             nmd_inhibition: false,
             monoallelic_gene_count: 1,
             de_gene_count: 2,
@@ -324,7 +319,6 @@ impl Default for SimConfig {
             chimera_rate: 0.0,
             pcr_dup_rate: 0.0,
             gc_bias_strength: 0.0,
-            cohort_batch_factors: 0,
             quality_binning: false,
             two_colour_chemistry: false,
             antisense_rate: 0.01,
@@ -454,9 +448,9 @@ impl SimConfig {
 
     /// Validate numerical ranges in the configuration.
     pub fn validate(&self) -> Result<(), SimError> {
-        if self.threads == 0 || self.read_count == 0 || self.cohort_samples == 0 {
+        if self.threads == 0 || self.read_count == 0 {
             return Err(SimError::InvalidInput(String::from(
-                "threads, read_count, and cohort_samples must be >= 1",
+                "threads and read_count must be >= 1",
             )));
         }
         if self.read_len < 30 {
@@ -529,10 +523,8 @@ fn apply_scenario_overrides(cfg: &mut SimConfig, preset: ScenarioPreset) {
             cfg.synthetic_snp_count = 48;
             cfg.synthetic_indel_count = 12;
         }
-        ScenarioPreset::CohortOutlier => {
-            cfg.cohort_samples = 8;
-            cfg.cohort_outlier_count = 3;
-        }
+        // Cohort outliers are injected by `pulsar-sim cohort` (`CohortDesign`), not per sample.
+        ScenarioPreset::CohortOutlier => {}
     }
 }
 
