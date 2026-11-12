@@ -6,11 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::cigar::CigarOp;
 use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
+use crate::engine::simulate_run;
 use crate::math::{
     jsd_bits, ks_two_sample, sample_drna_truncation_fraction, sample_lognormal, sample_normal,
     usize_to_f64, wasserstein_iqr_norm,
 };
-use crate::read_gen::simulate_run;
 
 /// Continuous distribution realism comparison row (`D_KS <= 0.10`, `W_1 / IQR <= 0.10`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

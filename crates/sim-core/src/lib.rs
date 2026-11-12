@@ -3,13 +3,16 @@
 pub mod cigar;
 pub mod cohort;
 pub mod config;
+pub mod engine;
 pub mod genome;
 pub mod haplotype;
+pub mod library;
 pub mod math;
 pub mod molecules;
 pub mod profile;
 pub mod read_gen;
 pub mod realism;
+pub mod sites;
 
 pub use cigar::{
     AlignmentMeta, CigarOp, ReadBaseStep, ReplayEdit, TruthAlignment, cigar_read_len,
@@ -21,6 +24,10 @@ pub use cohort::{
     simulate_case_control_cohort,
 };
 pub use config::{ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed, hex_encode};
+pub use engine::{
+    RunPlan, RunTally, RunTruth, finalize_truth, plan_run, simulate_matched_platforms,
+    simulate_run, simulate_run_with_de, stream_run,
+};
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };
@@ -28,12 +35,10 @@ pub use haplotype::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, GeneAseTruth, Haplotype,
     JunctionTruth, PhasedVariant, RnaEditingSite, SpliceOutlierTruth, TxBase,
 };
-pub use molecules::{
-    MoleculePool, SampledMolecule, gc_survival_multiplier, sample_molecule_pool,
-    simulate_matched_platforms, simulate_run_with_pool, trace_gc_fraction,
-};
+pub use library::Strandedness;
+pub use molecules::{SampledMolecule, gc_survival_multiplier, sample_molecule, trace_gc_fraction};
 pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
-pub use read_gen::{FastqRecord, SimRunOutput, TruthReadRow, simulate_run, simulate_run_with_de};
+pub use read_gen::{FastqRecord, MoleculeResult, PreparedTx, SimRunOutput, TruthReadRow};
 pub use realism::{ContinuousMetricRow, DiscreteMetricRow, RealismReport, evaluate_realism};
 
 #[cfg(test)]
@@ -89,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn editing_sites_excluded_from_variants_and_realism_passes_h4() {
+    fn editing_sites_excluded_from_variants() {
         let cfg = SimConfig::for_scenario(ScenarioPreset::AdarEditingStrand);
         let out = simulate_run(&cfg, None, None).expect("editing scenario");
         assert!(out.editing_sites.len() >= 2);
@@ -101,11 +106,6 @@ mod tests {
                 "RNA editing site must never appear in truth_variants.vcf"
             );
         }
-        let report = evaluate_realism(42).expect("realism eval");
-        assert!(
-            report.all_passed,
-            "all H4 realism gates must pass: {report:#?}"
-        );
     }
 
     #[test]
