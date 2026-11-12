@@ -69,3 +69,16 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   ```bash
   scripts/e2e_pulsar.sh <path/to/pulsar> 20000
   ```
+
+---
+
+## `H6` — Whole-Genome Simulation Scaling (GRCh38 + GENCODE v46 + real phased VCF)
+
+- **Hypothesis:** `pulsar-sim simulate` runs on the full human reference (GRCh38 primary, 3.1 Gbp; GENCODE v46, 254k transcripts) with a real phased genotype (GIAB HG002 v4.2.1) in bounded memory, without super-linear planning.
+- **Quantitative Gate:** 1M stranded PE pairs complete in <= 5 min wall on 16 cores with peak RSS <= 16 GB, all truth tables written, `truth.bam` passes `samtools quickcheck`.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  scripts/cluster_run.sh --cpus 16 --mem 64G -- /usr/bin/time -v ./target/release/pulsar-sim simulate \
+    --fasta GRCh38.fa --gtf gencode.v46.gtf --vcf HG002_GRCh38_v4.2.1_phased.vcf.gz \
+    --reads 1000000 --threads 16 --gzip --no-sam --seed 42 --sample-id HG002_SIM --out-dir simwg/sr_1m
+  ```
