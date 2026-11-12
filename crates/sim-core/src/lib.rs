@@ -223,11 +223,20 @@ mod tests {
             simulate_matched_platforms(&cfg, &[ReadMode::Sr, ReadMode::OntDrna, ReadMode::Hifi])
                 .expect("matched platform simulation");
         assert_eq!(matched.len(), 3);
-        // Same biology; short-read fragments are length-aware (TPM x eff. length), long reads are not.
+        // Same biology: allele-specific truth is shared across platforms (HiFi size selection only
+        // reweights transcripts, so compare genes, not per-isoform mixtures).
         let pis =
             |i: usize| -> Vec<f64> { matched[i].1.ase_truth.iter().map(|g| g.pi_truth).collect() };
         assert_eq!(pis(0), pis(1));
-        assert_eq!(matched[1].1.ase_truth, matched[2].1.ase_truth);
+        let genes = |i: usize| -> Vec<&str> {
+            matched[i]
+                .1
+                .ase_truth
+                .iter()
+                .map(|g| g.gene_id.as_str())
+                .collect()
+        };
+        assert_eq!(genes(1), genes(2));
 
         for (_, run) in &matched {
             assert!(run.truth_reads.iter().any(|r| r.tx_id.ends_with("_PRE")));

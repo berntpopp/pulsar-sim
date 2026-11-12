@@ -194,3 +194,20 @@ The GTF parser now weights isoforms from GENCODE attributes. `Ensembl_canonical`
 | `hifi` (Kinnex FLNC) | 5/10 | 5/10 | 767 → 1071 / 1856 bp | 0.66 → 0.74 / 0.80 |
 
 Read length still fails on both platforms. The HiFi gap is consistent with Kinnex cDNA size selection, which the simulator does not model. Gate: **FAIL**.
+
+### Update: Kinnex size selection (HiFi)
+
+`hifi` molecules are now drawn with a size-selection weight that is log2-normal in transcript length, centred on 1850 bp with an SD of 0.45 in log2 units. It was fitted on the fit half's read-length histogram (L1 distance 1.07 → 0.27). Real Kinnex FLNC reads fall almost entirely between 0.8 and 5 kb.
+
+| `hifi` metric | Before | After | Real |
+|---|---|---|---|
+| `read_length_bp` median | 1071 | 1906 | 1856 |
+| `read_length_bp` `D_KS` / `W_1/IQR` | 0.58 / 1.11 | 0.10 / 0.21 | — |
+| `spliced_read` (unspliced share) | 0.262 | 0.184 | 0.203 |
+
+HiFi still passes 5 of 10; read length misses the strict gate (`D_KS <= 0.10` and `W_1/IQR <= 0.10`) only narrowly. Still failing on HiFi:
+- quality distributions (the Revio-binned qualities make `W_1/IQR` very sensitive);
+- the per-read mismatch and indel spread;
+- the late-cycle quality shape.
+
+Gate: **FAIL**.

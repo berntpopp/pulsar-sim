@@ -43,13 +43,24 @@ pub struct ExpressionPlan {
     pub tx_scale: HashMap<String, f64>,
 }
 
-/// Effective length used for fragment allocation: `max(len - frag_mean + 1, 1)` for short reads, `1` otherwise.
+/// Kinnex FLNC size-selection window: log2-normal in transcript length, fitted on the fit half of
+/// the Revio HG002 Kinnex reads (`fit_platforms`; real lengths span ~1-4 kb, median 1.86 kb).
+const KINNEX_SIZE_MU_BP: f64 = 1850.0;
+const KINNEX_SIZE_SD_LOG2: f64 = 0.45;
+
+/// Effective length used for fragment allocation: `max(len - frag_mean + 1, 1)` for short reads,
+/// the Kinnex size-selection weight for `hifi`, and `1` for ONT.
 #[must_use]
 pub fn effective_length(tx: &Transcript, cfg: &SimConfig) -> f64 {
-    if cfg.read_mode != ReadMode::Sr {
-        return 1.0;
+    let len = usize_to_f64(tx.spliced_len());
+    match cfg.read_mode {
+        ReadMode::Sr => (len - cfg.frag_len_mean + 1.0).max(1.0),
+        ReadMode::Hifi => {
+            let z = (len.max(1.0) / KINNEX_SIZE_MU_BP).log2() / KINNEX_SIZE_SD_LOG2;
+            (-0.5 * z * z).exp().max(1e-6)
+        }
+        ReadMode::OntDrna | ReadMode::OntCdna => 1.0,
     }
-    (usize_to_f64(tx.spliced_len()) - cfg.frag_len_mean + 1.0).max(1.0)
 }
 
 /// Baseline per-gene TPM (sums to `1e6`) and per-transcript share scales.
