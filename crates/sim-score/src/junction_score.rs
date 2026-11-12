@@ -224,12 +224,7 @@ pub fn score_junction_counts(
     let sample_id = truth_dir
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let bam = truth_dir.join("truth.bam");
-    let alns = read_sam_or_bam(if bam.exists() {
-        bam
-    } else {
-        truth_dir.join("truth.sam")
-    })?;
+    let alns = read_sam_or_bam(sim_io::truth_alignment_path(truth_dir))?;
     let truth = true_junction_counts(&alns);
     let annotated = junction_keys(
         &truth_dir.join("truth_junctions.tsv"),

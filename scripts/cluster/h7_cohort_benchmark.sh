@@ -67,11 +67,13 @@ done
 log "score per sample"
 for s in $samples; do
   "$SIM" score-junction-counts --truth-dir "$OUT/sim/$s" --calls "$OUT/align/$s.fraser.tsv" \
-    --outliers "$OUT/sim/cohort/truth_splicing_outliers.tsv" --out "$OUT/scores/$s.junctions.json" >/dev/null
+    --outliers "$OUT/sim/cohort/truth_splicing_outliers.tsv" --out "$OUT/scores/$s.junctions.json" >/dev/null || log "junction scoring failed: $s"
   "$SIM" score-counts --truth "$OUT/sim/cohort/truth_counts.tsv" --counts "$OUT/align/$s.genes.tsv" \
-    --sample "$s" --out "$OUT/scores/$s.counts.json" >/dev/null
-  [[ -s $OUT/align/$s.bam ]] && "$SIM" score --truth-dir "$OUT/sim/$s" --sam "$OUT/align/$s.bam" \
-    --out "$OUT/scores/$s.alignment.json" >/dev/null
+    --sample "$s" --out "$OUT/scores/$s.counts.json" >/dev/null || log "count scoring failed: $s"
+  if [[ -s $OUT/align/$s.bam ]]; then
+    "$SIM" score --truth-dir "$OUT/sim/$s" --sam "$OUT/align/$s.bam" \
+      --out "$OUT/scores/$s.alignment.json" >/dev/null || log "alignment scoring failed: $s"
+  fi
 done
 
 log "pulsar-analyses deep-intronic discovery"

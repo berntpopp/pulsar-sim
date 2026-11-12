@@ -326,7 +326,7 @@ fn run_score(args: &[String]) -> Result<String, SimError> {
     }
     let t_dir =
         truth_dir.ok_or_else(|| SimError::InvalidInput(String::from("--truth-dir is required")))?;
-    let cand_sam = sam_path.unwrap_or_else(|| t_dir.join("truth.sam"));
+    let cand_sam = sam_path.unwrap_or_else(|| sim_io::truth_alignment_path(&t_dir));
     let report = score_from_paths(&t_dir, &cand_sam, vcf_path.as_deref())?;
     if let Some(op) = out_path {
         write_score_report(&report, op)?;
