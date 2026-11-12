@@ -72,6 +72,10 @@ pub enum SpliceEventKind {
     MicroExon,
     /// Variant-activated deep-intronic cryptic pseudoexon (`+200..+5000 bp`).
     CrypticPseudoexon,
+    /// Unspliced downstream-of-gene (`DoG`) readthrough transcription past the TES.
+    DownstreamOfGene,
+    /// Spliced readthrough chimera joining two adjacent same-strand genes.
+    ReadthroughChimera,
 }
 
 impl SpliceEventKind {
@@ -88,6 +92,8 @@ impl SpliceEventKind {
             Self::NagNag => "NAGNAG",
             Self::MicroExon => "micro_exon",
             Self::CrypticPseudoexon => "cryptic_pseudoexon",
+            Self::DownstreamOfGene => "dog",
+            Self::ReadthroughChimera => "readthrough_chimera",
         }
     }
 }
@@ -118,12 +124,19 @@ pub struct Transcript {
     /// Nonsense-mediated decay (`NMD`) survival fraction in `(0.0, 1.0]`.
     #[serde(default = "default_unit_prob")]
     pub nmd_survival: f64,
+    /// Allele-specific NMD survival multipliers `(H1, H2)` (e.g. a PTC on one haplotype).
+    #[serde(default = "default_unit_pair")]
+    pub hap_survival: (f64, f64),
     /// Whether this isoform is present in the reference GTF annotation (`false` for novel skips).
     pub is_annotated: bool,
 }
 
 const fn default_unit_prob() -> f64 {
     1.0
+}
+
+const fn default_unit_pair() -> (f64, f64) {
+    (1.0, 1.0)
 }
 
 impl Transcript {
@@ -292,6 +305,7 @@ fn seed_canonical_genes(chr1: &mut [u8], chr2: &mut [u8], out: &mut Vec<Transcri
             psi_h1: 0.70,
             psi_h2: 0.70,
             nmd_survival: 1.0,
+            hap_survival: (1.0, 1.0),
             is_annotated: true,
         });
     }
@@ -337,6 +351,7 @@ fn inject_se_and_ri(cfg: &SimConfig, base_txs: &[Transcript], out: &mut Vec<Tran
                 psi_h1: psi,
                 psi_h2: psi,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: idx != 0,
             });
         }
@@ -357,6 +372,7 @@ fn inject_se_and_ri(cfg: &SimConfig, base_txs: &[Transcript], out: &mut Vec<Tran
                 psi_h1: 0.20,
                 psi_h2: 0.20,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: false,
             });
         }
@@ -374,11 +390,7 @@ fn inject_nagnag_and_microexons(
         if base.exons.len() >= 2 {
             let mut exons = base.exons.clone();
             exons[1].start_0b += 3;
-            let seq = if base.chrom == "chr1" {
-                &mut *chr1
-            } else {
-                &mut *chr2
-            };
+            let seq = pick_chrom(chr1, chr2, &base.chrom);
             stamp_intron_motif(seq, exons[0].end_0b, exons[1].start_0b, base.strand, false);
             out.push(Transcript {
                 tx_id: format!("{}.NAGNAG{}", base.gene_id, idx + 1),
@@ -391,6 +403,7 @@ fn inject_nagnag_and_microexons(
                 psi_h1: 0.25,
                 psi_h2: 0.25,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: false,
             });
         }
@@ -407,11 +420,7 @@ fn inject_nagnag_and_microexons(
                     end_0b: mid + micro_len,
                 },
             );
-            let seq = if base.chrom == "chr1" {
-                &mut *chr1
-            } else {
-                &mut *chr2
-            };
+            let seq = pick_chrom(chr1, chr2, &base.chrom);
             stamp_intron_motif(seq, exons[0].end_0b, exons[1].start_0b, base.strand, false);
             stamp_intron_motif(seq, exons[1].end_0b, exons[2].start_0b, base.strand, false);
             out.push(Transcript {
@@ -425,10 +434,15 @@ fn inject_nagnag_and_microexons(
                 psi_h1: 0.30,
                 psi_h2: 0.30,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: true,
             });
         }
     }
+}
+
+fn pick_chrom<'a>(chr1: &'a mut [u8], chr2: &'a mut [u8], name: &str) -> &'a mut [u8] {
+    if name == "chr1" { chr1 } else { chr2 }
 }
 
 fn inject_canonical_events(
@@ -473,6 +487,7 @@ fn inject_canonical_events(
                 psi_h1: 0.25,
                 psi_h2: 0.25,
                 nmd_survival: 1.0,
+                hap_survival: (1.0, 1.0),
                 is_annotated: false,
             });
         }
@@ -522,6 +537,7 @@ fn inject_cryptic_events(
                 psi_h1: 0.85,
                 psi_h2: 0.02,
                 nmd_survival: survival,
+                hap_survival: (1.0, 1.0),
                 is_annotated: false,
             });
         }

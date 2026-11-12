@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::events::{EventSpec, validate_specs};
 use crate::library::Strandedness;
 
 /// Errors arising during configuration validation, simulation, or scoring.
@@ -257,6 +258,9 @@ pub struct SimConfig {
     pub gc_bias_strength: f64,
     /// Number of latent rank-`q` sequencing-center batch confounders in cohort mode (`FRASER 2.0`).
     pub cohort_batch_factors: usize,
+    /// Spec-driven biological events (`[[event]]` tables), applied in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub event: Vec<EventSpec>,
 }
 
 impl Default for SimConfig {
@@ -306,6 +310,7 @@ impl Default for SimConfig {
             pcr_dup_rate: 0.0,
             gc_bias_strength: 0.0,
             cohort_batch_factors: 0,
+            event: Vec::new(),
         }
     }
 }
@@ -450,7 +455,7 @@ impl SimConfig {
                 "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
             )));
         }
-        Ok(())
+        validate_specs(&self.event)
     }
 }
 
