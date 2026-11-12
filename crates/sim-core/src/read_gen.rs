@@ -429,19 +429,26 @@ fn emit_base<R: Rng + ?Sized>(
 /// per-read indel rates are much narrower than mismatch rates.
 const RNA004_ERR_SIGMA: (f64, f64) = (0.7, 0.45);
 
+/// Correlation of the RNA004 error latent with the quality read latent (H4c `C3a`): low-quality
+/// reads carry more errors. `cov(log mismatch rate, read-mean latent quality) / sd(...)` = -0.272
+/// on the pooled runs (`fit_platform.py ... 40`), divided by the substitution SD 0.7.
+const RNA004_ERR_RHO: f64 = -0.389;
+
 /// Mean-one `(substitution, indel)` per-read error-rate multipliers. RNA004 (`read_z` given): two
-/// log-normals with their own SD driven by one shared latent; other modes: one shared multiplier.
+/// log-normals with their own SD driven by one shared latent, correlated with the quality read
+/// latent `read_z`; other modes: one shared multiplier.
 fn per_read_error_scales<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     read_z: Option<f64>,
 ) -> (f64, f64) {
-    if read_z.is_none() {
+    let Some(z) = read_z else {
         let s = per_read_error_scale(rng, cfg);
         return (s, s);
-    }
+    };
     let (sub, indel) = RNA004_ERR_SIGMA;
-    let e = sample_std_normal(rng);
+    let rho = RNA004_ERR_RHO;
+    let e = rho * z + (1.0 - rho * rho).sqrt() * sample_std_normal(rng);
     let scale = |sigma: f64| (sigma * e - 0.5 * sigma * sigma).exp();
     (scale(sub), scale(indel))
 }
@@ -578,7 +585,10 @@ mod tests {
         let cfg = SimConfig::for_mode(ReadMode::OntDrna);
         let mut rng = ChaCha8Rng::seed_from_u64(2);
         let draws: Vec<(f64, f64)> = (0..4000)
-            .map(|_| per_read_error_scales(&mut rng, &cfg, Some(0.0)))
+            .map(|_| {
+                let z = sample_std_normal(&mut rng);
+                per_read_error_scales(&mut rng, &cfg, Some(z))
+            })
             .collect();
         let log_sd = |f: fn(&(f64, f64)) -> f64| {
             let v: Vec<f64> = draws.iter().map(|d| f(d).ln()).collect();
@@ -587,6 +597,14 @@ mod tests {
         };
         assert!((log_sd(|d| d.0) - RNA004_ERR_SIGMA.0).abs() < 0.03);
         assert!((log_sd(|d| d.1) - RNA004_ERR_SIGMA.1).abs() < 0.03);
+        // Low-quality reads (negative quality latent) carry more errors.
+        let mean_sub = |z: f64| {
+            let mut r = ChaCha8Rng::seed_from_u64(4);
+            (0..4000)
+                .map(|_| per_read_error_scales(&mut r, &cfg, Some(z)).0)
+                .sum::<f64>()
+        };
+        assert!(mean_sub(-1.5) > 1.5 * mean_sub(1.5));
     }
 
     #[test]
