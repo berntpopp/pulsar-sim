@@ -117,6 +117,24 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
 
 ---
 
+## `H4b` — Out-of-Sample Realism with Frozen Parameters
+
+- **Why:** the v0.2 RNA004 and Kinnex models were fitted on one HG002 run each, and the `H4` "held-out" half is the same run. That is not independent evidence.
+- **Hypothesis:** with every model constant frozen at the commit under test, the simulator is as close to *new* real samples (different sample, run, lab, and for one PacBio set, instrument) as the fit sample itself is.
+- **Reference sets (`data_manifest.toml`, first 200k reads each, minimap2 exactly as `fit_platforms.sh`):**
+  - `ont-drna` RNA004: ONT `HG002_RNA004_PolyA_2` (same sample, other flow cell), ONT `UHRR_RNA004_PolyA_1` (other sample), ENA `ERR13726215` (HEK293T, Mainz), SRA `SRR30786403` (VCaP, other lab).
+  - `hifi`: PacBio Kinnex Revio SCRI heart control (other lab and tissue), Kinnex Revio UHRR (`flnc-1`), Iso-Seq Sequel II UHRR (`flnc-1`; other instrument).
+  - `sr`: Geuvadis `ERR188428`, `ERR188454`, `ERR204916` (nf-core rnasplice chrX subsets), all re-aligned with the same STAR command as the fit sample `ERR188383`.
+- **Noise floor:** the real-vs-real distance `d(fit, new)` between the fit sample (held-out half for long reads) and each new sample, computed by the same `realism` extractor with the new sample as reference.
+- **Quantitative gate (per metric, per new sample):** pass if `d(sim, new) <= max(threshold, d(fit, new))` for every component (`D_KS` and `W_1/IQR` against 0.10, `JSD` against 0.02 bits). A metric is flagged **overfit** if `d(sim, fit)` passes the `H4` threshold but `d(sim, new)` fails this gate on at least half of the new samples.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  GIT_SHA=$(git rev-parse --short HEAD) sbatch -p short -c 16 --mem 48G -t 4:00:00 scripts/cluster/h4_validate.sh
+  python3 -I scripts/cluster/h4b_table.py results/raw > results/raw/H4b_tables.md
+  ```
+
+---
+
 ## `H10` — Head-to-Head vs Established Aligners on Ground Truth
 
 - **Hypothesis:** on identical pulsar-sim truth (GRCh38 + GENCODE v46 + GIAB HG002, seed 42), PULSAR `0.17.0` matches established tools run in their documented RNA-seq mode with matched threads (16): STAR 2.7.11b (GTF sjdb index, per-sample `--twopassMode Basic`), HISAT2 2.2.1 (`--ss`/`--exon` index), subjunc 2.1.1 and Salmon 1.10.3 (decoy-aware, gene-level) for short reads; minimap2 2.31 (`splice -uf -k14` dRNA, `splice` cDNA, `splice:hq -uf` HiFi, all with GENCODE `--junc-bed`) for long reads. Fix branches `fix/variant-created-junctions` (`8302536`) and `fix/long-short-reads` (`f5ab8a7`) are benchmarked alongside `main` (`5707f5d`).

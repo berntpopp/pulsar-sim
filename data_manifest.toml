@@ -58,3 +58,81 @@ sha256 = "5245576183bf1c454e3e4cbaa6bc9bb9e46d979525c4b6aafeea6c5636958fd2"
 bytes = 304945896
 license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
 citation = "Pacific Biosciences, Kinnex full-length RNA HG002 Revio dataset (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+# H4b out-of-sample validation (`scripts/cluster/h4_validate.sh`): first 200k reads of each run,
+# streamed and never stored in full; sha256/bytes are of the derived subset FASTQ.gz. `source_md5`
+# is the md5 the archive publishes for the FULL file, where one exists.
+
+[[datasets]]
+id = "ont_open_data_hg002_rna004_polya2_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: HG002 poly(A) direct RNA, SQK-RNA004, Dorado HAC, second flow cell (technical replicate of the fit run); first 200k reads."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/HG002/RNA004/HG002_RNA004_PolyA_2/HG002_RNA004_PolyA_2.bam"
+sha256 = "5a17581fad5f4bf651924a416ccb19392fe47e0cf7e35f7f31bd16b03193669e"
+bytes = 371260860
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "ont_open_data_uhrr_rna004_polya1_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: Universal Human Reference RNA (different sample), SQK-RNA004, Dorado HAC; first 200k reads."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/UHRR/RNA004/UHRR_RNA004_PolyA_1/UHRR_RNA004_PolyA_1.bam"
+sha256 = "013f243dd7295c51825dc9f1c23b8293ebdba0db568c1c523ef41a99c8ef9811"
+bytes = 348589827
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "ena_err13726215_hek293t_rna004_subset200k"
+description = "ENA ERR13726215 (PRJEB76145, University Medical Center Mainz): HEK293T poly(A) direct RNA, RNA004, PromethION, sample RNA004_polyA_dRNA_HEK293T_SampleC; first 200k reads. Other lab and cell line."
+url = "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR137/015/ERR13726215/ERR13726215.fastq.gz"
+source_md5 = "60acc7f9fc38f78d3cd269fe9d7e7a1c"
+sha256 = "9a03221cbad507db79939d3a8028b95e10fe0afece6761f73cc99393acc10e63"
+bytes = 152735346
+license = "INSDC public data (no use restrictions; ENA/INSDC data policy)"
+citation = "ENA study PRJEB76145, 'Selective RNA modification in situ by circular gRNAs in designer organelles' (University Medical Center Mainz)"
+
+[[datasets]]
+id = "sra_srr30786403_vcap_rna004_subset200k"
+description = "SRA SRR30786403 (PRJNA1164773, GSM8534853): VCaP poly(A) direct RNA, SQK-RNA004, default basecalling, PromethION; first 200k reads. Other lab and cell line."
+url = "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR307/003/SRR30786403/SRR30786403_1.fastq.gz"
+source_md5 = "87878631e4c423a8829360dfd31dbf2c"
+sha256 = "3d55ebd7d5a9e7b488c3a3e8b5e56cdac7b715230857ce6ac902ab054b204019"
+bytes = 216258251
+license = "INSDC public data (no use restrictions; ENA/INSDC data policy)"
+citation = "SRA study PRJNA1164773, 'A Genomic Language Model for Chimera Artifact Detection in Nanopore Direct RNA Sequencing'"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_scri_heart_control_flnc_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, Seattle Children's Research Institute Sample3 heart control (2-FLNC/flnc.bam); first 200k FLNC reads. Other lab and tissue."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-SCRI-Sample3-Heart-Control/2-FLNC/flnc.bam"
+sha256 = "3680ad6477835a98a2bd74269dadbe0718404360a0dbe980b5edabb0bf524058"
+bytes = 262149537
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_revio_uhrr_flnc1_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, UHRR (2-FLNC/flnc-1.bam); first 200k FLNC reads. Other sample."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-UHRR/2-FLNC/flnc-1.bam"
+sha256 = "6d858816abcc00f727a24c0f899ff43655dd71e5db3f46a36a4f7e7ea0b7fecb"
+bytes = 237185110
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_isoseq_sequel2_uhrr_flnc1_subset200k"
+description = "PacBio Kinnex/Iso-Seq full-length RNA, Sequel II, UHRR (DATA-SQ2-UHRR/2-FLNC/flnc-1.bam); first 200k FLNC reads. Other instrument (unbinned CCS qualities)."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-SQ2-UHRR/2-FLNC/flnc-1.bam"
+sha256 = "198bbbc2507bd8e6703034040b64cb16b51690f5bf4816eae5a848582643ead5"
+bytes = 326285930
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "geuvadis_chrx_subsets_err188428_err188454_err204916"
+description = "Geuvadis HiSeq 2000 2x75 chrX read subsets (nf-core/test-datasets rnasplice), ERR188428 (HG00099), ERR188454 (NA19207), ERR204916 (NA19225); re-aligned with STAR together with the sr fit sample ERR188383. sha256 of R1/R2: 86ba6259.../0564b771..., 28b68dd6.../a429376c..., c18212cc.../4d095061... (full values in results/H4b_out_of_sample.md)."
+url = "https://raw.githubusercontent.com/nf-core/test-datasets/rnasplice/chrX_subset/testdata/"
+sha256 = "86ba62598285c692571e0c0c35af82c0356d1313cc4d4a2bc45963664da686ff"
+bytes = 691876
+license = "CC0 / Public Archive (ENA ERP001942 Geuvadis) / MIT (nf-core/test-datasets)"
+citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531); nf-core/test-datasets rnasplice"
