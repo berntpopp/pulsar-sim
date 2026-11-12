@@ -310,8 +310,10 @@ impl Default for SimConfig {
             novel_canonical_count: 2,
             cryptic_pseudoexon_count: 2,
             intron_retention_count: 2,
-            adar_atoi_rate: 0.015,
-            apobec_ctou_rate: 0.005,
+            // Per exonic base; ~1e-4 matches thousands of detectable mRNA editing sites per
+            // sample (REDIportal-scale), not the old 1.5% of all exonic bases.
+            adar_atoi_rate: 2e-4,
+            apobec_ctou_rate: 2e-5,
             uracil_alphabet: false,
             cohort_samples: 6,
             cohort_outlier_count: 2,
