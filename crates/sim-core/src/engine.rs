@@ -11,11 +11,12 @@ use crate::cohort::{build_de_truth, build_junction_and_asj_tables, build_tx_samp
 use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
 use crate::event_apply::apply_events;
 use crate::events::{DogTruth, EventOutcome, EventTruth, finalize_events, merge_causal_variants};
+use crate::expression::{ExprUnits, ExpressionPlan, TpmTable, baseline_expression};
 use crate::genome::{ReferenceData, build_synthetic_reference};
 use crate::haplotype::{
     DifferentialGeneTruth, GeneAseTruth, Haplotype, PhasedVariant, RnaEditingSite, TxBase,
-    build_cohort_outliers, build_gene_ase_priors, build_haplotype_transcript,
-    synthesize_editing_sites, synthesize_phased_variants,
+    build_gene_ase_priors, build_haplotype_transcript, synthesize_editing_sites,
+    synthesize_phased_variants,
 };
 use crate::library::sequence_molecule;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
@@ -58,41 +59,62 @@ impl RunPlan {
         let sites = (&*self.variants, &*self.editing_sites, &self.site_index);
         build_haplotype_transcript(&p_tx.tx, seq, hap, sites)
     }
+
+    /// Replace the sampling table with one built from a per-sample expression plan.
+    ///
+    /// Event expectations (`expected_aaf`, overridden `pi_truth`) are recomputed from the new table.
+    pub fn set_expression(&mut self, cfg: &SimConfig, expr: &ExpressionPlan) {
+        // Restore event `pi` priors: `set_expectations` overwrote them with realised fractions.
+        self.events.override_ase(&mut self.ase_truth);
+        let (cdf, hap_probs) = build_tx_sampling_cdf(cfg, &self.prepared, &self.ase_truth, expr);
+        for (p, hp) in self.prepared.iter_mut().zip(hap_probs) {
+            p.hap_prob_h1 = hp;
+        }
+        self.cdf = cdf;
+        self.events
+            .set_expectations(&self.prepared, &self.cdf, &mut self.ase_truth);
+    }
 }
 
 /// Build the per-sample plan (reference, variants, editing, priors, transcript sampling table).
+///
+/// `external_tpm` (gene or transcript id -> TPM) replaces the default log-normal baseline.
 pub fn plan_run(
     cfg: &SimConfig,
     external_ref: Option<ReferenceData>,
     external_vars: Option<Vec<PhasedVariant>>,
-    external_de: Option<Vec<DifferentialGeneTruth>>,
+    external_tpm: Option<&TpmTable>,
 ) -> Result<RunPlan, SimError> {
     cfg.validate()?;
     let mut reference = external_ref.unwrap_or_else(|| build_synthetic_reference(cfg));
     let base_vars = external_vars.unwrap_or_else(|| synthesize_phased_variants(cfg, &reference));
-    let mut events = apply_events(cfg, &mut reference)?;
+    let events = apply_events(cfg, &mut reference)?;
     let variants = merge_causal_variants(base_vars, &events.causal);
     let editing_sites = synthesize_editing_sites(cfg, &reference, &variants);
     let mut ase_truth = build_gene_ase_priors(cfg, &reference);
     events.override_ase(&mut ase_truth);
-    let de_truth =
-        external_de.unwrap_or_else(|| build_de_truth(cfg, &reference, &variants, &ase_truth));
+    let (baseline, tx_scale) = baseline_expression(cfg, &reference, external_tpm);
+    let de_truth = build_de_truth(cfg, &reference, &variants, &ase_truth, &baseline);
     let site_index = SiteIndex::new(&variants, &editing_sites);
     let mut prepared = prepare_transcripts(&reference, (&variants, &editing_sites, &site_index))?;
-    let (cdf, hap_probs) =
-        build_tx_sampling_cdf(&prepared, &ase_truth, &de_truth, cfg.gc_bias_strength);
-    for (p, hp) in prepared.iter_mut().zip(hap_probs) {
-        p.hap_prob_h1 = hp;
+    for p in &mut prepared {
         p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
     }
-    events.set_expectations(&prepared, &cdf, &mut ase_truth);
     let chrom_idx = reference
         .chroms
         .iter()
         .enumerate()
         .map(|(i, c)| (c.name.clone(), i))
         .collect();
-    Ok(RunPlan {
+    let expr = ExpressionPlan {
+        units: ExprUnits::Tpm,
+        gene_weight: de_truth
+            .iter()
+            .map(|d| (d.gene_id.clone(), d.case_tpm))
+            .collect(),
+        tx_scale,
+    };
+    let mut plan = RunPlan {
         reference,
         variants,
         editing_sites,
@@ -100,10 +122,12 @@ pub fn plan_run(
         de_truth,
         events,
         prepared,
-        cdf,
+        cdf: Vec::new(),
         site_index,
         chrom_idx,
-    })
+    };
+    plan.set_expression(cfg, &expr);
+    Ok(plan)
 }
 
 /// Streaming per-sample truth counters accumulated chunk by chunk.
@@ -120,6 +144,20 @@ pub struct RunTally {
 }
 
 impl RunTally {
+    /// Molecules (fragments / long reads, PCR duplicates included) originating from `gene_id`.
+    #[must_use]
+    pub fn gene_molecules(&self, gene_id: &str) -> usize {
+        self.gene_hap.get(gene_id).map_or(0, |&(h1, h2)| h1 + h2)
+    }
+
+    /// Alignment records spliced across intron `[start_0b, end_0b)` on `chrom`.
+    #[must_use]
+    pub fn junction_reads(&self, chrom: &str, start_0b: usize, end_0b: usize) -> usize {
+        self.junction_hap
+            .get(&(String::from(chrom), start_0b, end_0b))
+            .map_or(0, |&(h1, h2)| h1 + h2)
+    }
+
     fn absorb(&mut self, chunk: &[MoleculeResult]) {
         for mol in chunk {
             self.molecules += 1;
@@ -262,7 +300,7 @@ where
 
 /// Finalize truth tables from the plan priors and the observed streaming tally.
 #[must_use]
-pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunTruth {
+pub fn finalize_truth(_cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunTruth {
     let mut editing_sites = plan.editing_sites.clone();
     for (site, &(edited, total)) in editing_sites.iter_mut().zip(&tally.editing) {
         site.edited_reads = edited;
@@ -277,7 +315,6 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
     }
     let (junction_truth, asj_rows) =
         build_junction_and_asj_tables(&plan.reference, &tally.junction_hap);
-    let outlier_truth = build_cohort_outliers(cfg, &junction_truth);
     let (event_truth, dog_truth) = finalize_events(&plan.events, &tally.tx_hap, &tally.gene_hap);
     RunTruth {
         event_truth,
@@ -286,7 +323,8 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
         ase_truth,
         asj_truth: asj_rows,
         junction_truth,
-        outlier_truth,
+        // Outliers are a cohort concept: rows live in `cohort/truth_*_outliers.tsv`, never per sample.
+        outlier_truth: Vec::new(),
     }
 }
 
@@ -296,17 +334,7 @@ pub fn simulate_run(
     external_ref: Option<ReferenceData>,
     external_vars: Option<Vec<PhasedVariant>>,
 ) -> Result<SimRunOutput, SimError> {
-    simulate_run_with_de(cfg, external_ref, external_vars, None)
-}
-
-/// Execute an in-memory run with optional precomputed differential expression weights.
-pub fn simulate_run_with_de(
-    cfg: &SimConfig,
-    external_ref: Option<ReferenceData>,
-    external_vars: Option<Vec<PhasedVariant>>,
-    external_de: Option<Vec<DifferentialGeneTruth>>,
-) -> Result<SimRunOutput, SimError> {
-    let plan = plan_run(cfg, external_ref, external_vars, external_de)?;
+    let plan = plan_run(cfg, external_ref, external_vars, None)?;
     let mut out = SimRunOutput::empty(&plan);
     let tally = stream_run(cfg, &plan, |chunk| {
         out.extend_from_chunk(chunk);

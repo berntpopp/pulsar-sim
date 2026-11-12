@@ -1,0 +1,418 @@
+//! Cohort count model: per-sample expected molecules `lambda_gi` realised by the read sampler.
+//!
+//! `log mu_gi = log s_i + log q_g + x_i beta_g + gamma_{g,batch(i)} + W_g . h_i`
+//! (`DESeq2` / `ComBat-seq` / RUV-style generative model, papers only). `lambda_gi ~ mu_gi Gamma(1/alpha_g,
+//! alpha_g)` with `alpha_g = (a0 + a1 / mu_g) exp(N(0, sd^2))`; the multinomial molecule draw of the
+//! streaming engine then supplies the Poisson layer, so realised counts are `NB(mu_gi, alpha_g)`.
+//! `residuals = "t5"` swaps the Gamma for a Student-t5 log-scale residual of equal variance.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+
+use crate::cohort_outliers::{SplicingOutlier, inject_expression_outliers, plan_splicing_outliers};
+use crate::config::{SimConfig, SimError, derive_rng_seed};
+use crate::expression::{
+    ExprUnits, ExpressionPlan, TpmTable, baseline_expression, gene_mean_effective_length,
+    sample_de_log2_fc,
+};
+use crate::genome::ReferenceData;
+use crate::math::{f64_to_usize, sample_gamma, sample_normal, sample_std_normal, usize_to_f64};
+
+pub use crate::cohort_outliers::ExpressionOutlier;
+
+/// Residual (biological noise) model around `mu_gi`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Residuals {
+    /// Gamma (-> Negative Binomial after Poisson sampling).
+    #[default]
+    Nb,
+    /// Student-t (5 df) on the log scale, clamped at `|t| <= 8`, variance-matched to `alpha`.
+    T5,
+}
+
+/// `cohort.toml` design: sizes, count model, and outlier injection parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct CohortDesign {
+    /// Total samples.
+    pub samples: usize,
+    /// Case samples (`x_i = 1`), listed after the controls.
+    pub cases: usize,
+    /// Mean library size in molecules (`s_i ~ LogNormal(ln depth, depth_sdlog)`).
+    pub depth: f64,
+    /// Log-scale SD of library size.
+    pub depth_sdlog: f64,
+    /// Number of batches (assigned round-robin; `1` = no batch effect).
+    pub batches: usize,
+    /// SD of per-gene batch shifts `gamma_{g,b}` (natural log).
+    pub batch_sd: f64,
+    /// Number of latent confounders `q` (`h_i ~ N(0, I_q)`).
+    pub latent_factors: usize,
+    /// SD of loadings `W_g`.
+    pub latent_sd: f64,
+    /// Asymptotic dispersion `a0`.
+    pub dispersion_a0: f64,
+    /// Extra-Poisson dispersion `a1` (`alpha = a0 + a1 / mu`).
+    pub dispersion_a1: f64,
+    /// Gene-wise log-normal scatter SD around the dispersion trend.
+    pub dispersion_scatter_sd: f64,
+    /// Fraction of genes that are DE between cases and controls (`FC = 1.5 + Exp(1)`).
+    pub de_fraction: f64,
+    /// Residual model.
+    pub residuals: Residuals,
+    /// Expression outlier frequency per `(gene, sample)`.
+    pub expression_outlier_freq: f64,
+    /// Expression outlier `|z|` on the log2 normalised scale.
+    pub expression_outlier_z: f64,
+    /// Splicing outlier frequency per `(gene, sample)` (genes with an alternative junction).
+    pub splicing_outlier_freq: f64,
+    /// Minimum `|Delta Psi|`.
+    pub splicing_delta_min: f64,
+    /// Maximum `|Delta Psi|`.
+    pub splicing_delta_max: f64,
+}
+
+impl Default for CohortDesign {
+    fn default() -> Self {
+        Self {
+            samples: 10,
+            cases: 0,
+            depth: 1_000_000.0,
+            depth_sdlog: 0.25,
+            batches: 1,
+            batch_sd: 0.3,
+            latent_factors: 2,
+            latent_sd: 0.2,
+            dispersion_a0: 0.05,
+            dispersion_a1: 1.5,
+            dispersion_scatter_sd: 0.5,
+            de_fraction: 0.05,
+            residuals: Residuals::Nb,
+            expression_outlier_freq: 1e-3,
+            expression_outlier_z: 3.0,
+            splicing_outlier_freq: 1e-3,
+            splicing_delta_min: 0.2,
+            splicing_delta_max: 0.8,
+        }
+    }
+}
+
+impl CohortDesign {
+    /// Parse and validate a design from TOML.
+    pub fn from_toml_str(raw: &str) -> Result<Self, SimError> {
+        let d: Self = toml::from_str(raw).map_err(|e| SimError::Serialization(e.to_string()))?;
+        d.validate()?;
+        Ok(d)
+    }
+
+    /// Serialize to TOML (written to `cohort/design.toml` for provenance).
+    pub fn to_toml_string(&self) -> Result<String, SimError> {
+        toml::to_string_pretty(self).map_err(|e| SimError::Serialization(e.to_string()))
+    }
+
+    /// Validate sizes and ranges.
+    pub fn validate(&self) -> Result<(), SimError> {
+        let bad = |m: &str| Err(SimError::InvalidInput(format!("cohort design: {m}")));
+        if self.samples == 0 || self.cases > self.samples || self.batches == 0 {
+            return bad("need samples >= 1, cases <= samples, batches >= 1");
+        }
+        if !self.depth.is_finite() || self.depth < 1.0 {
+            return bad("depth must be >= 1");
+        }
+        let probs = [
+            self.de_fraction,
+            self.expression_outlier_freq,
+            self.splicing_outlier_freq,
+        ];
+        if probs.iter().any(|p| !(0.0..=1.0).contains(p)) {
+            return bad("fractions/frequencies must be in [0, 1]");
+        }
+        let sds = [
+            self.depth_sdlog,
+            self.batch_sd,
+            self.latent_sd,
+            self.dispersion_a0,
+            self.dispersion_a1,
+            self.dispersion_scatter_sd,
+            self.expression_outlier_z,
+        ];
+        if sds.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return bad("SDs, dispersion terms and z must be >= 0");
+        }
+        if !(0.0 < self.splicing_delta_min && self.splicing_delta_min <= self.splicing_delta_max)
+            || self.splicing_delta_max > 1.0
+        {
+            return bad("need 0 < splicing_delta_min <= splicing_delta_max <= 1");
+        }
+        Ok(())
+    }
+}
+
+/// One simulated cohort sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CohortSample {
+    /// `CTRL_NN` or `CASE_NN`.
+    pub sample_id: String,
+    /// Case group membership (`x_i`).
+    pub is_case: bool,
+    /// Batch index `0..batches`.
+    pub batch: usize,
+    /// Library size `s_i` (expected molecules before effects).
+    pub library_size: f64,
+    /// Latent confounders `h_i`.
+    pub latent: Vec<f64>,
+}
+
+/// Per-gene cohort parameters (`truth_de.tsv`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CohortGene {
+    /// Gene identifier.
+    pub gene_id: String,
+    /// Baseline TPM.
+    pub baseline_tpm: f64,
+    /// Molecule share `q_g` (length-aware for short reads; sums to 1).
+    pub q: f64,
+    /// Gene-wise dispersion `alpha_g`.
+    pub dispersion: f64,
+    /// Case-vs-control `log2` fold change (`0` when not DE).
+    pub log2_fc: f64,
+    /// Batch shifts `gamma_{g,b}` (natural log).
+    pub batch_effects: Vec<f64>,
+    /// Latent loadings `W_g`.
+    pub loadings: Vec<f64>,
+}
+
+impl CohortGene {
+    /// Expected molecules `mu_gi` for `sample` before residual noise and outliers.
+    #[must_use]
+    pub fn mean_for(&self, sample: &CohortSample) -> f64 {
+        let de = if sample.is_case {
+            self.log2_fc * std::f64::consts::LN_2
+        } else {
+            0.0
+        };
+        let batch = self.batch_effects.get(sample.batch).copied().unwrap_or(0.0);
+        let latent: f64 = self
+            .loadings
+            .iter()
+            .zip(&sample.latent)
+            .map(|(w, h)| w * h)
+            .sum();
+        sample.library_size * self.q * (de + batch + latent).exp()
+    }
+}
+
+/// Complete cohort plan: samples, gene parameters, `lambda` matrix, and injected outliers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CohortPlan {
+    /// Design the plan was drawn from.
+    pub design: CohortDesign,
+    /// Samples in output order.
+    pub samples: Vec<CohortSample>,
+    /// Genes in sorted `gene_id` order.
+    pub genes: Vec<CohortGene>,
+    /// Expected molecules `lambda[sample][gene]` after residuals and outliers.
+    pub lambda: Vec<Vec<f64>>,
+    /// Injected expression outliers.
+    pub expression_outliers: Vec<ExpressionOutlier>,
+    /// Injected splicing outliers.
+    pub splicing_outliers: Vec<SplicingOutlier>,
+    base_tx_scale: HashMap<String, f64>,
+}
+
+impl CohortPlan {
+    /// Per-sample expression plan (`Molecules` units) including that sample's splicing outliers.
+    #[must_use]
+    pub fn sample_expression(&self, idx: usize) -> ExpressionPlan {
+        let mut tx_scale = self.base_tx_scale.clone();
+        for o in self
+            .splicing_outliers
+            .iter()
+            .filter(|o| o.sample_idx == idx)
+        {
+            for (tx_id, m) in &o.tx_multipliers {
+                *tx_scale.entry(tx_id.clone()).or_insert(1.0) *= m;
+            }
+        }
+        let row = self.lambda.get(idx).map_or(&[][..], Vec::as_slice);
+        ExpressionPlan {
+            units: ExprUnits::Molecules,
+            gene_weight: self
+                .genes
+                .iter()
+                .zip(row)
+                .map(|(g, &l)| (g.gene_id.clone(), l))
+                .collect(),
+            tx_scale,
+        }
+    }
+
+    /// Per-sample config: `sample_id`, `read_count = round(sum lambda)`, `out_dir = base/<sample_id>`.
+    #[must_use]
+    pub fn sample_config(&self, base: &SimConfig, idx: usize) -> SimConfig {
+        let mut cfg = base.clone();
+        if let Some(s) = self.samples.get(idx) {
+            cfg.sample_id.clone_from(&s.sample_id);
+            cfg.out_dir = base.out_dir.join(&s.sample_id);
+        }
+        let total: f64 = self.lambda.get(idx).map_or(0.0, |r| r.iter().sum());
+        cfg.read_count = f64_to_usize(total.round()).max(1);
+        cfg
+    }
+}
+
+/// Draw a complete cohort plan over the genes of `reference`.
+pub fn plan_cohort(
+    cfg: &SimConfig,
+    design: &CohortDesign,
+    reference: &ReferenceData,
+    table: Option<&TpmTable>,
+) -> Result<CohortPlan, SimError> {
+    design.validate()?;
+    let (tpm, base_tx_scale) = baseline_expression(cfg, reference, table);
+    let eff = gene_mean_effective_length(cfg, reference, &base_tx_scale);
+    let genes = draw_genes(cfg, design, &tpm, &eff);
+    let samples = draw_samples(cfg, design);
+    let mut lambda: Vec<Vec<f64>> = samples
+        .iter()
+        .map(|s| draw_lambda_row(cfg, design, s, &genes))
+        .collect();
+    let expression_outliers = inject_expression_outliers(cfg, design, &samples, &mut lambda);
+    let splicing_outliers =
+        plan_splicing_outliers(cfg, design, reference, (&genes, &base_tx_scale), &lambda);
+    Ok(CohortPlan {
+        design: design.clone(),
+        samples,
+        genes,
+        lambda,
+        expression_outliers,
+        splicing_outliers,
+        base_tx_scale,
+    })
+}
+
+fn draw_genes(
+    cfg: &SimConfig,
+    design: &CohortDesign,
+    tpm: &BTreeMap<String, f64>,
+    eff: &HashMap<String, f64>,
+) -> Vec<CohortGene> {
+    let mass: Vec<f64> = tpm
+        .iter()
+        .map(|(g, t)| t * eff.get(g).copied().unwrap_or(1.0))
+        .collect();
+    let total: f64 = mass.iter().sum::<f64>().max(1e-300);
+    tpm.iter()
+        .zip(mass)
+        .map(|((gene_id, &baseline_tpm), m)| {
+            let mut rng =
+                ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_gene", gene_id, 0));
+            let q = m / total;
+            let mu = (design.depth * q).max(1e-9);
+            let scatter = sample_normal(&mut rng, 0.0, design.dispersion_scatter_sd).exp();
+            let dispersion = (design.dispersion_a0 + design.dispersion_a1 / mu) * scatter;
+            let is_de = rng.gen_bool(design.de_fraction) && design.cases > 0;
+            let log2_fc = if is_de {
+                sample_de_log2_fc(&mut rng)
+            } else {
+                0.0
+            };
+            let batch_effects = if design.batches > 1 {
+                (0..design.batches)
+                    .map(|_| sample_normal(&mut rng, 0.0, design.batch_sd))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let loadings = (0..design.latent_factors)
+                .map(|_| sample_normal(&mut rng, 0.0, design.latent_sd))
+                .collect();
+            CohortGene {
+                gene_id: gene_id.clone(),
+                baseline_tpm,
+                q,
+                dispersion,
+                log2_fc,
+                batch_effects,
+                loadings,
+            }
+        })
+        .collect()
+}
+
+fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
+    let n_ctrl = design.samples - design.cases;
+    (0..design.samples)
+        .map(|i| {
+            let is_case = i >= n_ctrl;
+            let sample_id = if is_case {
+                format!("CASE_{:02}", i - n_ctrl + 1)
+            } else {
+                format!("CTRL_{:02}", i + 1)
+            };
+            let mut rng =
+                ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_sample", &sample_id, 0));
+            let library_size = sample_normal(&mut rng, design.depth.ln(), design.depth_sdlog).exp();
+            let latent = (0..design.latent_factors)
+                .map(|_| sample_std_normal(&mut rng))
+                .collect();
+            CohortSample {
+                sample_id,
+                is_case,
+                batch: i % design.batches,
+                library_size,
+                latent,
+            }
+        })
+        .collect()
+}
+
+fn draw_lambda_row(
+    cfg: &SimConfig,
+    design: &CohortDesign,
+    sample: &CohortSample,
+    genes: &[CohortGene],
+) -> Vec<f64> {
+    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
+        cfg.seed,
+        "cohort_counts",
+        &sample.sample_id,
+        0,
+    ));
+    genes
+        .iter()
+        .map(|g| {
+            let mu = g.mean_for(sample);
+            let alpha = g.dispersion;
+            if alpha <= 0.0 || mu <= 0.0 {
+                return mu.max(0.0);
+            }
+            match design.residuals {
+                Residuals::Nb => {
+                    let shape = (1.0 / alpha).max(0.05);
+                    sample_gamma(&mut rng, shape, mu / shape)
+                }
+                Residuals::T5 => {
+                    let sigma = alpha.ln_1p().sqrt();
+                    let chi2 = 2.0 * sample_gamma(&mut rng, 2.5, 1.0);
+                    let t = (sample_std_normal(&mut rng) / (chi2 / 5.0).max(1e-12).sqrt())
+                        .clamp(-8.0, 8.0);
+                    mu * (sigma * t * (3.0_f64 / 5.0).sqrt() - 0.5 * sigma * sigma).exp()
+                }
+            }
+        })
+        .collect()
+}
+
+/// Mean of a slice (`0` when empty).
+pub(crate) fn mean(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / usize_to_f64(v.len())
+    }
+}

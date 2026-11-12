@@ -25,5 +25,3 @@ intron_retention_count = 2
 adar_atoi_rate = 0.0002
 apobec_ctou_rate = 0.00002
 uracil_alphabet = false
-cohort_samples = 1
-cohort_outlier_count = 1
