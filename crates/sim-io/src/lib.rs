@@ -81,6 +81,17 @@ pub struct LoadedTruthBundle {
     pub de_truth: Vec<DifferentialGeneTruth>,
 }
 
+/// Truth alignments of a simulation directory: `truth.bam` (always written), else `truth.sam`.
+#[must_use]
+pub fn truth_alignment_path(dir: &Path) -> std::path::PathBuf {
+    let bam = dir.join("truth.bam");
+    if bam.exists() {
+        bam
+    } else {
+        dir.join("truth.sam")
+    }
+}
+
 /// Convert a `std::io::Error` + path into `SimError::Io`.
 #[must_use]
 pub fn io_err(path: impl AsRef<Path>, source: std::io::Error) -> SimError {
@@ -374,7 +385,7 @@ fn write_outliers_tsv(path: &Path, rows: &[SpliceOutlierTruth]) -> Result<(), Si
 /// Load a `LoadedTruthBundle` from a simulation directory on disk.
 pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundle, SimError> {
     let dir = truth_dir.as_ref();
-    let alignments = read_sam_or_bam(dir.join("truth.sam"))?;
+    let alignments = read_sam_or_bam(truth_alignment_path(dir))?;
     let variants = parse_vcf_file(dir.join("truth_variants.vcf"))?;
     let editing_sites = read_editing_tsv(&dir.join("truth_editing.tsv"))?;
     let gene_ase_rows = read_ase_tsv(&dir.join("truth_ase.tsv"))?;
