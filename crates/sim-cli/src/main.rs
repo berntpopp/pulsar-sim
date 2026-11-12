@@ -7,14 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use sim_core::{
-    ReadMode, ScenarioPreset, SimConfig, SimError, Strandedness, evaluate_realism, format_cigar,
-    learn_profile_from_alignments, plan_run, simulate_case_control_cohort,
+    CohortDesign, ReadMode, RunPlan, ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable,
+    evaluate_realism, format_cigar, learn_profile_from_alignments, plan_cohort, plan_run,
     simulate_matched_platforms, simulate_run,
 };
 use sim_io::{
-    io_err, load_config_file, load_external_reference, load_profile_file, parse_vcf_file,
-    read_sam_or_bam, simulate_to_dir, write_cohort_outputs, write_profile_file,
-    write_realism_outputs, write_simulation_outputs,
+    io_err, load_cohort_design, load_config_file, load_external_reference, load_profile_file,
+    parse_tpm_table, parse_vcf_file, read_sam_or_bam, simulate_cohort_to_dir, simulate_to_dir,
+    write_profile_file, write_realism_outputs, write_simulation_outputs,
 };
 use sim_score::{score_from_paths, write_score_report};
 
@@ -60,9 +60,9 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--gzip] [--no-sam]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa> --gtf <genes.gtf>] [--vcf <phased.vcf>] [--expression-tsv <quant.sf|tpm.tsv>] [--gzip] [--no-sam]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
-           pulsar-sim cohort --out-dir <dir> [--controls <n>] [--cases <n>] [--reads <n>] [--seed <u64>] [--mode sr|ont-cdna|ont-drna|hifi] [--profile <prof.toml>] [--batch-factors <n>] [--nmd-inhibition]\n  \
+           pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
            pulsar-sim realism [--seed <u64>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
@@ -72,18 +72,25 @@ fn usage_text() -> String {
 
 fn run_simulate(args: &[String]) -> Result<String, SimError> {
     let cfg = parse_simulate_config(args)?;
+    let plan = load_plan(&cfg)?;
+    let prov = simulate_to_dir(&cfg, &plan)?;
+    serde_json::to_string_pretty(&prov).map_err(|e| SimError::Serialization(e.to_string()))
+}
+
+/// Optional user TPM table from `cfg.expression_tsv`.
+fn load_tpm(cfg: &SimConfig) -> Result<Option<TpmTable>, SimError> {
+    cfg.expression_tsv.as_ref().map(parse_tpm_table).transpose()
+}
+
+/// Validate `cfg`, load external FASTA/GTF/VCF/TPM inputs, and build the run plan.
+fn load_plan(cfg: &SimConfig) -> Result<RunPlan, SimError> {
     cfg.validate()?;
     let ext_ref = match (&cfg.fasta_path, &cfg.gtf_path) {
         (Some(fa), Some(gtf)) => Some(load_external_reference(fa, gtf)?),
         _ => None,
     };
-    let ext_vars = match &cfg.vcf_path {
-        Some(vp) => Some(parse_vcf_file(vp)?),
-        None => None,
-    };
-    let plan = plan_run(&cfg, ext_ref, ext_vars, None)?;
-    let prov = simulate_to_dir(&cfg, &plan)?;
-    serde_json::to_string_pretty(&prov).map_err(|e| SimError::Serialization(e.to_string()))
+    let ext_vars = cfg.vcf_path.as_ref().map(parse_vcf_file).transpose()?;
+    plan_run(cfg, ext_ref, ext_vars, load_tpm(cfg)?.as_ref())
 }
 
 /// Value-less boolean switches accepted by `simulate`.
@@ -146,6 +153,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
             "--fasta" => cfg.fasta_path = Some(PathBuf::from(val)),
             "--gtf" => cfg.gtf_path = Some(PathBuf::from(val)),
             "--vcf" => cfg.vcf_path = Some(PathBuf::from(val)),
+            "--expression-tsv" => cfg.expression_tsv = Some(PathBuf::from(val)),
             "--pre-mrna" => cfg.pre_mrna_fraction = parse_num(val, "--pre-mrna")?,
             "--chimera-rate" => cfg.chimera_rate = parse_num(val, "--chimera-rate")?,
             "--pcr-dup-rate" => cfg.pcr_dup_rate = parse_num(val, "--pcr-dup-rate")?,
@@ -193,44 +201,38 @@ fn parse_num<T: std::str::FromStr>(val: &str, flag: &str) -> Result<T, SimError>
 }
 
 fn run_cohort(args: &[String]) -> Result<String, SimError> {
-    let mut cfg = SimConfig::default();
-    let mut n_controls = 3usize;
-    let mut n_cases = 3usize;
+    let mut design = CohortDesign::default();
+    let (mut samples, mut cases) = (None, None);
+    let mut rest = Vec::new();
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
-        if flag == "--nmd-inhibition" {
-            cfg.nmd_inhibition = true;
-            idx += 1;
-            continue;
-        }
-        let val = args
-            .get(idx + 1)
-            .ok_or_else(|| SimError::InvalidInput(format!("missing value for {flag}")))?;
-        match flag {
-            "--out-dir" => cfg.out_dir = PathBuf::from(val),
-            "--controls" => n_controls = parse_num(val, "--controls")?,
-            "--cases" => n_cases = parse_num(val, "--cases")?,
-            "--reads" => cfg.read_count = parse_num(val, "--reads")?,
-            "--seed" => cfg.seed = parse_num(val, "--seed")?,
-            "--threads" => cfg.threads = parse_num(val, "--threads")?,
-            "--mode" => cfg.read_mode = ReadMode::parse_str(val)?,
-            "--profile" => cfg.apply_profile(&load_profile_file(val)?),
-            "--batch-factors" => cfg.cohort_batch_factors = parse_num(val, "--batch-factors")?,
-            other => {
-                return Err(SimError::InvalidInput(format!(
-                    "unknown cohort flag '{other}'"
-                )));
+        let val = args.get(idx + 1);
+        match (flag, val) {
+            ("--design", Some(v)) => design = load_cohort_design(v)?,
+            ("--samples", Some(v)) => samples = Some(parse_num(v, "--samples")?),
+            ("--cases", Some(v)) => cases = Some(parse_num(v, "--cases")?),
+            _ => {
+                rest.push(args[idx].clone());
+                idx += 1;
+                continue;
             }
         }
         idx += 2;
     }
-    let cohort = simulate_case_control_cohort(&cfg, n_controls, n_cases)?;
-    write_cohort_outputs(&cfg.out_dir, &cohort)?;
+    design.samples = samples.unwrap_or(design.samples);
+    design.cases = cases.unwrap_or(design.cases);
+    design.validate()?;
+    let cfg = parse_simulate_config(&rest)?;
+    let mut plan = load_plan(&cfg)?;
+    let cohort = plan_cohort(&cfg, &design, &plan.reference, load_tpm(&cfg)?.as_ref())?;
+    simulate_cohort_to_dir(&cfg, &mut plan, &cohort)?;
     Ok(format!(
-        "simulated cohort: {} controls, {} cases in {}",
-        cohort.controls.len(),
-        cohort.cases.len(),
+        "simulated cohort: {} samples ({} cases), {} expression + {} splicing outliers in {}",
+        cohort.samples.len(),
+        design.cases,
+        cohort.expression_outliers.len(),
+        cohort.splicing_outliers.len(),
         cfg.out_dir.display()
     ))
 }
@@ -449,21 +451,24 @@ mod tests {
         assert!(learn_out.contains("profile_name"));
 
         let cohort_dir = out_dir.join("cohort_out");
+        let design_path = out_dir.join("cohort.toml");
+        fs::write(&design_path, "depth = 300.0\nlatent_factors = 1\n").expect("design");
         let cohort_args = vec![
             String::from("cohort"),
+            String::from("--design"),
+            design_path.display().to_string(),
             String::from("--out-dir"),
             cohort_dir.display().to_string(),
-            String::from("--controls"),
-            String::from("1"),
+            String::from("--samples"),
+            String::from("2"),
             String::from("--cases"),
             String::from("1"),
-            String::from("--reads"),
-            String::from("10"),
             String::from("--profile"),
             prof_path.display().to_string(),
         ];
         let cohort_out = dispatch(&cohort_args).expect("cli cohort");
-        assert!(cohort_out.contains("1 controls, 1 cases"));
+        assert!(cohort_out.contains("2 samples (1 cases)"));
+        assert!(cohort_dir.join("cohort/truth_counts.tsv").exists());
         let _ = fs::remove_dir_all(&out_dir);
     }
 }
