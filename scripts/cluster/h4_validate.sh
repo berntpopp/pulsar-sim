@@ -96,8 +96,10 @@ for acc in ERR188383 ERR188428 ERR188454 ERR204916; do
   fi
 done
 sha256sum ./*.fq.gz X.fa.gz genes_chrX.gtf >inputs.sha256
+# Log-normal fragments matched to ERR188383's unspliced TLEN (median 164, IQR 130-250 bp; the other
+# three subsets have medians 161-174): sigma 0.47 -> arithmetic mean 185, SD 90.
 [[ -s sim_sr/truth.bam ]] || "$SIM" simulate --mode sr --fasta X.fa.gz --gtf genes_chrX.gtf --reads 4000 \
-  --read-len 75 --frag-mean 450 --frag-sd 150 --threads 4 --seed $SEED --out-dir sim_sr
+  --read-len 75 --frag-mean 185 --frag-sd 90 --threads 4 --seed $SEED --out-dir sim_sr
 realism sr ERR188383.bam X.fa sim_sr sr_sim_vs_fit
 for acc in ERR188428 ERR188454 ERR204916; do
   realism sr "$acc.bam" X.fa sim_sr "sr_sim_vs_$acc"

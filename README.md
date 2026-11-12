@@ -14,9 +14,9 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | Platform (`--mode`) | Library options | Error / quality model (fitted on real data, `results/H4_realism.md`) |
 |---|---|---|
 | `sr` Illumina PE / SE (`--single`), 2x75–2x250 | `--strandedness reverse` (dUTP, default, 1% antisense leakage) / `forward` / `unstranded`; LogNormal inserts; adapter + poly-G read-through when insert < read | per-cycle Markov quality (R1/R2), quality-calibrated substitutions, optional NovaSeq Q-binning |
-| `ont-drna` | sense, 3'-anchored with 5' truncation, `U` alphabet; `--drna-chemistry rna004` (default) / `rna002` | RNA004: ONT open-data HG002 spectrum + quality; RNA002: SG-NEx; homopolymer deletions, internal-adapter chimeras |
+| `ont-drna` | sense, 3'-anchored with 5' truncation, `U` alphabet; `--drna-chemistry rna004` (default) / `rna002` | RNA004: ONT open-data HG002 spectrum + quality (Dorado HAC; other basecaller setups differ more than the model error, see `H4b`); RNA002: SG-NEx; homopolymer deletions, internal-adapter chimeras |
 | `ont-cdna` | unstranded (50/50), internal priming at A-rich stretches | SG-NEx cDNA spectrum, ligation chimeras |
-| `hifi` (Iso-Seq / Kinnex) | sense FLNC | PacBio Kinnex Revio HG002 FLNC spectrum + binned quality, homopolymer deletions, 2.1% chimeras; truncated-array rate opt-in |
+| `hifi` (Iso-Seq / Kinnex) | sense FLNC | PacBio Kinnex Revio FLNC spectrum (indels: mean of 3 public Revio runs) + binned quality, `--hifi-quality-bins revio-q40` (default) / `revio-q50`, homopolymer deletions, 2.1% chimeras; truncated-array rate opt-in |
 
 Configs saved before the RNA004 default have no `drna_chemistry` key and now load as `rna004`; add `drna_chemistry = "rna002"` to reproduce an old dRNA run. With a GENCODE GTF, isoforms are weighted from its tags: `Ensembl_canonical` 10×, `retained_intron` 0.3×, and non-poly(A) small-RNA genes 0.01×. Transcript-level rows in `--expression-tsv` override them; gene-level rows keep them for the split between isoforms.
 
