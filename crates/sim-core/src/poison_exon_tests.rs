@@ -115,16 +115,13 @@ fn param(params: &str, key: &str) -> f64 {
 }
 
 #[test]
-fn observed_psi_and_gene_scale_arithmetic() {
+fn observed_psi_arithmetic() {
     assert!((observed_psi(0.5, 0.2) - 0.1 / 0.6).abs() < 1e-12);
     assert!(
         (observed_psi(0.3, 1.0) - 0.3).abs() < 1e-12,
         "no NMD: observed = psi"
     );
     assert!(observed_psi(1.0, 0.0).abs() < 1e-12 && observed_psi(0.0, 0.3).abs() < 1e-12);
-    assert!((gene_scale(0.5, 0.2, 1.0) - 0.6).abs() < 1e-12);
-    assert!((gene_scale(0.5, 0.2, 0.5) - 0.8).abs() < 1e-12);
-    assert!((gene_scale(0.5, 1.0, 1.0) - 1.0).abs() < 1e-12);
 }
 
 #[test]
@@ -169,8 +166,14 @@ fn event_moves_share_onto_an_nmd_copy_and_reports_the_model() {
         (EventKind::PoisonExon, [String::from("A.1.PX")].as_slice())
     );
     assert!((param(&row.params, "psi_obs_h1") - 0.1667).abs() < 1e-9);
-    // A.1 carries half of gene A's isoform weight (A.2 already includes the exon): 1 - 0.5 * 0.8 * 0.5.
-    assert!((param(&row.params, "gene_scale_h2") - 0.8).abs() < 1e-9);
+    // sr fragments: effective length 453 - 320 + 1 = 134 (A.1), 198 (A.2 and the copy);
+    // 1 + 0.5 * (0.2 * 198 - 134) / (134 + 198). The ONT run below checks the molecule form.
+    let want = 1.0 + 0.5 * 0.2f64.mul_add(198.0, -134.0) / 332.0;
+    assert!(
+        (param(&row.params, "gene_scale_h2") - want).abs() < 1e-4,
+        "{}",
+        row.params
+    );
     assert!(row.params.contains("annotated_exon=true") && row.params.contains("nmd_targets=1/1"));
     assert!(out.causal.is_empty() && row.haplotype == 0);
     // Annotated exon by number, with a causal variant; cycloheximide mode disables NMD.
@@ -254,6 +257,8 @@ fn reads_show_the_observed_psi_and_the_gene_count_reduction() {
     // Expected share among A's molecules: 0.1 / (0.5 + 0.1 + 1.0) of copy / A.1 / A.2 weight.
     assert!((p - 0.1 / 1.6).abs() < 1e-6, "{p}");
     let want = param(&row.params, "gene_scale_h1");
+    // Molecules (ONT, effective length 1): 1 - psi (1 - r) m with m = 1/2 (A.2 already has the exon).
+    assert!((want - 0.8).abs() < 1e-9, "{want}");
     let got = with / base;
     assert!((got - want).abs() < 0.06, "gene scale {got} vs {want}");
 }

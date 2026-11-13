@@ -6,17 +6,18 @@
 //! inclusion copy whose first in-frame stop (frame = the isoform's longest ATG ORF) is a new PTC more
 //! than 55 nt upstream of its last exon junction (Lindeboom rule, [`is_nmd_target`]) survives NMD with
 //! `r` (`1` under `nmd_inhibition`). Observed inclusion is then `Psi r / (Psi r + 1 - Psi)` and the
-//! isoform family's molecules scale by `1 - Psi (1 - r)`. Copies without such a PTC escape NMD
+//! isoform family's molecules scale by `1 - Psi (1 - r)` (`gene_scale_h*` in truth: length-weighted). Copies without such a PTC escape NMD
 //! (`r = 1`, counted in `nmd_targets`); an exon that triggers NMD in no isoform is rejected.
 
 use crate::config::{SimConfig, SimError};
 use crate::event_apply::{alt_base, base_row, causal_snv, chrom_seq};
 use crate::event_ops::{
-    bad, exon_genomic_idx, exons_valid, genomic_to_spliced, is_nmd_target, psi_mass, resolve_tx,
+    bad, exon_genomic_idx, exons_valid, genomic_to_spliced, is_nmd_target, resolve_tx,
     spliced_to_genomic, transition,
 };
 use crate::event_siblings::derive_edited;
 use crate::events::{EventOutcome, EventSpec};
+use crate::expression::effective_length;
 use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::PhasedVariant;
 
@@ -24,11 +25,6 @@ use crate::haplotype::PhasedVariant;
 pub(crate) fn observed_psi(psi: f64, r: f64) -> f64 {
     let denom = psi.mul_add(r, 1.0 - psi);
     if denom > 0.0 { psi * r / denom } else { 0.0 }
-}
-
-/// Gene molecule scale when NMD-target isoforms carry share `m` of the gene's isoform weight.
-pub(crate) fn gene_scale(psi: f64, r: f64, m: f64) -> f64 {
-    (psi * (1.0 - r)).mul_add(-m, 1.0)
 }
 
 /// Poison exon interval: exon `exon` of the target isoform, or `start`..=`end` (1-based).
@@ -164,32 +160,47 @@ fn causal_variant(
     Ok(Some(causal_snv(spec, chrom, pos, (ref_b, alt), hap)))
 }
 
-/// Model expectations (observed psi, gene scale, NMD target count) before the event moves any share.
+/// Model expectations before the event moves any share: observed psi among NMD-target families and
+/// the gene's expected sampled-unit scale per haplotype. Units are weighted by [`effective_length`], as
+/// the sampler weights them (short-read fragments; 1 per molecule for ONT), so a long NMD-target isoform
+/// costs the gene more fragments than molecules; the copy's own length (+ exon) is included.
 fn model_params(
+    cfg: &SimConfig,
     reference: &ReferenceData,
     gene: &str,
     targets: &[(usize, Vec<Exon>, Option<usize>)],
-    (p1, p2): (f64, f64),
-    r: f64,
+    (p1, p2, r): (f64, f64, f64),
 ) -> String {
-    let nmd: Vec<&Transcript> = targets
+    let len = |t: &Transcript| effective_length(t, cfg);
+    let live =
+        |t: &Transcript| t.baseline_psi > 0.0 && t.event_kind != SpliceEventKind::CrypticPseudoexon;
+    let base = reference
+        .transcripts
         .iter()
-        .filter(|t| t.2.is_some())
-        .map(|t| &reference.transcripts[t.0])
-        .collect();
-    let mass = nmd
-        .iter()
-        .filter(|t| t.baseline_psi > 0.0)
-        .fold((0.0, 0.0), |a, t| (a.0 + t.psi_h1, a.1 + t.psi_h2));
-    let g = psi_mass(reference, gene, None);
-    let share = |m: f64, g: f64| if g > 0.0 { m / g } else { 0.0 };
+        .filter(|t| t.gene_id == gene && live(t))
+        .fold((0.0, 0.0), |a, t| {
+            (a.0 + t.psi_h1 * len(t), a.1 + t.psi_h2 * len(t))
+        });
+    let mut delta = (0.0, 0.0);
+    for (i, exons, ptc) in targets {
+        let t = &reference.transcripts[*i];
+        if live(t) {
+            let incl = Transcript {
+                exons: exons.clone(),
+                ..t.clone()
+            };
+            let d = if ptc.is_some() { r } else { 1.0 }.mul_add(len(&incl), -len(t));
+            delta = (delta.0 + t.psi_h1 * p1 * d, delta.1 + t.psi_h2 * p2 * d);
+        }
+    }
+    let scale = |d: f64, b: f64| if b > 0.0 { 1.0 + d / b } else { 1.0 };
     format!(
         "psi_obs_h1={:.4};psi_obs_h2={:.4};gene_scale_h1={:.4};gene_scale_h2={:.4};nmd_targets={}/{}",
         observed_psi(p1, r),
         observed_psi(p2, r),
-        gene_scale(p1, r, share(mass.0, g.0)),
-        gene_scale(p2, r, share(mass.1, g.1)),
-        nmd.len(),
+        scale(delta.0, base.0),
+        scale(delta.1, base.1),
+        targets.iter().filter(|t| t.2.is_some()).count(),
         targets.len()
     )
 }
@@ -225,7 +236,7 @@ pub(crate) fn poison_exon_event(
         .transcripts
         .iter()
         .any(|t| t.gene_id == parent.gene_id && t.is_annotated && t.exons.contains(&pe));
-    let model = model_params(reference, &parent.gene_id, &targets, (p1, p2), r);
+    let model = model_params(cfg, reference, &parent.gene_id, &targets, (p1, p2, r));
     let mut ids = Vec::with_capacity(targets.len());
     for (i, exons, t_ptc) in targets {
         let edit = (i, exons);
