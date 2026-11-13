@@ -93,6 +93,8 @@ def event_junctions(sim, events, introns):
         by_sample[e["sample"]].append(e)
     for s, evs in by_sample.items():
         tj = tsv(sim / s / "truth_junctions.tsv")
+        don = tj.groupby(["chrom", "intron_start_0b"]).read_count.sum()
+        acc = tj.groupby(["chrom", "intron_end_0b"]).read_count.sum()
         for e in evs:
             rows = tj[tj.tx_id.isin(e["event_tx"])]
             parent = introns.get(e["parent"], set())
@@ -103,6 +105,9 @@ def event_junctions(sim, events, introns):
                 if key not in parent and not chim:
                     js[key] = js.get(key, 0) + int(r.read_count)
             e["junctions"] = js
+            # Truth-count intron Jaccard (split reads only): the effect a junction caller can see at best.
+            e["truth_jaccard"] = max((n / max(don.get((e["chrom"], a), 0) + acc.get((e["chrom"], b), 0) - n, 1)
+                                      for (a, b), n in js.items()), default=0.0)
 
 
 def load_matrix(samples, path_of, cols, key_cols):
@@ -264,7 +269,9 @@ def main():
         hits = dict(pe=pe_hit, junction=jhit, ir=ir_hit, dog=dog_hit, ase=ase_hit)
         rows.append(dict(sample=s, event_id=e["event_id"], kind=lab, gene=e["gene"], method=method,
                          support=support, event_mols=e["mols"], novel_junction_reads=sum(js.values()),
-                         het_snp_reads=het_reads, detected=hits[method], junction_caller=jhit,
+                         het_snp_reads=het_reads,
+                         truth_jaccard=round(e["truth_jaccard"], 4) if method in ("junction", "pe") else None,
+                         detected=hits[method], junction_caller=jhit,
                          pe_screen=pe_hit, exonskip_screen=es_hit, ir_caller=ir_hit, dog_caller=dog_hit,
                          ase_caller=ase_hit))
     ev = pd.DataFrame(rows)
