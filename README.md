@@ -32,6 +32,8 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
+| H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
+| H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 
 ### Defaults
 
@@ -96,7 +98,7 @@ Without `tx`, the longest annotated isoform of `gene` is used. Events apply in f
 [[event]]
 id = "SKIP3"          # unique; becomes tx suffix, VCF ID and INFO/EVENT
 kind = "exon_skip"    # exon_skip | intron_retention | alt_ss | pseudoexon | sqtl | ptc_nmd
-gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera
+gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera | poison_exon
 exon = 3
 psi = 0.3             # or psi_h1 / psi_h2 (haplotype-specific)
 
@@ -111,11 +113,33 @@ nmd_escape = 0.2      # expected AAF = r / (1 + r)
 Parameters per kind: `intron_retention {intron, psi}`, `alt_ss {intron, site = "a5ss"|"a3ss", shift, psi}`,
 `pseudoexon {start, end, haplotype, psi, nmd_escape, pos?, alt?}`, `sqtl {tx, psi_h1, psi_h2}`,
 `allelic_imbalance {aaf, haplotype}`, `monoallelic {haplotype = silenced, leak?}`,
-`readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`.
+`readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`,
+`poison_exon {exon | start/end, psi | psi_h1/psi_h2, nmd_escape?, pos?, alt?, haplotype?}`.
+A poison exon (`exon` of `tx` / the longest isoform, or any `start`..`end`) is spliced into every annotated
+isoform whose intron contains it at pre-NMD inclusion Ψ; an inclusion copy whose first in-frame stop (frame of
+the isoform's longest ORF) is a new PTC > 55 nt upstream of its last exon junction survives NMD with `r`
+(default 0.25, `1` with `--nmd-inhibition`), so observed Ψ = Ψr / (Ψr + 1 − Ψ) and the gene loses
+`Ψ(1 − r)` of those isoforms' molecules. Copies without such a PTC escape NMD (`nmd_targets` in `params`);
+an exon that triggers NMD in no isoform is rejected. `params` also gives `psi_obs_h1/h2`, `gene_scale_h1/h2`,
+`ptc_pos_1b` and `annotated_exon`; `pos` adds a causal SNV on `haplotype` (default 1).
+Poison-exon preset: `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, the GENCODE v46 /
+Ensembl exon in legacy intron 20; Tang et al. 2025 *JCI Insight*, PMID 39946203).
 Real clinical example: `presets/clinical_deep_intronic.toml` (TIMMDC1 c.596+2146A>G, an 80 bp cryptic pseudoexon at chr3:119515860-119515939 on GRCh38 + GENCODE v46, checked against Ensembl, the reference motifs and SpliceAI).
 Truth: `truth_events.tsv` (expected vs observed haplotype molecule counts), `truth_dog.tsv`,
 chimera junctions in `truth_junctions.tsv` (`event_kind = readthrough_chimera`), causal variants in
 `truth_variants.vcf` (`ID` / `INFO/EVENT`).
+
+## Aligner annotation (`aligner.gtf`)
+
+`transcripts.gtf` is the truth: every simulated isoform, events included. `--aligner-gtf-hide-fraction <f>`
+(TOML `aligner_gtf_hide_fraction`; off by default, outputs then unchanged) also writes `aligner.gtf`, the
+annotation to give an aligner: annotated isoforms only (no event-derived or unannotated isoforms), minus a
+seeded fraction `f` of the multi-exon ones (drawn per transcript id, so every cohort sample hides the same; a
+cohort writes one `cohort/aligner.gtf`). Truth: `truth_hidden_transcripts.tsv`
+(`tx_id gene_id chrom strand exons novel_introns`) and, per sample, `truth_junction_novelty.tsv`
+(`junction_id novelty`, one row per `truth_junctions.tsv` row): `annotated` (intron in `aligner.gtf`),
+`novel_in_catalog` (both splice sites are sites of `aligner.gtf` introns), `novel_not_in_catalog`; matched by
+coordinate, strand-agnostic, as an aligner sees them (SQANTI-SIM's FSM / NIC / NNC idea, reimplemented).
 
 ## Expression & Cohorts
 
@@ -203,8 +227,8 @@ shared annotation (private event isoforms are not in it).
 | `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
 
 Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites) apart from
-`[[sample_event]]` causal variants; the GTF given to
-the aligner is the full simulated annotation; `truth_counts` count fragments by gene of origin (no
+`[[sample_event]]` causal variants; `transcripts.gtf` is the full simulated annotation
+(give aligners `aligner.gtf`, above); `truth_counts` count fragments by gene of origin (no
 strand-unaware overlap resolution).
 
 ## Architecture
