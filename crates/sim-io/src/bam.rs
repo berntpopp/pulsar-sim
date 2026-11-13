@@ -121,8 +121,15 @@ pub fn encode_bam_record<S: std::hash::BuildHasher>(
         "*" => -1,
         other => *ref_ids.get(other).unwrap_or(&-1),
     };
-    let n_cigar = u16::try_from(aln.cigar.len())
-        .map_err(|_| SimError::InvalidInput(format!("read {} has > 65535 CIGAR ops", aln.qname)))?;
+    // SAMv1 4.2.2: more than 65535 ops go to a `CG:B,I` tag behind a `<qlen>S<rlen>N` placeholder.
+    let span = cigar_ref_span(&aln.cigar).max(1);
+    let long = aln.cigar.len() > usize::from(u16::MAX);
+    let placeholder = [
+        CigarOp::S(aln.seq.len()),
+        CigarOp::N(cigar_ref_span(&aln.cigar)),
+    ];
+    let cigar: &[CigarOp] = if long { &placeholder } else { &aln.cigar };
+    let n_cigar = u16::try_from(cigar.len()).unwrap_or(2);
     let l_name = u8::try_from(aln.qname.len() + 1)
         .map_err(|_| SimError::InvalidInput(format!("read name too long: {}", aln.qname)))?;
     let start = out.len();
@@ -131,7 +138,6 @@ pub fn encode_bam_record<S: std::hash::BuildHasher>(
     push_i32(out, aln.pos_0b);
     out.push(l_name);
     out.push(aln.mapq);
-    let span = cigar_ref_span(&aln.cigar).max(1);
     out.extend_from_slice(&reg2bin(aln.pos_0b, aln.pos_0b + span).to_le_bytes());
     out.extend_from_slice(&n_cigar.to_le_bytes());
     out.extend_from_slice(&aln.flag.to_le_bytes());
@@ -144,19 +150,32 @@ pub fn encode_bam_record<S: std::hash::BuildHasher>(
     push_i32s(out, aln.tlen);
     out.extend_from_slice(aln.qname.as_bytes());
     out.push(0);
-    for op in &aln.cigar {
-        let len = u32::try_from(op.len()).unwrap_or(u32::MAX >> 4);
-        out.extend_from_slice(&((len << 4) | op.bam_op_code()).to_le_bytes());
-    }
+    push_cigar(out, cigar);
     for pair in aln.seq.chunks(2) {
         let hi = nt16_code(pair[0]) << 4;
         out.push(hi | pair.get(1).map_or(0, |&b| nt16_code(b)));
     }
     out.extend(aln.qual.iter().map(|&q| q.saturating_sub(33)));
     push_truth_tags(aln, out);
+    if long {
+        out.extend_from_slice(b"CGBI");
+        out.extend_from_slice(
+            &u32::try_from(aln.cigar.len())
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        push_cigar(out, &aln.cigar);
+    }
     let block = i32::try_from(out.len() - start - 4).unwrap_or(i32::MAX);
     out[start..start + 4].copy_from_slice(&block.to_le_bytes());
     Ok(())
+}
+
+fn push_cigar(out: &mut Vec<u8>, ops: &[CigarOp]) {
+    for op in ops {
+        let len = u32::try_from(op.len()).unwrap_or(u32::MAX >> 4);
+        out.extend_from_slice(&((len << 4) | op.bam_op_code()).to_le_bytes());
+    }
 }
 
 fn push_truth_tags(aln: &TruthAlignment, out: &mut Vec<u8>) {
@@ -276,7 +295,8 @@ fn decode_record(rec: &[u8], names: &[String]) -> Option<TruthAlignment> {
         .map(|&q| q.min(93) + 33)
         .collect();
     at += l_seq;
-    let tags = decode_tags(rec.get(at..)?)?;
+    let mut tags = decode_tags(rec.get(at..)?)?;
+    let cigar = tags.cg.take().unwrap_or(cigar);
     let name_of = |id: i32| usize::try_from(id).ok().and_then(|i| names.get(i)).cloned();
     let chrom = name_of(ref_id).unwrap_or_else(|| String::from("*"));
     let rnext = match (next_ref, name_of(next_ref)) {
@@ -333,6 +353,8 @@ struct Tags {
     xs: Strand,
     zt: String,
     zg: String,
+    /// Full CIGAR from a `CG:B,I` tag (records with more than 65535 ops).
+    cg: Option<Vec<CigarOp>>,
 }
 
 /// Width in bytes and integer value of a scalar tag value of type `ty` at the head of `b`.
@@ -360,6 +382,7 @@ fn decode_tags(mut b: &[u8]) -> Option<Tags> {
         xs: Strand::Plus,
         zt: String::new(),
         zg: String::new(),
+        cg: None,
     };
     while b.len() >= 3 {
         let (tag, ty) = ([b[0], b[1]], b[2]);
@@ -379,6 +402,7 @@ fn decode_tags(mut b: &[u8]) -> Option<Tags> {
             }
             (b"ZT", b'Z') => t.zt = text(),
             (b"ZG", b'Z') => t.zg = text(),
+            (b"CG", b'B') if b[0] == b'I' => t.cg = decode_cigar(b.get(5..used)?),
             _ => {}
         }
         b = b.get(used..)?;
@@ -395,4 +419,44 @@ fn array_bytes(b: &[u8]) -> Option<usize> {
     };
     let n = usize::try_from(u32::from_le_bytes(b.get(1..5)?.try_into().ok()?)).ok()?;
     Some(n * elem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cigar_over_65535_ops_round_trips_through_cg_tag() {
+        let cigar: Vec<CigarOp> = (0..40_000)
+            .flat_map(|_| [CigarOp::M(3), CigarOp::D(1)])
+            .chain([CigarOp::M(3)])
+            .collect();
+        let aln = TruthAlignment {
+            qname: String::from("long"),
+            flag: 0,
+            chrom: String::from("c1"),
+            pos_0b: 10,
+            mapq: 60,
+            cigar: cigar.clone(),
+            rnext: String::from("*"),
+            pnext_0b: None,
+            tlen: 0,
+            seq: vec![b'A'; 120_003],
+            qual: vec![b'I'; 120_003],
+            nm: 40_000,
+            xs_strand: Strand::Plus,
+            hp: 1,
+            ps: 0,
+            tx_id: String::from("T"),
+            gene_id: String::from("G"),
+            replay_edits: Vec::new(),
+        };
+        let ids = HashMap::from([("c1", 0)]);
+        let mut rec = Vec::new();
+        encode_bam_record(&aln, &ids, &mut rec).expect("encode");
+        assert_eq!(le_u16(&rec, 16), Some(2), "placeholder CIGAR in the record");
+        let back = decode_record(&rec[4..], &[String::from("c1")]).expect("decode");
+        assert_eq!(back.cigar, cigar);
+        assert_eq!((back.tx_id.as_str(), back.hp), ("T", 1));
+    }
 }
