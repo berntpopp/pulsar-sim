@@ -9,6 +9,51 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 - **Strand-Aware RNA Editing:** `ADAR` (`A→G` on `+`, `T→C` on `-` in `5'-UAG-3'` / `Alu` clusters) and `APOBEC` (`C→T` on `+`, `G→A` on `-` in `5'-UCA-3'`) recorded in `truth_editing.tsv` and excluded from `truth_variants.vcf`.
 - **Aligner-Agnostic Scoring (`pulsar-sim score`):** Evaluates any SAM/BAM/VCF/TSV output against ground truth across mapping accuracy, base-level CIGAR/indel accuracy, splice junction F1 (`0 bp` and `±10 bp`), SNP/indel F1, RNA editing false-positive rate, MEC switch error & phase block N50, ASE Spearman *r* and ASJ F1; `score-outliers` / `score-counts` / `score-junction-counts` score caller p-values, gene counts and FRASER junction counts against cohort truth.
 
+## What's new in v0.2
+
+- **Platforms:** `sr` PE / SE (2x75–2x250, any strandedness), `ont-cdna`, `ont-drna` (RNA004 default, RNA002), PacBio `hifi` (Kinnex FLNC, Revio Q40 / Q50 binning); one streaming engine, byte-identical output for any `--threads`.
+- **Events:** `[[event]]` / `[[sample_event]]` exon skip, intron retention, alt 5'/3' site, pseudoexon, sQTL, PTC / NMD, allelic imbalance, monoallelic, read-through (DoG, chimera), each with its causal variant in truth. Structural events edit every isoform that uses the edited introns, and a defaulted PTC lands where NMD acts (`results/H11b_sr_event_screen.md`).
+- **Cohort / expression model:** Gamma-Poisson counts fitted to GTEx v8 LCL (20 decaying latent factors, gene-specific confounder sensitivity, trended + hypervariable dispersion), OUTRIDER-style residual-z truth for injected expression outliers, tracer outliers for power studies, FRASER-style splicing outliers (`results/H12_expression_model.md`).
+- **Noise:** calibrated background splicing noise (shifted sites, skipped exons; `splicing_noise` in truth), nascent pre-mRNA, empirical long-read 5'/3' end loss, refitted ONT cDNA quality (`results/H13b_simulator_gaps.md`).
+- **Realism vs other simulators (H13 / H13b):** against Polyester, RSEM, ART, Flux, BEERS2, Trans-NanoSim, PBSIM3, IsoSeqSim and SQANTI-SIM on held-out real runs, pulsar-sim has the most metric cells within the real-vs-real floor on `sr`, ONT cDNA and HiFi, and ties Trans-NanoSim on RNA004 HEK293T (H4b gate). It is the only one with verified truth for all 9 feature classes; it is not the fastest (ART / RSEM / PBSIM3 are; most of pulsar-sim's time is loading GRCh38 + GENCODE).
+
+### Benchmarks
+
+| Id | Question | Result |
+|---|---|---|
+| H4 / H4b / H4c / H4d | realism vs real Geuvadis, SG-NEx, ONT RNA004, PacBio; out-of-sample; RNA004 structure; `sr` mechanisms | [H4](results/H4_realism.md), [H4b](results/H4b_out_of_sample.md), [H4c](results/H4c_rna004.md), [H4d](results/H4d_sr.md) |
+| H5 | every PULSAR platform end to end | [H5](results/H5_e2e.md) |
+| H6 | whole-genome scaling | [H6](results/H6_whole_genome_scaling.md) |
+| H7 / H7b / H7c / H7d | rare-disease cohorts through PULSAR; 100-sample all-event cohort; library types; two-pass | [pilot](results/H7_pilot.md), [H7](results/H7_cohort.md), [H7b](results/H7b_cohort.md), [H7c](results/H7c_cohort.md), [H7c libraries](results/H7c_library_types.md), [H7d](results/H7d_two_pass.md) |
+| H8 | CIGAR indel recall | [H8](results/H8_indel_recall.md) |
+| H9 | event x platform coverage | [H9](results/H9_event_matrix.md) |
+| H10 | PULSAR vs established aligners | [H10](results/H10_competitor_benchmark.md) |
+| H11 / H11b | other library types; short-read event-screen misses | [H11 expression](results/H11_expr_calibration.md), [H11b](results/H11b_sr_event_screen.md) |
+| H12 | fitted expression model, calibrated outlier callers | [H12](results/H12_expression_model.md) |
+| H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
+| H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
+
+### Defaults
+
+| Setting | v0.1 / before H12–H13b | v0.2 |
+|---|---|---|
+| Cohort count model | NB, 2 latent factors (SD 0.2), batch SD 0.3, `alpha = 0.05 + 1.5/mu`, scatter 0.5 | GTEx LCL fit (see `cohort.toml` below) |
+| Expression outliers | `|z| = 3` of the total cohort SD | fold change, `|log2 FC|` log-uniform 0.5–1 (30 %) or 1–log2 10; truth `z_resid` |
+| Splicing noise (`--splice-noise`, scale) | none | `1.0` = fitted rate per platform |
+| Pre-mRNA fraction (`--pre-mrna`) | 0 | `sr` 0.0472, `ont-cdna` 0.0654, RNA004 / RNA002 / HiFi 0 |
+| Long-read ends | 3'-anchored, 5' truncation | empirical joint 5'/3' loss per length bin for cDNA, RNA004, HiFi; RNA002 unchanged |
+| ONT cDNA quality | SG-NEx K562 direct cDNA | SG-NEx Hct116 PCR cDNA |
+| Structural events / default PTC | parent isoform only / 1/3 of spliced length | every isoform using the edited introns / inside the NMD-eligible part |
+
+These apply to `simulate` and `cohort` with `--mode` or with no mode (bare = `--mode sr`). Scenario presets
+(`--scenario`) keep splicing noise and pre-mRNA at 0, and so does a `--config` TOML without
+`splice_noise` / `pre_mrna_fraction` keys, so saved configs reproduce. H7b, H7c and H11 were simulated
+before these defaults (H11 `sr` and long-read cohorts would now gain splicing-noise junctions, nascent
+RNA and, for long reads, two-sided end loss; their counts used `latent_factors = 3`, `residuals = "t5"`,
+`expression_outlier_z = 3` and would now follow the GTEx-fitted model);
+they are not re-run, and their numbers hold for the commit each one names. H12's re-simulation already used
+the fitted count model but no splicing noise or pre-mRNA.
+
 ## Platforms, Libraries & Performance
 
 | Platform (`--mode`) | Library options | Error / quality model (fitted on real data, `results/H4_realism.md`) |
@@ -82,20 +127,29 @@ pulsar-sim cohort --samples 12 --cases 6 --design cohort.toml --out-dir out/coho
 ```
 
 ```toml
-# cohort.toml (all keys optional; defaults shown)
+# cohort.toml (all keys optional; defaults shown = GTEx v8 LCL fit, results/H12_expression_model.md)
 depth = 1000000.0            # mean library size (molecules); s_i ~ LogNormal(ln depth, depth_sdlog)
-depth_sdlog = 0.25
+depth_sdlog = 0.262
 batches = 1                  # round-robin; gamma_gb ~ N(0, batch_sd^2) when > 1
-batch_sd = 0.3
-latent_factors = 2           # h_i ~ N(0, I_q), W_g ~ N(0, latent_sd^2)
-latent_sd = 0.2
-dispersion_a0 = 0.05         # alpha_g = (a0 + a1/mu_g) * exp(N(0, scatter_sd^2))
-dispersion_a1 = 1.5
-dispersion_scatter_sd = 0.5
+batch_sd = 0.0               # batch effects are absorbed by the latent factors
+latent_factors = 20          # h_i ~ N(0, I_q), W_gk ~ N(0, (latent_sd * latent_decay^(k-1))^2)
+latent_sd = 0.0906
+latent_decay = 0.777
+latent_gene_sdlog = 0.825    # per-gene confounder sensitivity c_g ~ LogNormal(0, tau^2)
+sex_sd = 0.0
+dispersion_a0 = 0.0233       # alpha_g = (a0 + a1/mu_g^p) * exp(N(0, scatter_sd^2) + hv_shift * Bernoulli(hv_frac))
+dispersion_a1 = 2.06
+dispersion_power = 0.649
+dispersion_scatter_sd = 1.02
+dispersion_hv_frac = 0.0528
+dispersion_hv_shift = 4.29
 de_fraction = 0.05           # FC = 1.5 + Exp(1), random sign
-residuals = "nb"             # or "t5" (Student-t5 on the log scale)
+residuals = "nb"             # Gamma-Poisson; "t5" = Student-t5 log residuals (stress test, redrawn at |t| > 8)
 expression_outlier_freq = 1e-3
-expression_outlier_z = 3.0
+expression_outlier_modest_frac = 0.3   # |log2 FC| log-uniform in [0.5, 1); the rest in [1, log2 max_fc]
+expression_outlier_max_fc = 10.0
+expression_tracer_z = []     # tracer outliers at fixed residual |z| (power studies)
+expression_tracers_per_z = 0
 splicing_outlier_freq = 1e-3
 splicing_delta_min = 0.2
 splicing_delta_max = 0.8
@@ -141,10 +195,11 @@ shared annotation (private event isoforms are not in it).
 
 | File | Columns |
 |---|---|
-| `samples.tsv` | `sample_id group batch library_size realised_molecules latent_1..q` |
+| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q` |
 | `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realised molecules (fragments) per gene, from the streamed tally |
 | `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
-| `truth_expression_outliers.tsv` | `sample_id gene_id z direction sd_log2 expected_before expected_after realised_count cohort_median_count` |
+| `truth_expression_outliers.tsv` | `sample_id gene_id direction log2_fc z_resid sd_resid_log2 expected_mean expected_before expected_after realised_count cohort_median_count tracer` (`z_resid`: OUTRIDER-style residual z on the NB noise at the confounder-adjusted mean) |
+| `truth_event_expression.tsv` | `sample_id gene_id event_id kind expected_mean expected_before realised_count log2_fc_realised z_resid_realised cohort_median_count` — expression effect of each private event |
 | `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
 
 Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites) apart from
