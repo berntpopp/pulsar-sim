@@ -13,6 +13,10 @@ mod event_ops;
 mod event_siblings;
 pub mod events;
 pub mod expression;
+mod fusion;
+mod fusion_lift;
+#[cfg(test)]
+mod fusion_tests;
 pub mod genome;
 pub mod haplotype;
 pub mod library;
@@ -54,6 +58,7 @@ pub use events::{
     AltSite, DogTruth, EventKind, EventSpec, EventTruth, merge_causal_variants, parse_events_toml,
 };
 pub use expression::{ExprUnits, ExpressionPlan, TpmTable};
+pub use fusion::{Breakend, FusionClass, FusionFrame, FusionModel, FusionTruth};
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };

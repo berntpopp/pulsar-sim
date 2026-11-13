@@ -20,8 +20,8 @@ use sim_io::{
     simulate_to_dir, write_profile_file, write_realism_outputs,
 };
 use sim_score::{
-    CallFormat, score_counts, score_from_paths, score_junction_counts, score_outliers,
-    write_score_report,
+    CallFormat, score_counts, score_from_paths, score_fusions, score_junction_counts,
+    score_outliers, write_score_report,
 };
 
 fn main() -> ExitCode {
@@ -48,7 +48,9 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
         "cohort" => run_cohort(&args[1..]),
         "learn-profile" => run_learn_profile(&args[1..]),
         "score" => run_score(&args[1..]),
-        "score-outliers" | "score-counts" | "score-junction-counts" => run_cohort_score(args),
+        "score-outliers" | "score-counts" | "score-junction-counts" | "score-fusions" => {
+            run_cohort_score(args)
+        }
         "realism" => run_realism(&args[1..]),
         "export-fixtures" => run_export_fixtures(&args[1..]),
         "-h" | "--help" | "help" => Ok(usage_text()),
@@ -75,6 +77,7 @@ fn usage_text() -> String {
            pulsar-sim score-outliers --truth <truth_*_outliers.tsv> --calls <tsv> [--format pulsar-fraser|outrider|generic] [--alpha <p>] [--out <json>]\n  \
            pulsar-sim score-counts --truth <cohort/truth_counts.tsv> --counts <pulsar --out-counts tsv> [--sample <id>] [--out <json>]\n  \
            pulsar-sim score-junction-counts --truth-dir <sample dir> --calls <pulsar --out-fraser tsv> [--outliers <cohort/truth_splicing_outliers.tsv>] [--out <json>]\n  \
+           pulsar-sim score-fusions --truth <truth_fusions.tsv> --calls <arriba | star-fusion | bedpe tsv> [--tolerance <bp, default 10>] [--out <json>]\n  \
            pulsar-sim realism (--real-bam <real.bam> | --real-fastq <real.fq.gz>) --mode sr|ont-cdna|ont-drna|hifi [--fasta <real_ref.fa[.gz]>] [--sim-dir <dir>] [--reads <n>] [--seed <u64>] [--max-reads <n>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
            pulsar-sim export-fixtures --out-dir <dir>",
     )
@@ -347,7 +350,7 @@ fn run_score(args: &[String]) -> Result<String, SimError> {
     serde_json::to_string_pretty(&report).map_err(|e| SimError::Serialization(e.to_string()))
 }
 
-/// `score-outliers`, `score-counts`, `score-junction-counts`: `--flag value` pairs, JSON to stdout (+ `--out`).
+/// `score-outliers`, `score-counts`, `score-junction-counts`, `score-fusions`: `--flag value` pairs, JSON to stdout (+ `--out`).
 fn run_cohort_score(args: &[String]) -> Result<String, SimError> {
     let mut opts: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     for pair in args[1..].chunks(2) {
@@ -376,6 +379,12 @@ fn run_cohort_score(args: &[String]) -> Result<String, SimError> {
                 alpha,
             )?)
         }
+        "score-fusions" => serde_json::to_string_pretty(&score_fusions(
+            &req("--truth")?,
+            &req("--calls")?,
+            opts.get("--tolerance")
+                .map_or(Ok(10), |v| parse_num(v, "--tolerance"))?,
+        )?),
         "score-counts" => serde_json::to_string_pretty(&score_counts(
             &req("--truth")?,
             &req("--counts")?,

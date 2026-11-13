@@ -34,7 +34,7 @@ pub use sam_bam::{
     parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
     write_sam_file,
 };
-pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv};
+pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv, write_fusions};
 pub use writer::RunWriter;
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
@@ -180,6 +180,7 @@ pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), Sim
     let truth = RunTruth {
         event_truth: run.event_truth.clone(),
         dog_truth: run.dog_truth.clone(),
+        fusion_truth: run.fusion_truth.clone(),
         editing_sites: run.editing_sites.clone(),
         ase_truth: run.ase_truth.clone(),
         asj_truth: run.asj_truth.clone(),
@@ -206,7 +207,15 @@ fn write_tables(
 ) -> Result<(), SimError> {
     let out_dir = &cfg.out_dir;
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-    write_vcf_file(out_dir.join("truth_variants.vcf"), &cfg.sample_id, variants)?;
+    write_vcf_file(
+        out_dir.join("truth_variants.vcf"),
+        &cfg.sample_id,
+        variants,
+        &truth.fusion_truth,
+    )?;
+    if !truth.fusion_truth.is_empty() {
+        write_fusions(out_dir, &truth.fusion_truth)?;
+    }
     write_editing_tsv(&out_dir.join("truth_editing.tsv"), &truth.editing_sites)?;
     write_ase_tsv(&out_dir.join("truth_ase.tsv"), &truth.ase_truth)?;
     write_asj_tsv(&out_dir.join("truth_asj.tsv"), &truth.asj_truth)?;
