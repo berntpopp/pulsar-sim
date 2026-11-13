@@ -462,7 +462,7 @@ Runtime: the real-data run took 3 h 13 min (two 48-point ML grids per junction c
 
 ### 2.8 Matched operating points, ablation, cohort size (Amendments 4, 4b, 4c)
 
-Run 2026-11-13/14 on slurm-hpc; outputs `$SCR/jcal/out3/` (raw copies: `results/raw/h14/out3/`, all tables
+Run 2026-11-13 on slurm-hpc; outputs `$SCR/jcal/out3/` (raw copies: `results/raw/h14/out3/`, all tables
 `results/raw/h14/out3/tables.md` from `h14_matched_table.py`). Code: harness ced7b85 (`h14_matched.py`,
 `h14_inject.py`, `h14_rust_ablate/`), plus a one-line table-script fix (this commit). Seeds: bootstrap 14, calibration
 draws 14-18, injection draws 21-23, jcal control subsets 14. **Vendoring check:** `h14-rust-ablate` with default
@@ -501,8 +501,8 @@ variant, so it is not the gap either. jcal with fewer controls (40 / 24 / 16 sam
 recovers 26 (108%); no other single switch recovers > 4 (17%). Real top-10 RR of `rhoM` = 87.0 vs Rust 77.8 (>= 0.8x:
 pass). Mechanism (as hypothesised in Amendment 4, now measured): the shipped estimator fits ρ by ML even when the
 background cells are (nearly) all k = 0; the likelihood then increases with ρ and only the log-normal prior at 0.01
-holds it, so novel-junction outliers get an inflated ρ and a weak p. In the injected real draws Rust's recall on
-**novel** junctions is 0.104 vs 0.556-0.600 for the ρ-swapped arms, while on up/down shifts of existing junctions it is
+holds it, so novel-junction outliers get an inflated ρ and a weak p. In the injected real draws (subset N 24/40, k <= 2,
+2,160 carrier cells, r = 10) Rust's recall on **novel** junctions is 0.104 vs 0.556-0.600 for the ρ-swapped arms, while on up/down shifts of existing junctions it is
 equal or slightly better (0.225 vs 0.233; 0.128 vs 0.114).
 
 #### Real cohorts at matched budgets (Geuvadis 464 + MAGE 779; RR = MH ±20 bp; ratio = paired bootstrap vs mle1)
@@ -528,8 +528,8 @@ equal or slightly better (0.225 vs 0.233; 0.128 vs 0.114).
 | H | **default** (BH 0.1 global) | 15 (156) / 32 (315) | 20 / 33 | 33.4 [29.7-37.1] | 32.8 | 0.96-1.18 | 157 | 0.147 (0.018) | 0.310 (0.013) |
 | Hg (expl.) | default | 100 (536) / 571 (1465) | 20 / 2 | 6.2 | 6.2 | – | 21 | 0.041 | 0.086 |
 
-All budgets (top 5/20, cohort-wide 5/20, T = mle1 total) and all arms are in `tables.md`; the ordering H > Rust ≈ mle1
-on RR and H > Rust > mle1 on replication holds at every budget. Depth-decile stratification lowers every RR by 2-4%
+All budgets (top 5/20, cohort-wide 5/20, T = mle1 total) and all arms are in `tables.md`; on these full cohorts the ordering H > Rust ≈ mle1
+on RR and H > Rust > mle1 on replication holds at every budget (not in the small uninjected draws: see cohort size). Depth-decile stratification lowers every RR by 2-4%
 and changes no ordering. Reading: **at matched volume the Rust screen is not better calibrated than mle1 — its earlier
 "66.6 vs 31.3" advantage was call volume** (Rust default ≈ 6/8 calls per run, mle1 7/20). Its MAGE-replicate edge
 over mle1 (0.588 vs 0.446 at top 10) is real and is kept by H. Activating the basis (Hg) helps a little at full
@@ -555,7 +555,8 @@ Shared outliers: the Rust default misses essentially every k = 2-3 event at N <=
 otherwise all-zero junction drives its ML ρ up); mle1 (breakdown point 1) loses k = 3 events (0.051 at N 24); the
 `mask` switch restores them (rhoM 0.117 → H 0.142 at k = 3, N 24; 0.310 → 0.400 at N 100) at a small cost for k = 1.
 Leakage (basis fitted before vs after injection): no difference for any arm (Hg 0.278 vs 0.277, g0nl 0.129 vs 0.129;
-shipped arms have rank 0). By design: glab / gmulti / MAGE r10 recall Rust 0.190 / 0.165 / 0.101, H 0.347 / 0.351 /
+shipped arms have rank 0). Subset N 24/40, k <= 2 (2,160 carrier cells; pooled Rust 0.152, mle1 0.272, H 0.301, the
+governing-rule population; Rust over all N and k: 0.082 / 0.109 / 0.150 at N 24 / 40 / 100): by design glab / gmulti / MAGE r10 recall Rust 0.190 / 0.165 / 0.101, H 0.347 / 0.351 /
 0.204. By ΔJ 0.10 / 0.15 / 0.20 / 0.30: Rust 0.035 / 0.091 / 0.176 / 0.307, H 0.143 / 0.243 / 0.356 / 0.463.
 
 #### Cohort size (real draws of individuals sequenced in both studies; 5 draws per N, pooled)
@@ -573,7 +574,11 @@ shipped arms have rank 0). By design: glab / gmulti / MAGE r10 recall Rust 0.190
 | mle1 | 100 | 9 (451) / 26 (1293) | 21.8 [16.6-27.6] | 88.4 [78.0-100.5] | 0.297 (0.009) | 79.2 | 0.259 |
 
 Ranking quality holds down to N = 24 for every ML caller (top-10 RR 73-90, CIs overlapping; H has the best
-replication at every N). **Default-threshold calibration does not:** every caller's calls per run inflate as N falls.
+replication at every N). **Per regime:** in these uninjected small draws the shipped Rust screen has the higher
+rare-variant RR at top 10 (90 / 92 / 101 vs H 79 / 75 / 97 at N 24 / 40 / 100) and at cw10 for N 24 / 40 (71 vs 67, 71 vs
+69; N 100: 79 vs 85), all CIs overlapping, while H replicates better (0.35 vs 0.29); on the full cohorts H is ahead on
+both. Small-draw RRs are not comparable with full-cohort RRs: the draws are the 93 individuals sequenced in both
+studies (mostly EUR/YRI) with each study weighted 1:1, which is why N = 100 (101 / 97) exceeds the full cohorts (78 / 87). **Default-threshold calibration does not:** every caller's calls per run inflate as N falls.
 Pre-registered criterion (median default calls <= 2x full cohort, top-10 RR CI > 1 and >= 0.5x full): Rust holds at
 N = 100 (Geuvadis 8 <= 12, MAGE 16 <= 16) and fails at 40 (MAGE 40 > 16); mle1 holds at 100 (9 <= 14, 26 <= 40), fails
 at 40; H fails at 100 (MAGE 67 > 64). Simulated cohorts (jcal subsets) agree: false calls per control at the default
@@ -590,8 +595,9 @@ rise from 5.6 (40 samples) to 11.4 (24) for Rust and 9.5 → 26 for H.
 - For the record, the Amendment 4 recommendation rule (superseded by 4b) would have chosen `rhoM`: pooled F5 67 vs
   Rust 41, real top-10 RR 87.0 vs 77.8, replication excess 0.323 vs 0.293.
 
-**What the rule does not capture (for the coordinator):** at every matched budget — simulated, injected real draws,
-full real cohorts — the Rust screen with mle1's ρ estimator and k > 1 masking (H) ranks better than the shipped
+**What the rule does not capture (for the coordinator):** at every matched budget on simulated cohorts, injected real
+draws and the full real cohorts — but not on rare-variant RR in the uninjected 24-100-run draws, where Rust is ahead
+within overlapping CIs — the Rust screen with mle1's ρ estimator and k > 1 masking (H) ranks better than the shipped
 screen: +26 simulated events at F 5, recall 0.30 vs 0.15 on injected draws, RR 81-87 vs 68-78 and higher replication
 on Geuvadis/MAGE. It fails the rule only because its BH 0.1 threshold over-calls (full cohorts 15 / 32 per run;
 exploratory, not pre-registered: BH 1e-3 gives 7 / 11, p99 51 / 44, vs Rust's 6 / 8, p99 46 / 56). The shipped
@@ -603,7 +609,9 @@ criterion), not another ranking test.
 - One confirmed hypothesis came from reading the code before the data; Amendment 4c was added after the basis
   diagnostics and one injected draw's summary were seen (labelled exploratory; outside every rule).
 - Injection rewrites fraser.tsv counts (no realignment): novel junctions get reads with zero unsplit support; shifts
-  conserve donor reads. The k > 1 events share ΔJ, not reads. 2,880 events but only 24 draws (3 per configuration).
+  conserve donor reads. The k > 1 events share ΔJ, not reads (deviation from 4b, which said "same junction and reads").
+  H's test μ is the shipped per-cell LOO mean J; the pooled μ (Σk + 0.5)/(ΣN + 1) is used only inside the ρ fit (`muP` is
+  not part of H). 2,880 events but only 24 draws (3 per configuration).
 - The MAGE swap cohorts score replicate runs for Rust against a reference that contains them; Python scores them
   against the primary reference (one sample of 731).
 - RR proxies use the 1000G panel (singletons dropped, MAC >= 2); no SpliceAI at scale (not redistributable).
@@ -612,6 +620,47 @@ criterion), not another ranking test.
   Geuvadis populations, so the MAGE draws are not representative of all 26 MAGE populations.
 - Python mle1's n_i / mean-N use all reference samples; the Rust `rhoM` uses cells with denominator >= 10 (`cov`),
   so the two shrinkage weights differ slightly (mle1R ≈ mle1 nonetheless).
+
+### 2.9 Adversarial review of §2.8 (Gemini Carbon, relayed by the coordinator)
+
+Checked against `results/raw/h14/out3/` and the Rust TSVs; one read-only check (strand duplicates, emission depth)
+on `$SCR/jcal/out3/real/*.tsv`, no new runs. §2.8 is corrected where marked.
+1. **"H > Rust on RR at every budget" — held (prose overreach), corrected.** True for the full cohorts and the
+   injected draws, not for rare-variant RR in the uninjected 24-100-run draws (Rust 90 / 92 / 101 vs H 79 / 75 / 97 at top
+   10; cw10 Rust ahead at N 24 / 40), all CIs overlapping; H replicates better there. Stated per regime now. The proposed
+   mechanism (mask + LOO drop up to 4 of 24 cells → ρ too low → common sQTLs promoted) is **not supported as stated**:
+   the deficit is shared by callers without masking (mle1 73, mle1R 83 at N 24), so it belongs to the trend-shrunk ML ρ
+   vs the shipped prior-held ρ, not to masking; `mask` drops at most 2 extra cells and only when the next cell has
+   p < 1e-3, and the LOO target is usually the masked extreme. Whether H's higher replication / lower rare-variant RR
+   in small draws reflects common sQTLs is untested (no sQTL annotation used).
+2. **Unstated subsets — held, corrected.** The by-design / by-kind / by-ΔJ numbers and 0.152 are the governing-rule
+   subset (N 24/40, k <= 2, 2,160 cells); all-N, all-k Rust recall is 0.082 / 0.109 / 0.150 at N 24 / 40 / 100.
+3. **N = 100 RR above the full cohort — held, noted** (overlap individuals, mostly EUR/YRI, studies weighted 1:1).
+4. **Table 3 columns flipped — rebutted.** The script writes MAGE then Geuvadis (`dc["mage"], dc["gmulti"]`), matching
+   the header, and MAGE > Geuvadis for every caller as on the full cohorts. The p99 gap (H, N 24: 1,351 injected vs
+   3,768 uninjected) is aggregation plus population: Table 3 averages per-draw p99s over 3 draws of 24 random MAGE runs;
+   Table 4 takes p99 over 120 pooled runs of the overlap individuals (medians 412 vs 532). Not traced further.
+5. **Flagged-run metric breaks under global inflation — held, noted.** Q3 + 3 IQR is relative: Hg's default (571
+   median MAGE calls) flags 2 runs. Read flagged counts only at matched budgets; median and p99 carry the default
+   comparison. A fixed-threshold count needs per-run counts the summary JSON does not store (not rerun).
+6. **Spec consistency.** H does **not** use pooled μ for the test (per-cell LOO mean J, as shipped; pooled μ only
+   inside the ρ fit) — now stated. k > 1 events share ΔJ, not reads — a deviation from 4b's wording, now stated. The
+   jcal Rust F5 rise 11 → 16 at 6 controls: with 6 controls the F cut is estimated from 6 samples, and every caller
+   converges to 15-17 of 55 there (moment BB 15, mle1 15, rhoM 16), so it is coarse F matching, not a Rust effect. Date
+   fixed (2026-11-13).
+7. **Scoring asymmetry — checked, small or nil.** (a) Strand collapse: no (sample, junction) key has rows on both
+   strands in any Rust output (Geuvadis 366,510 keys, MAGE 1.76 M, H MAGE 3.0 M), so min(p) never acts. (b) Emission
+   cut: every run has >= 175 (Geuvadis) / >= 400 (MAGE) emitted Rust cells with |ΔJ| >= 0.1 at p <= 0.01, top-50 budgets
+   are full (median and p99 50), and the largest cohort-wide budget is 20 per run, so p > 0.01 → 1 does not bind on
+   real data. (c) MAGE replicates: `mle1R` (the mle1 recipe inside the Rust code, scored in-cohort with swap cohorts
+   like Rust, denominator >= 3) gets 0.458 at top 10 vs Python mle1 0.446, so the scoring path accounts for about 0.012
+   of Rust's 0.142 edge (0.588); `rhoM` under the same path 0.599. The edge comes from the Rust test (LOO-mean-J μ,
+   denominator >= 10), not from scoring.
+
+**Net effect on conclusions:** the decision is unchanged (Rust default stays, minimum cohort 100, Amendment 4b rule).
+H's advantage is now stated as full-cohort and injected-recall evidence; on uninjected small cohorts the
+rare-variant proxy slightly favours the shipped screen (within CIs), which strengthens keeping it until H has a
+pre-registered threshold.
 
 ### 2.6 Commands
 ```bash
