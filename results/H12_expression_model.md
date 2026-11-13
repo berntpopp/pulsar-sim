@@ -48,27 +48,60 @@ Simulated with `pulsar-sim cohort --counts-only` at the held-out size and depth 
 | sample-sample r (gene-centred) | 0.020 / 0.003 | **0.168 / 0.051** | 0.127 / 0.060 | 0.019 / 0.010 | **0.365 / 0.197** |
 | PCA PC1-10 variance shares, L1 | 0.022 | **0.182** | 0.233 | 0.036 | **0.429** |
 
-The new model beats the old on 9 of the 10 binned CV^2 / zero-fraction KS (tie on zero fraction 1-10, worse only on CV^2 1-10 KS while better in W1) and on the dispersion distribution (0.104 vs 0.489). It stays well above the real-vs-real floor; the largest gaps are the latent structure (PC1 7.0 % simulated vs 10.8 % real; fibroblasts have a PC1 of 29 % that LCL parameters do not carry) and high-expression CV^2.
+The new model beats the old on 8 of the 10 binned CV^2 / zero-fraction KS (tie on zero fraction 1-10; worse on CV^2 1-10 KS, better there in W1) and on the dispersion distribution (0.104 vs 0.489). It stays well above the real-vs-real floor; the largest gaps are the latent structure (PC1 7.0 % simulated vs 10.8 % real; fibroblasts have a PC1 of 29 % that LCL parameters do not carry) and high-expression CV^2.
 
 ## Expression-outlier callers (counts-only cohorts, 10M molecules, H11 design; truth counts)
 
-Null calibration = P(p < a) / a over (sample, gene) pairs without an injected outlier. *LOO* = `scripts/cluster/h7c_events.py` (k = n/5 in [5, 20] factors, robust trend-moderated variance, Student-t null per expression x gene-MAD stratum). *OUTRIDER fix* = PULSAR `e15e805` `pulsar outrider`; *v0.18.0* = the same harness on the unfixed caller.
+Null calibration = P(p < a) / a over (sample, gene) pairs without an injected outlier (a = 1e-2 / 1e-3 / 1e-4).
+All callers share the leave-one-out factor model (k = n/5 in [5, 20] factors fitted on the other samples,
+`log2(K/s + 1)` with median-of-ratios size factors, robust trend-moderated gene variance). They differ in
+the null:
 
-| cohort | caller | calls | TP | FP | precision | recall | P(p<a)/a, a = 1e-2 / 1e-3 / 1e-4 |
-|---|---|---|---|---|---|---|---|
-| 16, no outliers | LOO | 0 | 0 | 0 | - | - | 0.92 / 0.65 / 0.44 |
-| 16, no outliers | OUTRIDER fix | 1 | 0 | 1 | - | - | 0.88 / 0.50 / 0.39 |
-| 16, no outliers | OUTRIDER v0.18.0 | 4,379 | 0 | 4,379 | - | - | 3.3 / 7.2 / 18.2 |
-| 16, 804 injected | LOO | 0 | 0 | 0 | - | 0 | 0.89 / 0.59 / 0.41 |
-| 16, 804 injected | OUTRIDER fix | 0 | 0 | 0 | - | 0 | 0.88 / 0.51 / 0.32 |
-| 16, 804 injected | OUTRIDER v0.18.0 | 4,323 | 34 | 4,289 | 0.008 | 0.042 | 3.3 / 7.2 / 17.9 |
-| 100, 4,859 injected | LOO | 37 | 37 | 0 | 1.00 | 0.008 | 0.49 / 0.07 / 0.01 |
-| 100, 4,859 injected | OUTRIDER fix | 9 | 9 | 0 | 1.00 | 0.002 | 0.59 / 0.10 / 0.01 |
-| 100, 4,859 injected | OUTRIDER v0.18.0 | 14,432 | 444 | 13,988 | 0.031 | 0.091 | 2.2 / 5.9 / 23.4 |
+- **stratified** (default): Student-t (scale, df) fitted per expression quintile x gene-MAD tercile and
+  per sign (log-Gamma NB residuals are skewed). PULSAR `pulsar outrider` `8256283` implements the same
+  model; both give identical calls on a shared NB fixture (`fixtures/outrider_parity.*`, tested in both repos).
+- **per-gene modt**: limma-style per-gene reference t(d + d0) (unshrunk hypervariable genes mapped from t(d)).
+- **per-gene NB**: two-sided NB tail at the confounder-adjusted mean with a trend-shrunk per-gene
+  dispersion and the LOO prediction variance added (OUTRIDER's model, Brechtmann 2018).
 
-Recall by injected residual z (100 samples; n per stratum): |z| < 3: 0 (3,379); 3-5: 0 (802); 5-10: 0 (550); 10-20: 0.25 LOO / 0.04 OUTRIDER fix (120); >= 20: 0.62 / 0.50 (8). With the provisional parameters (loss 1.44, fewer hypervariable genes) the same LOO caller reached precision 0.94 and recall 0.79 at |z| 10-20, 0.20 at 5-10 (n = 100).
+| cohort | caller | calls | precision | recall (all) | calibration |
+|---|---|---|---|---|---|
+| 16, no outliers | stratified (Python) | 27 | - | - | 0.98 / 1.09 / 1.64 |
+| 16, no outliers | stratified (PULSAR) | 23 | - | - | 0.99 / 1.07 / 1.51 |
+| 16, no outliers | per-gene modt | 149 | - | - | 1.59 / 3.09 / 6.40 |
+| 16, no outliers | per-gene NB | 11,031 | - | - | 4.88 / 20.1 / 99.2 |
+| 16, no outliers | PULSAR v0.18.0 | 4,379 | - | - | 3.30 / 7.18 / 18.2 |
+| 16, 804 injected | stratified (Python) | 29 | 0.48 | 0.017 | 0.92 / 0.97 / 1.39 |
+| 16, 804 injected | stratified (PULSAR) | 32 | 0.31 | 0.012 | 0.92 / 0.93 / 1.25 |
+| 16, 804 injected | per-gene modt | 176 | 0.18 | 0.039 | 1.56 / 3.00 / 5.92 |
+| 16, 804 injected | per-gene NB | 11,244 | 0.02 | 0.30 | 4.82 / 19.9 / 99.5 |
+| 16, 804 injected | PULSAR v0.18.0 | 4,323 | 0.008 | 0.042 | 3.28 / 7.19 / 17.9 |
+| 100, 4,859 injected | stratified (Python) | 526 | 0.91 | 0.099 | 0.71 / 0.46 / 0.43 |
+| 100, 4,859 injected | stratified (PULSAR) | 525 | 0.91 | 0.098 | 0.71 / 0.46 / 0.46 |
+| 100, 4,859 injected | per-gene modt | 3,505 | 0.24 | 0.18 | 1.45 / 3.42 / 10.2 |
+| 100, 4,859 injected | per-gene NB | 6,265 | 0.16 | 0.21 | 1.68 / 4.19 / 15.4 |
+| 100, 4,859 injected | PULSAR v0.18.0 | 14,432 | 0.031 | 0.091 | 2.19 / 5.86 / 23.4 |
 
-Most injected outliers are small against fitted LCL noise: 70 % of |z_resid| < 3 at 10M molecules (scatter 1.02 and 5 % hypervariable genes make alpha large). Both callers are calibrated or conservative under the null; at n = 100 the pooled Student-t null is too heavy for most genes (P(p < 1e-4) / 1e-4 = 0.01), which costs recall: the tail is set by a minority of very noisy genes.
+Recall by injected |z_resid| (100 samples; n = 3,379 / 802 / 550 / 120 / 8 for < 3 / 3-5 / 5-10 / 10-20 / >= 20):
+stratified Python 0 / 0.11 / 0.47 / 0.98 / 1.0, PULSAR 0 / 0.11 / 0.47 / 0.95 / 1.0; per-gene modt 0.01 / 0.27 /
+0.87 / 1.0 / 1.0; per-gene NB 0.03 / 0.38 / 0.87 / 1.0 / 1.0. At 16 samples: stratified 0 / 0.02 / 0.06 / 0.24 / 0.5.
+
+**Choice (by the data):** the per-gene nulls find more true outliers but are not calibrated (6-10x for
+modt, 15-100x for NB at 1e-4) and their precision is 0.16-0.24 even at 100 samples. The per-gene
+residuals are not Gaussian on the log scale (log-Gamma skew, 79 % of the modt null excess is
+down-calls, 13x for genes with mean >= 1,000 where NB noise is pure log-Gamma), and the NB variant needs
+the mean model OUTRIDER fits on the count scale (an autoencoder with NB likelihood), which a log-scale
+factor fit plus moment dispersions does not provide. The stratified, sign-specific null is calibrated at
+100 samples (<= 0.71) with precision 0.91 and near-complete recall from |z| >= 10; at 16 samples it is
+1.5-1.6x at 1e-4 (23-27 calls on 16 null samples, 1.4-1.7 per sample) and has little power.
+
+**Latent structure (PC1).** At the SMM optimum the replica itself reaches only 2.85 of the real 3.74
+top eigenvalue (PC1 5.8 % vs 10.9 %; simulator 7.0 %, real-vs-real floor 10.9 % vs 10.8 %). Forcing
+per-factor SDs to match the real eigenvalues exactly raises the total moment loss (1.57 -> 1.79) because
+high-expression CV^2 then overshoots (median log CV^2 -2.42 vs -3.10); an expression-dependent
+confounder sensitivity (fitted slope -0.10) lowers the loss only to 1.27 and leaves the eigenvalue at 2.69.
+The gap is a limit of the model family (real structure is concentrated in a few factors that spare highly
+expressed genes), not of the fit, so the defaults were not hand-tuned.
 
 ## Full re-simulation (16 samples, SE 1x100, H11 events)
 
@@ -76,6 +109,6 @@ RESIM_PLACEHOLDER
 
 ## Verdict
 
-- Gate 1 (realism vs old model): **pass** (9/10 binned metrics, dispersion). Not at the real-vs-real floor.
-- Gate 2 (null calibration at n = 16): **pass** for both fixed callers (<= 0.92 at every a; 0 and 1 calls on 16 null samples). PULSAR v0.18.0 fails (18x at 1e-4, 4,379 calls).
-- Gate 3 (precision >= 0.8 at n = 100): **pass** (1.00 / 1.00), recall low.
+- Gate 1 (realism vs old model): **pass** (8 of 10 binned KS better, 1 tie; dispersion). Not at the real-vs-real floor.
+- Gate 2 (null calibration at n = 16, <= 1.5 and <= 1 call per 4 samples): **fail, narrowly**, for the final stratified sign-specific null (1.64 / 1.51 at 1e-4; 27 / 23 calls on 16 null samples). The earlier symmetric null passed (0 / 1 calls) but had almost no power. PULSAR v0.18.0 fails badly (18x, 4,379 calls).
+- Gate 3 (precision >= 0.8 at n = 100): **pass** (0.91 Python / 0.91 PULSAR), recall 0.10 overall, 0.47 at |z| 5-10, >= 0.95 from |z| 10.
