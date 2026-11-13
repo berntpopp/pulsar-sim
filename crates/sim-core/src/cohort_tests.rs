@@ -296,3 +296,24 @@ fn sample_event_validation_rejects_unknown_samples_ids_and_fields() {
             .contains("[[sample_event]]")
     );
 }
+
+#[test]
+fn confounder_shift_is_bounded() {
+    let design = CohortDesign {
+        latent_factors: 20,
+        latent_sd: 0.5,
+        latent_gene_sdlog: 2.0,
+        ..quiet_design(16, 1e6)
+    };
+    let (_, _, cohort) = setup(&design);
+    for g in &cohort.genes {
+        for s in &cohort.samples {
+            let base = s.library_size * g.q;
+            let ratio = g.mean_for(s) / base;
+            assert!(
+                (0.01 * (1.0 - 1e-9)..=100.0 * (1.0 + 1e-9)).contains(&ratio),
+                "{ratio}"
+            );
+        }
+    }
+}
