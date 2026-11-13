@@ -17,6 +17,9 @@ Callers (pre-registered in experiments/HYPOTHESES.md, H7c):
             (scale, df) fitted to all t of the cohort per expression x gene-SD stratum (heavy-tail null),
             per-sample BH FDR < 0.05; also run on truth counts (ceiling). Average precision of |t| over
             all injected outliers is reported as well.
+            Needs a cohort simulated with the H12 NB model (current h7c_sim.sh). On pre-H12 cohorts
+            (residuals = "t5", expression_outlier_z = 3, e.g. the 100-sample h7c set) the fitted null is
+            t5-heavy and no p passes BH: 0 calls on truth counts, AP still ~0.19 (results/H12, "pre-H12 cohorts").
   ase       PULSAR `--vcf` genes.tsv `ase_padj_fdr < 0.05` (cases only).
   pe / es   pulsar-analyses `DeepIntronic_Pseudoexon` (+-10 bp) / `Aberrant_ExonSkip` (+-2 bp).
 """

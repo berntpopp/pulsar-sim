@@ -259,6 +259,33 @@ false calls rise (25 of 31) because alignment-level count differences (multi-map
 the truth counts do not have. v0.18.0 finds more true outliers but at precision 0.12 and 10x null
 inflation.
 
+## Pre-H12 cohorts (h7c, 100 samples): no expression calls by design
+
+The scorer check of h7c_events.py `1cb14ac` (robust z, normal p) vs `0114e29` (this caller) on the h7c
+v0.18.1 outputs (`$SCR/int/scorer_check/h7c`) gave 6 calls on PULSAR counts (0 TP) and 0 on truth counts,
+against 33,559 / 35,045 calls (precision 0.07, recall 0.49 / 0.53) before. Junction and event outputs were
+unchanged. The cause is the cohort, not the caller or its wiring (`4c9d506` only moved the code). h7c was simulated with the pre-H12
+design (`latent_factors = 3`, `residuals = "t5"`, `expression_outlier_z = 3`): all 4,997 outliers sit at
+|z| = 3 against log-scale t5 noise. Diagnostic run on truth counts (`$SCR/int/expr_diag`, job 31168480):
+
+| quantity (100 samples, 36,664 genes tested, truth counts) | value |
+|---|---|
+| aberrant samples | none |
+| null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | 0.94 / 0.98 / 0.45 |
+| smallest p of the matrix / p needed for one BH call (0.05 / 36,664) | 4.6e-6 / 1.4e-6 |
+| min padj per sample, q10 / q50 / q90 | 0.44 / 0.59 / 0.75 |
+| abs(t) of true outliers, q50 / q90 / max (null q99.99 / max) | 4.3 / 7.1 / 17.3 (6.7 / 11.3) |
+| AP of abs(t), truth / PULSAR counts | 0.19 / 0.17 (H12 n = 100: 0.23) |
+| per-gene modt / NB: calls (TP) | 16,517 (2,262) / 23,368 (2,241) |
+| 300 pairs spiked 8x up or down, median count >= 100: calls | 0 |
+
+The ranking still works (AP close to H12's), but on t5 noise the per-stratum Student-t null is fitted with
+t5-like tails. Under that null even abs(t) = 17 gives p of about 1e-5, which is not enough for a per-sample BH
+over 36,664 genes. The caller is calibrated (0.45 at 1e-4) and makes no calls. The old caller's 49 % recall came with
+350 calls per sample at precision 0.07, so it was not a real detection. The limit is the noise model, not cohort
+size (h7c has 100 samples, like the validation above). Expression scores need a cohort simulated with the
+H12 NB model (current `h7c_sim.sh`); on pre-H12 cohorts report AP only.
+
 ## Verdict
 
 - Gate 1 (realism vs old model): **pass** (8 of 10 binned KS better, 1 tie; dispersion). Not at the real-vs-real floor.
