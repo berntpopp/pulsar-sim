@@ -103,6 +103,28 @@ confounder sensitivity (fitted slope -0.10) lowers the loss only to 1.27 and lea
 The gap is a limit of the model family (real structure is concentrated in a few factors that spare highly
 expressed genes), not of the fit, so the defaults were not hand-tuned.
 
+## Real cohorts (`scripts/cluster/h12_real.py`, PULSAR `8256283` `pulsar outrider` and the Python caller)
+
+| cohort | samples | genes tested | caller | calls | samples with 0 calls | median / p90 / max per sample |
+|---|---|---|---|---|---|---|
+| GTEx LCL held-out half | 87 | 17,782 | PULSAR | 34 | 62 (71 %) | 0 / 1 / 3 |
+| GTEx LCL held-out half | 87 | 17,782 | Python | 39 (30 shared) | 63 (72 %) | 0 / 1 / 6 |
+| Geuvadis (PULSAR gene counts, pulsar-analyses run) | 464 | 17,147 | PULSAR | 14,464 | 415 (89 %) | 0 / 1 / 10,789 |
+| Geuvadis | 464 | 17,147 | Python | 14,499 (14,162 shared) | 412 (89 %) | 0 / 1 / 10,793 |
+
+Both real cohorts are mostly null: most samples have no call and the rest have 1-3, with strong
+effects at the top (GTEx: log2 FC +9.5, -4.1, +6.6, ...). Three Geuvadis samples (NA18861, NA19144,
+NA12058) carry 10,789 / 2,977 / 529 calls: whole-sample aberrations (OUTRIDER's "aberrant samples"),
+not gene outliers; without them PULSAR makes 153 calls in 461 samples (0.33 per sample).
+
+**Rare loss-of-function overlap (Geuvadis, 1000G high coverage, chr1-22 except as available).** Rare =
+1000G `INFO/AF < 0.001` (the junction-threshold run's extraction, reused read-only; gnomAD AF was not
+available on the cluster). Classes: splice (2 bp outside an exon of any GENCODE v46 transcript) or
+frameshift (indel in CDS, length change not a multiple of 3); stop-gain SNVs are not classed. Of
+7.63M tested (sample, gene) pairs in the 461 non-aberrant samples 2,093 carry such a variant
+(2.7e-4); 0 of the 153 PULSAR calls (0 of 155 Python) do, against 0.04 expected. The check is
+underpowered at this call count and annotation depth; it neither supports nor refutes the callers.
+
 ## Full re-simulation (16 samples, SE 1x100, H11 events)
 
 RESIM_PLACEHOLDER
