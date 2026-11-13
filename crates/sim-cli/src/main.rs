@@ -118,7 +118,7 @@ fn apply_switch(cfg: &mut SimConfig, flag: &str) -> bool {
 }
 
 fn parse_simulate_config(args: &[String]) -> Result<SimConfig, SimError> {
-    let mut cfg = SimConfig::default();
+    let mut cfg = SimConfig::for_mode(ReadMode::Sr); // bare `simulate` == `--mode sr` (fitted noise + pre-mRNA)
     let mut idx = 0usize;
     while idx < args.len() {
         let flag = args[idx].as_str();
@@ -584,6 +584,14 @@ fn export_compact_fixtures(out_dir: &Path) -> Result<(), SimError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_simulate_uses_the_fitted_sr_defaults() {
+        let bare = parse_simulate_config(&[]).expect("bare");
+        let sr = parse_simulate_config(&["--mode".into(), "sr".into()]).expect("sr");
+        assert_eq!(bare.to_toml_string().ok(), sr.to_toml_string().ok());
+        assert!(bare.splice_noise > 0.0 && bare.pre_mrna_fraction > 0.0);
+    }
 
     #[test]
     fn cli_dispatch_simulate_and_score_roundtrip() {

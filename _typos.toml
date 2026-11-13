@@ -10,6 +10,7 @@ extend-exclude = [
 hom = "hom"
 het = "het"
 thr = "thr"
+thi = "thi"
 nd = "nd"
 ba = "ba"
 ot = "ot"
