@@ -410,6 +410,55 @@ pub(crate) fn build_junction_and_asj_tables(
     (j_rows, asj_rows)
 }
 
+/// Append `splicing_noise` rows for noise-molecule junctions that no transcript of `reference` has.
+pub(crate) fn append_noise_junctions(
+    reference: &ReferenceData,
+    rows: &mut Vec<JunctionTruth>,
+    noise: &HashMap<(String, usize, usize), (String, String, Strand)>,
+    junction_hap: &HashMap<(String, usize, usize), (usize, usize)>,
+) {
+    let known: HashSet<(&str, usize, usize)> = rows
+        .iter()
+        .map(|r| (r.chrom.as_str(), r.intron_start_0b, r.intron_end_0b))
+        .collect();
+    let mut extra: Vec<JunctionTruth> = noise
+        .iter()
+        .filter(|((c, s, e), _)| !known.contains(&(c.as_str(), *s, *e)))
+        .map(|((c, s, e), (gene, tx, strand))| {
+            let (h1, h2) = junction_hap
+                .get(&(c.clone(), *s, *e))
+                .copied()
+                .unwrap_or((0, 0));
+            let motif = reference.chrom_seq(c).map_or_else(
+                || String::from("NN-NN"),
+                |seq| extract_intron_motif(seq, *s, *e, *strand),
+            );
+            JunctionTruth {
+                junction_id: format!("{c}:{s}-{e}:{}", strand.as_char()),
+                gene_id: gene.clone(),
+                tx_id: tx.clone(),
+                chrom: c.clone(),
+                intron_start_0b: *s,
+                intron_end_0b: *e,
+                strand: *strand,
+                motif,
+                event_kind: SpliceEventKind::SplicingNoise,
+                is_annotated: false,
+                psi_truth: 0.0,
+                read_count: h1 + h2,
+            }
+        })
+        .collect();
+    extra.sort_by(|a, b| {
+        (&a.chrom, a.intron_start_0b, a.intron_end_0b).cmp(&(
+            &b.chrom,
+            b.intron_start_0b,
+            b.intron_end_0b,
+        ))
+    });
+    rows.extend(extra);
+}
+
 fn extract_intron_motif(seq: &[u8], start_0b: usize, end_0b: usize, strand: Strand) -> String {
     if end_0b <= start_0b + 4 || end_0b > seq.len() {
         return String::from("NN-NN");

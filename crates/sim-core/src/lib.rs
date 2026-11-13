@@ -21,9 +21,11 @@ pub mod molecules;
 pub mod profile;
 mod pseudoexon_sites;
 pub mod quality;
+mod read_ends;
 pub mod read_gen;
 pub mod realism;
 pub mod sites;
+mod splice_noise;
 
 #[cfg(test)]
 mod event_tests;
