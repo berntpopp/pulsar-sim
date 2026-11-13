@@ -133,6 +133,15 @@ concordance). Added arm, everything else unchanged (same cells, μ, trimming, Δ
   larger effective ΔJ, then larger m". This is how §2.3 applied it; the "floor family first" reading is not the
   rule. Recorded decision under it: `bb_a0.05_m3` (pending this amendment's comparison).
 
+### Amendment 3 (2026-11-13, synthetic check only, before any MLE number on a simulated or real cohort)
+A synthetic check of the estimator (beta-binomial draws, μ 0.1, N 40, 20 junctions; `h14_jcal.bb_mle_rho`) shows the
+**10% trimming** is what biases ρ low, for both estimators and at any cohort size: ML ρ at true ρ 0.02 / 0.1 / 0.3
+= 0.004 / 0.051 / 0.150 with 10% trimming vs 0.019 / 0.099 / 0.298 when only the single most extreme sample is
+dropped (731 samples; 40 samples: 0.017 / 0.091 / 0.239). Moments at 10% trimming: 0.003 / 0.039 / 0.107.
+Added arm `mle1_a{α}_m{m}`: identical to `mle` but μ and ρ from all reference samples except the one with the
+largest |J − median| (leave-one-out for the strongest candidate). The Amendment 2 adoption rule is applied to the
+best of the `mle` and `mle1` settings. The moment arm is left as run.
+
 ## 2. Results
 
 Run 2026-11-13 on slurm-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
