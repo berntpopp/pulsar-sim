@@ -21,7 +21,10 @@ T=${SLURM_CPUS_PER_TASK:-16}
 SAMTOOLS=${H7C_ENV:-/data/cephfs-1/scratch/groups/scholl/users/$USER/h7c/env}/bin/samtools
 s=$(awk -v i="${SLURM_ARRAY_TASK_ID:?array index}" 'NR == i + 1 {print $1}' "$SET/sim/cohort/samples.tsv")
 A=$SET/align_$TAG && mkdir -p "$A" && a=$A/$s
-[[ -s $a.qc.json ]] && exit 0
+# H7C_QC=0 drops --out-qc (PULSAR bb780c0 rejects it for reads > 192 bp); genes.tsv then marks completion.
+qc=(--out-qc "$a.qc.json") done=$a.qc.json
+[[ ${H7C_QC:-1} == 1 ]] || qc=() done=$a.genes.tsv
+[[ -s $done ]] && exit 0
 case $MODE in
   sr-pe) inp=(--pair "$SET/sim/$s/R1.fq.gz" "$SET/sim/$s/R2.fq.gz") ;;
   sr-se) inp=(--single "$SET/sim/$s/R1.fq.gz") ;;
@@ -42,4 +45,4 @@ if [[ $s == CASE_* && ${H7C_ASE:-1} == 1 ]]; then
 fi
 /usr/bin/time -v "$PULSAR" align "${common[@]}" --out-fraser "$a.fraser.tsv" --out-bedgraph "$a.bedgraph" \
   --out-exon-counts "$a.exons.tsv" --out-counts "$a.genes.tsv" --out-ir "$a.ir.tsv" --out-dog "$a.dog.tsv" \
-  --out-qc "$a.qc.json" "${bam[@]}" 2>"$a.time.log"
+  "${qc[@]}" "${bam[@]}" 2>"$a.time.log"
