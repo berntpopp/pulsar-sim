@@ -15,6 +15,7 @@ N >= 3 (cells outside the candidate set count as p = 1, which is conservative); 
 """
 import math
 from multiprocessing import Pool
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -26,6 +27,7 @@ FLOOR = [("floor", f, z, m) for f in (0.01, 0.02, 0.033, 0.05) for z in (2.5, 3.
 BB = [("bb", a, None, m) for a in (0.05, 0.1) for m in (3, 5)]
 SETTINGS = FLOOR + BB
 CURRENT = ("floor", 0.05, 3.0, 3)
+CHOSEN = ("bb", 0.05, None, 3)  # H14 pre-registered decision rule (results/H14_junction_threshold.md)
 MIN_DELTA, MIN_DOWN_DENOM, CHUNK = 0.1, 10, 4000
 
 
@@ -204,7 +206,31 @@ def selftest():
     N = np.full_like(k, 50)
     mu, rho, _, _ = bb_moments(k, N, np.abs(k / N - np.median(k / N, 1, keepdims=True)), np.ones(10, bool))
     assert mu[0] < 0.01 and np.isnan(rho[0]) and abs(mu[1] - 0.08) < 0.01, (mu, rho)
+    selftest_cohort()
     print("selftest ok")
+
+
+def selftest_cohort():
+    """End to end on 12 synthetic samples: a junction absent in 11 controls at ΔJ 0.12 in sample 0 is missed by
+    the old floor caller and called by CHOSEN; a junction with ordinary spread across samples is called by neither."""
+    import tempfile  # noqa: PLC0415
+
+    hdr = "sample_id\tchrom\tdonor_0b\tacceptor_0b\tstrand\tn_split\tu_nonsplit\ttotal_denom\tjaccard\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for i in range(12):
+            rows = [("chr1", 1000, 2000, 44 + i % 3, 6), ("chr1", 1000, 3000, 6 + i % 4, 2)]
+            if i == 0:
+                rows.append(("chr1", 1000, 2500, 6, 0))
+            p = Path(tmp) / f"s{i}.fraser.tsv"
+            d_sum = sum(r[3] for r in rows)
+            p.write_text(hdr + "".join(f"S\t{c}\t{a}\t{b}\t+\t{n}\t{u}\t{d_sum + u}\t{n / (d_sum + u):.4f}\n"
+                                        for c, a, b, n, u in rows))
+            paths.append(p)
+        cells, junctions, _ = cohort_cells(paths, threads=1)
+    key = lambda s: {(int(cells.si[k]), int(junctions.b[cells.jid[k]])) for k in np.nonzero(call_mask(cells, s))[0]}  # noqa: E731
+    assert (0, 2500) in key(CHOSEN) and (0, 2500) not in key(CURRENT), (key(CHOSEN), key(CURRENT))
+    assert not any(b == 3000 for _, b in key(CHOSEN)), key(CHOSEN)
 
 
 if __name__ == "__main__":
