@@ -252,30 +252,46 @@ pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimE
 /// haplotype by a deterministic hash of `(CHROM, POS)` and get their own phase set (`POS`).
 /// Multi-allelic records emit one variant per carried ALT; symbolic / missing alleles are skipped.
 pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
+    parse_vcf_column(raw, None)
+}
+
+/// Parse the `sample` column of a multi-sample VCF (`None`: the first sample) as [`parse_vcf_str`].
+pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVariant>, SimError> {
+    let mut col = 9;
     let mut out = Vec::new();
     for line in raw.lines() {
         let trimmed = line.trim();
+        if let Some(head) = trimmed.strip_prefix("#CHROM") {
+            if let Some(name) = sample {
+                col = head
+                    .split('\t')
+                    .position(|c| c == name)
+                    .ok_or_else(|| SimError::InvalidInput(format!("VCF has no sample '{name}'")))?;
+            }
+            continue;
+        }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         let cols: Vec<&str> = trimmed.split('\t').collect();
-        if cols.len() < 10 {
+        if cols.len() <= col {
             return Err(SimError::InvalidInput(format!(
                 "invalid VCF line: {trimmed}"
             )));
         }
         if matches!(cols[6], "PASS" | ".") {
-            out.extend(parse_vcf_record(&cols));
+            out.extend(parse_vcf_record(&cols, col));
         }
     }
     Ok(out)
 }
 
-fn parse_vcf_record(cols: &[&str]) -> Vec<PhasedVariant> {
+/// The variants sample column `col` carries in one VCF record.
+pub(crate) fn parse_vcf_record(cols: &[&str], col: usize) -> Vec<PhasedVariant> {
     let pos_1b: usize = cols[1].parse().unwrap_or(1);
     let field = |key: &str| {
         let i = cols[8].split(':').position(|k| k == key)?;
-        cols[9].split(':').nth(i)
+        cols.get(col)?.split(':').nth(i)
     };
     let gt = field("GT").unwrap_or("0|1");
     let phased = !gt.contains('/');

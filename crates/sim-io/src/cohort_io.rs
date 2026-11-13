@@ -10,6 +10,7 @@ use sim_core::{
     residual_sd_log2,
 };
 
+use crate::genotypes::{parse_vcf_sample, truth_qtl_tsv};
 use crate::truth_events::sample_events_tsv;
 use crate::{io_err, stream_sample_to_dir, write_reference_files};
 
@@ -143,14 +144,17 @@ fn write_expression_tables(
     write(&root.join("samples.tsv"), &samples_tsv(cohort, real))?;
     write(&root.join("truth_counts.tsv"), &counts_tsv(cohort, real))?;
     write(&root.join("truth_de.tsv"), &de_tsv(cohort))?;
+    if let Some(g) = &cohort.genotypes {
+        write(&root.join("truth_qtl.tsv"), &truth_qtl_tsv(cohort, g))?;
+    }
     write(
         &root.join("truth_expression_outliers.tsv"),
         &expression_outliers_tsv(cohort, real),
     )
 }
 
-/// Stream sample `i`: the shared plan, or (with `[[sample_event]]`s) a fork carrying them.
-/// Returns the tally and the sample's private event truth rows.
+/// Stream sample `i`: the shared plan, or (with `[[sample_event]]`s or genotypes) a fork carrying
+/// them. Returns the tally and the sample's private event truth rows.
 fn simulate_sample(
     cfg: &SimConfig,
     plan: &mut RunPlan,
@@ -160,12 +164,23 @@ fn simulate_sample(
     let s_cfg = cohort.sample_config(cfg, i);
     let expr = cohort.sample_expression(i);
     let specs = cohort.design.private_events(&s_cfg.sample_id);
-    if specs.is_empty() {
+    let (vcf, panel) = (
+        &cohort.design.genotype_vcf,
+        cohort.design.genotype_samples.get(i),
+    );
+    let genotype = match (vcf, panel) {
+        (Some(v), Some(p)) => Some(parse_vcf_sample(v, p)?),
+        _ => None,
+    };
+    if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
         let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false)?;
         return Ok((tally, Vec::new()));
     }
-    let mut fork = plan.fork_with_events(&s_cfg, &specs)?;
+    let mut all = specs.clone();
+    all.extend(cohort.qtl_events(i, &plan.reference));
+    let mut fork = plan.fork_with_events(&s_cfg, &all, genotype)?;
+    cohort.apply_eqtl_ase(i, &mut fork.ase_truth);
     fork.set_expression(&s_cfg, &expr);
     let run = stream_sample_to_dir(&s_cfg, &fork, false);
     plan.rejoin(fork);
@@ -188,8 +203,12 @@ fn samples_tsv(cohort: &CohortPlan, real: &Realised) -> String {
     for k in 1..=q {
         let _ = write!(out, "\tlatent_{k}");
     }
+    let panel = &cohort.design.genotype_samples;
+    if !panel.is_empty() {
+        out.push_str("\tgenotype_sample");
+    }
     out.push('\n');
-    for (s, m) in cohort.samples.iter().zip(&real.molecules) {
+    for (i, (s, m)) in cohort.samples.iter().zip(&real.molecules).enumerate() {
         let grp = if s.is_case { "case" } else { "control" };
         let sex = if s.is_female { "F" } else { "M" };
         let _ = write!(
@@ -199,6 +218,9 @@ fn samples_tsv(cohort: &CohortPlan, real: &Realised) -> String {
         );
         for h in &s.latent {
             let _ = write!(out, "\t{h:.6}");
+        }
+        if let Some(p) = panel.get(i) {
+            let _ = write!(out, "\t{p}");
         }
         out.push('\n');
     }

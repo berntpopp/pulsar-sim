@@ -17,10 +17,11 @@ use crate::read_gen::PreparedTx;
 pub use crate::event_apply::apply_events;
 
 /// Event category of an `[[event]]` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// Cassette exon skipping (`exon`, `psi`).
+    #[default]
     ExonSkip,
     /// Retained intron (`intron`, `psi`).
     IntronRetention,
@@ -73,7 +74,7 @@ pub enum AltSite {
 
 /// One `[[event]]` entry. Exon / intron numbers are 1-based in transcript (5'->3') order;
 /// genomic `start` / `end` / `pos` are 1-based inclusive (GTF / VCF convention).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct EventSpec {
     /// Unique event identifier (`[A-Za-z0-9_.:-]+`), used in tx ids, VCF `ID` and truth tables.

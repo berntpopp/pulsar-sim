@@ -1,9 +1,12 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
 pub mod bam;
+#[cfg(test)]
+mod cohort_geno_tests;
 pub mod cohort_io;
 #[cfg(test)]
 mod cohort_private_tests;
+pub mod genotypes;
 pub mod parsers;
 pub mod sam_bam;
 pub mod truth_events;
@@ -25,10 +28,11 @@ use sim_core::{
 pub use cohort_io::{
     load_cohort_design, parse_tpm_table, simulate_cohort_counts_only, simulate_cohort_to_dir,
 };
+pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file, write_fasta_file,
-    write_fastq_file, write_gtf_file, write_vcf_file,
+    parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file,
+    write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
     parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
