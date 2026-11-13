@@ -125,9 +125,56 @@ frameshift (indel in CDS, length change not a multiple of 3); stop-gain SNVs are
 (2.7e-4); 0 of the 153 PULSAR calls (0 of 155 Python) do, against 0.04 expected. The check is
 underpowered at this call count and annotation depth; it neither supports nor refutes the callers.
 
+## Aberrant samples (`pulsar outrider` `cd418d2`, h7c_events.py `be87020`)
+
+A sample is aberrant when its call count exceeds max(0.5 % of tested genes, 5 x the cohort median
+count). It is dropped from fitting the factors and the null, gets no calls, and the other samples are
+re-tested once. The parity fixture now contains one aberrant sample (S15, every gene x LogNormal(0, 1));
+Python and Rust flag the same sample and agree on all clear calls (Python padj < 0.02) with no Rust call
+outside Python's padj < 0.2 pairs (the remaining differences are borderline pairs: df fit, power
+iteration).
+
+| cohort | flagged | calls after re-fit | samples with calls | per-sample calls (non-flagged) |
+|---|---|---|---|---|
+| Geuvadis (464) | NA12058, NA18861, NA19144 | 1,406 | 152 of 461 | 83 x 1, 30 x 2, 5 x 3, ..., max 572 / 131 / 97 |
+| GTEx LCL held-out (87) | none | 34 | 23 | <= 3 |
+| simulated null, 16 samples | none | - | - | - |
+| simulated 16 / 100, injected | none | - | - | - |
+
+Removing the three aberrant samples makes the null fit less heavy-tailed, so the other Geuvadis
+samples get more calls (1,406 vs 153 before; 3.0 per sample). Three samples (572, 131, 97 calls) would
+cross the cut on a second pass; the rule is applied once, as in OUTRIDER / DROP, and they are reported.
+Runtime on 464 Geuvadis samples (single-threaded build, both passes): 13 min 25 s, 5.5 GB peak RSS.
+
 ## Full re-simulation (16 samples, SE 1x100, H11 events)
 
-RESIM_PLACEHOLDER
+Chain 31146497-31146500 (pulsar-sim `141b0ad` with the 100-fold confounder cap; PULSAR alignment from
+the fixed build, alignment code = v0.18.0; scores in `$SCR/deprec/h12/h11_se100/scores_fix_outrider/`).
+The first attempt was cancelled: without the cap one control drew ~45x its depth (see `141b0ad`).
+
+| metric (16 samples, SE 1x100) | value | H11 (old model, main_bb780c0) |
+|---|---|---|
+| annotated junction recall, median / min | 0.9607 / 0.9544 | 0.9608 / 0.9543 |
+| split-count Pearson log1p, median / min | 0.9462 / 0.9358 | 0.9453 / 0.9391 |
+| gene-count Pearson log1p, median / min | 0.9439 / 0.9426 | 0.9447 / 0.9442 |
+| mapping F1 CTRL_01 / CASE_01 | 0.9702 / 0.9741 | 0.9707 / 0.9721 |
+| private events found (12 kinds) | 8 / 12 | 8 / 12 |
+
+Expression outliers (806 injected; stratified caller in `h7c_events.py`, and `pulsar outrider`):
+
+| counts | caller | calls | TP | precision | recall | null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | recall |z| 10-20 (n = 21) |
+|---|---|---|---|---|---|---|---|
+| truth | Python stratified | 34 | 16 | 0.47 | 0.020 | - | 0.38 |
+| PULSAR | Python stratified | 29 | 4 | 0.14 | 0.005 | - | 0.10 |
+| truth | PULSAR outrider fixed | 34 | 16 | 0.47 | 0.020 | 0.92 / 0.89 / 1.08 | 0.38 |
+| PULSAR | PULSAR outrider fixed | 31 | 6 | 0.19 | 0.007 | 0.93 / 1.01 / 2.03 | 0.14 |
+| truth | PULSAR outrider v0.18.0 | 418 | 52 | 0.12 | 0.065 | 1.73 / 3.54 / 10.0 | 0.71 |
+| PULSAR | PULSAR outrider v0.18.0 | 443 | 54 | 0.12 | 0.067 | 1.73 / 3.56 / 10.0 | 0.81 |
+
+At 16 samples the calibrated callers find few outliers (see the power study below); on PULSAR counts the
+false calls rise (25 of 31) because alignment-level count differences (multi-mapping, length) add noise
+the truth counts do not have. v0.18.0 finds more true outliers but at precision 0.12 and 10x null
+inflation.
 
 ## Verdict
 
