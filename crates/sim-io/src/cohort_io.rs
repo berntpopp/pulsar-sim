@@ -7,6 +7,7 @@ use std::path::Path;
 
 use sim_core::{
     CohortDesign, CohortPlan, EventTruth, RunPlan, RunTally, SimConfig, SimError, TpmTable,
+    residual_sd_log2,
 };
 
 use crate::truth_events::sample_events_tsv;
@@ -102,17 +103,49 @@ pub fn simulate_cohort_to_dir(
         &root.join("truth_sample_events.tsv"),
         &sample_events_tsv(&private_rows),
     )?;
-    write(&root.join("design.toml"), &cohort.design.to_toml_string()?)?;
-    write(&root.join("samples.tsv"), &samples_tsv(cohort, &real))?;
-    write(&root.join("truth_counts.tsv"), &counts_tsv(cohort, &real))?;
-    write(&root.join("truth_de.tsv"), &de_tsv(cohort))?;
     write(
-        &root.join("truth_expression_outliers.tsv"),
-        &expression_outliers_tsv(cohort, &real),
+        &root.join("truth_event_expression.tsv"),
+        &event_expression_tsv(cohort, &real, &private_rows),
     )?;
+    write_expression_tables(&root, cohort, &real)?;
     write(
         &root.join("truth_splicing_outliers.tsv"),
         &splicing_outliers_tsv(cohort, &real),
+    )
+}
+
+/// Counts-only cohort (no reads): `K_gi ~ Poisson(lambda_gi)` (the streaming engine's multinomial
+/// molecule draw, up to the fixed total), expression truth tables only. Private events are not applied.
+pub fn simulate_cohort_counts_only(cfg: &SimConfig, cohort: &CohortPlan) -> Result<(), SimError> {
+    let root = cfg.out_dir.join("cohort");
+    fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
+    let n = cohort.samples.len();
+    let mut real = Realised {
+        counts: vec![vec![0; n]; cohort.genes.len()],
+        junctions: Vec::new(),
+        molecules: vec![0; n],
+    };
+    for i in 0..n {
+        for (g, k) in cohort.poisson_counts(cfg, i).into_iter().enumerate() {
+            real.counts[g][i] = k;
+            real.molecules[i] += k;
+        }
+    }
+    write_expression_tables(&root, cohort, &real)
+}
+
+fn write_expression_tables(
+    root: &Path,
+    cohort: &CohortPlan,
+    real: &Realised,
+) -> Result<(), SimError> {
+    write(&root.join("design.toml"), &cohort.design.to_toml_string()?)?;
+    write(&root.join("samples.tsv"), &samples_tsv(cohort, real))?;
+    write(&root.join("truth_counts.tsv"), &counts_tsv(cohort, real))?;
+    write(&root.join("truth_de.tsv"), &de_tsv(cohort))?;
+    write(
+        &root.join("truth_expression_outliers.tsv"),
+        &expression_outliers_tsv(cohort, real),
     )
 }
 
@@ -151,16 +184,17 @@ fn write(path: &Path, body: &str) -> Result<(), SimError> {
 
 fn samples_tsv(cohort: &CohortPlan, real: &Realised) -> String {
     let q = cohort.design.latent_factors;
-    let mut out = String::from("sample_id\tgroup\tbatch\tlibrary_size\trealised_molecules");
+    let mut out = String::from("sample_id\tgroup\tbatch\tsex\tlibrary_size\trealised_molecules");
     for k in 1..=q {
         let _ = write!(out, "\tlatent_{k}");
     }
     out.push('\n');
     for (s, m) in cohort.samples.iter().zip(&real.molecules) {
         let grp = if s.is_case { "case" } else { "control" };
+        let sex = if s.is_female { "F" } else { "M" };
         let _ = write!(
             out,
-            "{}\t{grp}\t{}\t{:.2}\t{m}",
+            "{}\t{grp}\t{}\t{sex}\t{:.2}\t{m}",
             s.sample_id, s.batch, s.library_size
         );
         for h in &s.latent {
@@ -222,30 +256,74 @@ fn usize_f(n: usize) -> f64 {
     sim_core::math::usize_to_f64(n)
 }
 
+fn median_of_others(row: &[usize], skip: usize) -> f64 {
+    median(
+        row.iter()
+            .enumerate()
+            .filter(|(i, _)| *i != skip)
+            .map(|(_, &c)| usize_f(c))
+            .collect(),
+    )
+}
+
 fn expression_outliers_tsv(cohort: &CohortPlan, real: &Realised) -> String {
     let mut out = String::from(
-        "sample_id\tgene_id\tz\tdirection\tsd_log2\texpected_before\texpected_after\trealised_count\tcohort_median_count\n",
+        "sample_id\tgene_id\tdirection\tlog2_fc\tz_resid\tsd_resid_log2\texpected_mean\texpected_before\texpected_after\trealised_count\tcohort_median_count\ttracer\n",
     );
     for o in &cohort.expression_outliers {
         let row = &real.counts[o.gene_idx];
-        let others: Vec<f64> = row
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != o.sample_idx)
-            .map(|(_, &c)| usize_f(c))
-            .collect();
         let _ = writeln!(
             out,
-            "{}\t{}\t{:.4}\t{}\t{:.6}\t{:.4}\t{:.4}\t{}\t{:.1}",
+            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.6}\t{:.4}\t{:.4}\t{:.4}\t{}\t{:.1}\t{}",
             cohort.samples[o.sample_idx].sample_id,
             cohort.genes[o.gene_idx].gene_id,
-            o.z,
-            if o.z > 0.0 { "up" } else { "down" },
-            o.sd_log2,
+            if o.log2_fc > 0.0 { "up" } else { "down" },
+            o.log2_fc,
+            o.z_resid,
+            o.sd_resid_log2,
+            o.mu,
             o.lambda_before,
             o.lambda_after,
             row[o.sample_idx],
-            median(others)
+            median_of_others(row, o.sample_idx),
+            o.tracer
+        );
+    }
+    out
+}
+
+/// Gene-level expression change of each private event (NMD, monoallelic, ...), realised in the reads:
+/// `log2_fc_realised = log2((K + 1) / (lambda + 1))` against the sample's own planned `lambda`.
+fn event_expression_tsv(
+    cohort: &CohortPlan,
+    real: &Realised,
+    rows: &[(String, EventTruth)],
+) -> String {
+    let mut out = String::from(
+        "sample_id\tgene_id\tevent_id\tkind\texpected_mean\texpected_before\trealised_count\tlog2_fc_realised\tz_resid_realised\tcohort_median_count\n",
+    );
+    for (sample, r) in rows {
+        let Some(i) = cohort.samples.iter().position(|s| &s.sample_id == sample) else {
+            continue;
+        };
+        let Some(g) = cohort.genes.iter().position(|g| g.gene_id == r.gene_id) else {
+            continue;
+        };
+        let gene = &cohort.genes[g];
+        let (mu, lam, k) = (
+            gene.mean_for(&cohort.samples[i]),
+            cohort.lambda[i][g],
+            real.counts[g][i],
+        );
+        let lfc = (usize_f(k) + 1.0).log2() - (lam + 1.0).log2();
+        let _ = writeln!(
+            out,
+            "{sample}\t{}\t{}\t{:?}\t{mu:.4}\t{lam:.4}\t{k}\t{lfc:.4}\t{:.4}\t{:.1}",
+            r.gene_id,
+            r.event_id,
+            r.kind,
+            lfc / residual_sd_log2(mu, gene.dispersion).max(1e-12),
+            median_of_others(&real.counts[g], i)
         );
     }
     out
@@ -360,7 +438,7 @@ mod tests {
                 .iter()
                 .map(|r| r[i + 1].parse::<usize>().expect("n"))
                 .sum();
-            assert_eq!(total.to_string(), s[4], "sample {}", s[0]);
+            assert_eq!(total.to_string(), s[5], "sample {}", s[0]);
         }
         let splice = rows(&a.join("cohort/truth_splicing_outliers.tsv"));
         assert!(splice.len() > 1);
@@ -402,6 +480,8 @@ mod tests {
             cases: 1,
             depth: 20_000.0,
             latent_factors: 1,
+            dispersion_hv_frac: 0.0, // event plumbing test: keep the event gene expressed
+            dispersion_scatter_sd: 0.5,
             ..CohortDesign::default()
         };
         let mut plan = plan_run(&cfg, None, None, None).expect("plan");
