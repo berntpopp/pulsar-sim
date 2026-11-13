@@ -146,6 +146,89 @@ samples get more calls (1,406 vs 153 before; 3.0 per sample). Three samples (572
 cross the cut on a second pass; the rule is applied once, as in OUTRIDER / DROP, and they are reported.
 Runtime on 464 Geuvadis samples (single-threaded build, both passes): 13 min 25 s, 5.5 GB peak RSS.
 
+## Power vs cohort size (`scripts/cluster/h12_power.sh`, `h12_power_table.py`)
+
+Counts-only cohorts with the LCL-fitted model and the H11 design (10M molecules, 2 batches), n = 16,
+32, 64, 100, 200, 400, 800, seeds 1-3. Injected cohorts: the usual mixture at 1e-3 per gene x sample
+(constant outliers per sample) plus 40 tracers at each fixed |z_resid| = 3, 5, 8, 12, 20 (genes with
+cohort mean >= 50); null cohorts: no injection, same n and seed. Null columns come from the null
+cohort, precision / AP / recall from the injected one (means over seeds). Wall time and peak RSS are
+for one `pulsar outrider` run (8 threads, `d6cfcab` = parallel LOO). The PULSAR harness tests only genes
+present in its template gene table, so a few tracer genes are untested there (lower z20 recall than
+Python at n >= 200); the Python callers test every gene with median count >= 10.
+
+**PULSAR outrider** (mean of seeds)
+
+| n | null calls / sample | null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | precision | AP | recall z3 | recall z5 | recall z8 | recall z12 | recall z20 | wall s | peak GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16 | 1.42 | 0.96 / 1.04 / 1.61 | 0.86 | - | 0.01 | 0.01 | 0.19 | 0.55 | 0.79 | 14 | 0.4 |
+| 32 | 1.10 | 0.91 / 0.90 / 1.45 | 0.89 | - | 0.02 | 0.09 | 0.52 | 0.74 | 0.88 | 25 | 0.7 |
+| 64 | 0.54 | 0.85 / 0.76 / 1.04 | 0.95 | - | 0.01 | 0.15 | 0.52 | 0.88 | 0.92 | 49 | 1.3 |
+| 100 | 0.38 | 0.81 / 0.66 / 0.81 | 0.96 | - | 0.00 | 0.23 | 0.55 | 0.89 | 0.93 | 88 | 2.0 |
+| 200 | 0.09 | 0.76 / 0.53 / 0.42 | 0.99 | - | 0.03 | 0.25 | 0.70 | 0.91 | 0.86 | 149 | 3.9 |
+| 400 | 0.06 | 0.74 / 0.46 / 0.29 | 0.99 | - | 0.02 | 0.27 | 0.78 | 0.88 | 0.83 | 255 | 7.8 |
+| 800 | 0.07 | 0.72 / 0.43 / 0.25 | 0.99 | - | 0.01 | 0.29 | 0.70 | 0.92 | 0.88 | 537 | 15.0 |
+
+**Python stratified** (mean of seeds)
+
+| n | null calls / sample | null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | precision | AP | recall z3 | recall z5 | recall z8 | recall z12 | recall z20 | wall s | peak GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16 | 1.04 | 0.96 / 1.04 / 1.71 | 0.84 | 0.20 | 0.00 | 0.02 | 0.20 | 0.56 | 0.85 | - | - |
+| 32 | 1.26 | 0.91 / 0.91 / 1.48 | 0.89 | 0.21 | 0.02 | 0.07 | 0.52 | 0.82 | 0.96 | - | - |
+| 64 | 0.56 | 0.85 / 0.77 / 1.05 | 0.94 | 0.22 | 0.01 | 0.16 | 0.48 | 0.90 | 0.96 | - | - |
+| 100 | 0.43 | 0.81 / 0.67 / 0.82 | 0.96 | 0.23 | 0.01 | 0.24 | 0.57 | 0.93 | 0.98 | - | - |
+| 200 | 0.09 | 0.76 / 0.53 / 0.43 | 0.98 | 0.24 | 0.02 | 0.26 | 0.71 | 0.96 | 0.94 | - | - |
+| 400 | 0.07 | 0.73 / 0.45 / 0.29 | 0.99 | 0.24 | 0.02 | 0.25 | 0.81 | 0.95 | 0.96 | - | - |
+| 800 | 0.07 | 0.72 / 0.43 / 0.25 | 0.98 | 0.24 | 0.01 | 0.28 | 0.72 | 0.97 | 0.99 | - | - |
+
+**per-gene modt** (mean of seeds)
+
+| n | null calls / sample | null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | precision | AP | recall z3 | recall z5 | recall z8 | recall z12 | recall z20 | wall s | peak GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16 | 12.58 | 1.63 / 3.26 / 6.85 | 0.44 | 0.18 | 0.01 | 0.15 | 0.57 | 0.95 | 0.97 | - | - |
+| 32 | 18.16 | 1.60 / 3.55 / 9.50 | 0.32 | 0.18 | 0.03 | 0.38 | 0.93 | 0.96 | 0.99 | - | - |
+| 64 | 22.22 | 1.55 / 3.61 / 10.42 | 0.27 | 0.18 | 0.09 | 0.51 | 0.92 | 0.98 | 0.96 | - | - |
+| 100 | 21.15 | 1.49 / 3.46 / 10.17 | 0.29 | 0.18 | 0.10 | 0.60 | 0.96 | 0.96 | 0.98 | - | - |
+| 200 | 20.07 | 1.39 / 3.24 / 9.80 | 0.29 | 0.18 | 0.09 | 0.68 | 0.97 | 0.97 | 0.94 | - | - |
+| 400 | 19.80 | 1.34 / 3.16 / 9.62 | 0.29 | 0.18 | 0.06 | 0.70 | 0.99 | 0.97 | 0.96 | - | - |
+| 800 | 19.90 | 1.31 / 3.11 / 9.58 | 0.29 | 0.18 | 0.07 | 0.68 | 0.96 | 0.97 | 0.99 | - | - |
+
+**per-gene NB** (mean of seeds)
+
+| n | null calls / sample | null P(p<a)/a 1e-2 / 1e-3 / 1e-4 | precision | AP | recall z3 | recall z5 | recall z8 | recall z12 | recall z20 | wall s | peak GB |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 16 | 644.67 | 4.73 / 19.07 / 96.10 | 0.04 | 0.14 | 0.41 | 0.71 | 0.94 | 0.98 | 0.97 | - | - |
+| 32 | 127.69 | 2.50 / 7.43 / 28.18 | 0.11 | 0.15 | 0.33 | 0.62 | 0.97 | 0.96 | 0.99 | - | - |
+| 64 | 62.75 | 1.94 / 5.16 / 18.31 | 0.17 | 0.13 | 0.21 | 0.63 | 0.91 | 0.97 | 0.96 | - | - |
+| 100 | 52.45 | 1.80 / 4.63 / 16.51 | 0.18 | 0.13 | 0.22 | 0.68 | 0.92 | 0.95 | 0.98 | - | - |
+| 200 | 11.46 | 1.36 / 2.62 / 6.33 | 0.37 | 0.17 | 0.18 | 0.63 | 0.94 | 0.96 | 0.94 | - | - |
+| 400 | 8.36 | 1.27 / 2.21 / 5.14 | 0.43 | 0.17 | 0.12 | 0.55 | 0.93 | 0.96 | 0.96 | - | - |
+| 800 | 8.32 | 1.26 / 1.94 / 5.17 | 0.48 | 0.18 | 0.09 | 0.52 | 0.96 | 0.94 | 0.99 | - | - |
+
+**Reading.**
+- Calibration: the stratified null (Python and PULSAR) is at or below nominal from n = 64 and grows more
+  conservative with n (P(p < 1e-4) / 1e-4 = 0.29 at n = 400, 0.25 at 800); null calls per sample fall
+  from 1.0-1.4 (n = 16) to 0.06-0.07 (n = 400-800). The per-gene moderated t never becomes calibrated (about 10x at
+  1e-4 and 20 null calls per sample at every n): its excess comes from non-Gaussian log residuals, not
+  from too few df. The per-gene NB null improves with n (96x -> 5x at 1e-4, 645 -> 8 null calls per
+  sample from n = 16 to 400) and then plateaus (5.2x and 8.3 calls at n = 800): no crossover up to 800
+  samples, so the stratified null is the caller at every n.
+- Recall (stratified): |z| = 12 reaches >= 0.8 at n = 64 (PULSAR 0.88, Python 0.90; Python 0.82 already at
+  n = 32); |z| = 8 peaks near 0.8 at n = 400 (0.78 / 0.81) and drops to 0.70-0.72 at 800; |z| = 5 stays at
+  0.25-0.29 up to n = 800, because
+  the pooled tail fit stays heavy (it is set by a minority of noisy genes; see the conservativeness above).
+- Runtime: `pulsar outrider` 14 s (n = 16) -> 88 s (100) -> 255 s (400) -> 537 s (800), peak RSS
+  0.4 -> 2.0 -> 7.8 -> 15 GB: about linear in n at 8 threads (LOO in parallel), so no k-fold or
+  approximate-LOO shortcut was needed. The Python reference takes 28 min (n = 400) and ~75 min (n = 800).
+
+**Recommendation for users.** With the calibrated caller, plan >= 60-64 samples to find >= 80 % of
+outliers at |z_resid| >= 10 (about a 2-4x fold change at moderate expression under LCL-like noise); this
+matches the >= 50-60 samples OUTRIDER and DROP recommend. No cohort size up to 800 reaches 80 % recall at |z| >= 5
+with a calibrated null (|z| = 5: <= 0.29; |z| = 8: <= 0.81 at n = 400): that needs a per-gene null
+that is both calibrated and sharp, which neither per-gene variant here provides (modt ~10x, NB ~5x
+inflation at every n).
+Below ~30 samples expect fewer than 1 true call per sample and treat calls as candidates.
+
 ## Full re-simulation (16 samples, SE 1x100, H11 events)
 
 Chain 31146497-31146500 (pulsar-sim `141b0ad` with the 100-fold confounder cap; PULSAR alignment from
