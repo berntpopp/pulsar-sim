@@ -10,8 +10,10 @@ Callers (pre-registered in experiments/HYPOTHESES.md, H7c):
             call |delta| >= 0.1, |z| >= 3 (SD = max(1.4826 MAD, 0.05)), up-calls need n_split >= 3.
   ir / dog  log2((mean depth + 0.1) / (gene CPM + 0.1)) per intron / downstream region; call
             delta >= 1, z >= 3 (SD = max(1.4826 MAD, 0.25)), carrier mean depth >= 1.
-  expr      log2(CPM + 1) of genes with median count >= 10, top 5 PCs removed, robust z,
-            two-sided normal p, per-sample BH FDR < 0.05; also run on truth counts (ceiling).
+  expr      log2(CPM + 1) of genes with median count >= 10; per sample, mean + top 5 PCs fitted on the
+            other samples (leave-one-out), deleted-residual t; p from one Student-t (scale, df) fitted to
+            all t of the cohort (heavy-tail null), per-sample BH FDR < 0.05; also run on truth counts
+            (ceiling). Average precision of |t| over all injected outliers is reported as well.
   ase       PULSAR `--vcf` genes.tsv `ase_padj_fdr < 0.05` (cases only).
   pe / es   pulsar-analyses `DeepIntronic_Pseudoexon` (+-10 bp) / `Aberrant_ExonSkip` (+-2 bp).
 """
@@ -24,6 +26,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 BINS = [0, 5, 10, 30, 100, 300]
 PRIMARY = {"PE_DONOR": "pe", "PE_ACCEPTOR": "pe", "PE_HOM": "pe", "EXON_SKIP": "junction",
@@ -150,23 +153,69 @@ def coverage_calls(align, samples, suffix, cpm):
     return {(samples[j], *m.index[i]) for i, j in zip(r, c)}
 
 
-def expr_calls(counts, samples):
-    """counts: genes x samples DataFrame (raw). Returns {(sample, gene): padj}."""
+def moderate(s2, df, level, bins=20):
+    """limma-trend style empirical Bayes (Smyth 2004): prior s0^2 per expression-level bin, prior df d0
+    by moments of log s2. Returns (posterior s2, total df)."""
+    from scipy.optimize import brentq
+    from scipy.special import digamma, polygamma
+    e = np.log(s2) - digamma(df / 2) + np.log(df / 2)
+    b = np.minimum((stats.rankdata(level) - 1) * bins // len(level), bins - 1).astype(int)
+    prior = (np.bincount(b, e) / np.bincount(b))[b]
+    v = ((e - prior) ** 2).sum() / max(len(e) - bins, 1) - polygamma(1, df / 2)
+    if v <= 0:
+        return np.exp(prior), np.inf
+    d0 = 2 * brentq(lambda a: polygamma(1, a) - v, 1e-6, 1e6)
+    return (d0 * np.exp(prior) + df * s2) / (d0 + df), df + d0
+
+
+def loo_t(x, k=5):
+    """Deleted-residual t (genes x samples): mean + top-k PCs fitted on the other samples, so an outlier
+    neither shrinks itself by (1 - leverage) nor inflates its own gene SD; gene SD moderated."""
+    n = x.shape[1]
+    k = min(k, n - 3)
+    df = n - 2 - k
+    t = np.empty_like(x)
+    for j in range(n):
+        o = np.delete(np.arange(n), j)
+        m = x[:, o].mean(axis=1)
+        u, s, vt = np.linalg.svd(x[:, o] - m[:, None], full_matrices=False)
+        u, s, vt = u[:, :k], s[:k], vt[:k]
+        s2 = np.maximum(((x[:, o] - m[:, None] - (u * s) @ vt) ** 2).sum(axis=1) / df, 1e-12)
+        s2, _ = moderate(s2, df, m)
+        v = u.T @ (x[:, j] - m) / s  # factor scores of the held-out sample
+        t[:, j] = (x[:, j] - m - u @ (s * v)) / np.sqrt(s2 * (1 + 1 / (n - 1) + v @ v))
+    return t
+
+
+def expr_test(counts):
+    """counts: genes x samples DataFrame (raw). Returns (tested gene ids, t, p)."""
     c = counts[counts.median(axis=1) >= 10]
     x = np.log2(c.to_numpy() / c.to_numpy().sum(axis=0) * 1e6 + 1)
-    x = x - x.mean(axis=1, keepdims=True)
-    u, s, vt = np.linalg.svd(x, full_matrices=False)
-    res = x - (u[:, :5] * s[:5]) @ vt[:5]
-    _, z = robust_z(res, 1e-6)
-    p = np.vectorize(lambda v: math.erfc(abs(v) / math.sqrt(2)))(z)
+    t = loo_t(x)
+    # One t(df, scale) for the whole cohort: log-scale residuals may be heavy-tailed (t5 in H7c/H11),
+    # so the Gaussian-theory t(d + d0) reference does not hold in the tails.
+    flat = t.ravel()[:: max(1, t.size // 500_000)]
+    nu, _, scale = stats.t.fit(flat, floc=0)
+    return c.index, t, 2 * stats.t.sf(np.abs(t) / scale, nu)
+
+
+def expr_calls(counts, samples):
+    """Per-sample BH FDR < 0.05. Returns ({(sample, gene): padj}, (genes, t))."""
+    genes, t, p = expr_test(counts)
     out = {}
     for j, sname in enumerate(samples):
-        order = np.argsort(p[:, j])
-        m = len(order)
-        adj = np.minimum.accumulate((p[order, j] * m / np.arange(1, m + 1))[::-1])[::-1]
-        for k in np.nonzero(adj < 0.05)[0]:
-            out[(sname, c.index[order[k]])] = adj[k]
-    return out
+        adj = stats.false_discovery_control(p[:, j])
+        for g in np.nonzero(adj < 0.05)[0]:
+            out[(sname, genes[g])] = adj[g]
+    return out, (genes, t)
+
+
+def average_precision(genes, t, samples, truth):
+    """Ranking by |t| over all tested (sample, gene); truth outside the tested genes counts as missed."""
+    hit = np.array([[(s, g) in truth for s in samples] for g in genes]).ravel()
+    order = np.argsort(-np.abs(t).ravel(), kind="stable")
+    h = hit[order]
+    return float((np.cumsum(h)[h] / (np.flatnonzero(h) + 1)).sum() / max(len(truth), 1))
 
 
 def outlier_score(calls, truth, associated):
@@ -191,13 +240,14 @@ def main():
     pul = {s: tsv(align / f"{s}.genes.tsv").set_index("gene_id") for s in samples}
     pul_c = pd.DataFrame({s: pul[s].raw_fragments for s in samples}).reindex(truth_c.index).fillna(0)
     eo = tsv(sim / "cohort/truth_expression_outliers.tsv")
+    expr = {src: expr_calls(mat, samples) for src, mat in (("pulsar", pul_c), ("truth_counts", truth_c))}
     for name, min_med in (("all", 0), ("median_ge_100", 100)):
         t = {(r.sample_id, r.gene_id) for r in eo.itertuples() if r.cohort_median_count >= min_med}
-        for src, mat in (("pulsar", pul_c), ("truth_counts", truth_c)):
-            calls = expr_calls(mat, samples)
+        for src, (calls, (genes, tt)) in expr.items():
             sc = outlier_score(calls, t, assoc)
             if name == "median_ge_100":  # precision is not stratified
                 sc = {k: sc[k] for k in ("recall", "n_truth")}
+            sc["average_precision"] = average_precision(genes, tt, samples, t)
             res[f"expr_{src}_{name}"] = sc
 
     # Splicing: junction caller vs cohort splicing outliers (gene level) and private events.
