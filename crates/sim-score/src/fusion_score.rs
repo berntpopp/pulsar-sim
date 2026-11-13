@@ -43,6 +43,8 @@ pub struct FusionScore {
     pub by_class: BTreeMap<String, FusionRecall>,
     /// Recall per truth support bin (split reads + spanning pairs).
     pub by_support: BTreeMap<String, FusionRecall>,
+    /// Truth fusions (`name`) no call matched.
+    pub missed: Vec<String>,
 }
 
 /// `(chrom1, pos1_1b, chrom2, pos2_1b)`.
@@ -140,18 +142,19 @@ pub fn score_fusions(
     tolerance: usize,
 ) -> Result<FusionScore, SimError> {
     let t = read_table(truth)?;
-    let (cols, class, split, span) = (
+    let (cols, class, split, span, name) = (
         bedpe_cols(&t)?,
         t.col("class")?,
         t.col("split_reads")?,
         t.col("spanning_pairs")?,
+        t.col("name")?,
     );
-    let truths: Vec<(Pair, &str, usize)> = t
+    let truths: Vec<(Pair, &str, usize, &str)> = t
         .rows
         .iter()
         .filter_map(|r| {
             let n = cell(r, split).parse::<usize>().ok()? + cell(r, span).parse::<usize>().ok()?;
-            Some((bedpe_pair(r, cols)?, cell(r, class), n))
+            Some((bedpe_pair(r, cols)?, cell(r, class), n, cell(r, name)))
         })
         .collect();
     let calls = read_pairs(&read_table(calls)?)?;
@@ -160,9 +163,13 @@ pub fn score_fusions(
         .filter(|c| truths.iter().any(|t| near(c, &t.0, tolerance)))
         .count();
     let (mut by_class, mut by_support, mut found) = (BTreeMap::new(), BTreeMap::new(), 0);
-    for (pair, cls, n) in &truths {
+    let mut missed = Vec::new();
+    for (pair, cls, n, id) in &truths {
         let hit = calls.iter().any(|c| near(c, pair, tolerance));
         found += usize::from(hit);
+        if !hit {
+            missed.push((*id).to_owned());
+        }
         bump(&mut by_class, cls, hit);
         bump(&mut by_support, support_bin(*n), hit);
     }
@@ -183,6 +190,7 @@ pub fn score_fusions(
         f1,
         by_class,
         by_support,
+        missed,
     })
 }
 
