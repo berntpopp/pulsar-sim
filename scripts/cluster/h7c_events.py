@@ -174,53 +174,98 @@ def moderate(s2, df, level, bins=20):
     return np.where(flag, s2, (d0 * np.exp(prior) + df * s2) / (d0 + df)), df + d0, flag
 
 
-def loo_t(x, k=None):
-    """Deleted-residual t (genes x samples): mean + top-k PCs fitted on the other samples, so an outlier
-    neither shrinks itself by (1 - leverage) nor inflates its own gene SD; gene SD moderated.
+def shrink_dispersion(alpha, df, level, bins=20):
+    """Trend-shrunk per-gene NB dispersion (DESeq2-style, Love 2014): log alpha moves toward the
+    expression-bin median by prior / (prior + sampling) variance; genes > 3 robust SD above the trend
+    (hypervariable) keep their own estimate."""
+    from scipy.special import polygamma
+    la = np.log(alpha)
+    b = np.minimum((stats.rankdata(level) - 1) * bins // len(level), bins - 1).astype(int)
+    trend = np.array([np.median(la[b == i]) for i in range(bins)])[b]
+    r = la - trend
+    mad2 = (1.4826 * np.median(np.abs(r - np.median(r)))) ** 2
+    samp = polygamma(1, df / 2)
+    prior = max(mad2 - samp, 1e-3)
+    post = trend + r * prior / (prior + samp)
+    return np.exp(np.where(r > 3 * np.sqrt(mad2), la, post))
+
+
+def loo_tests(c, k=None, shrink=True):
+    """Leave-one-out tests on raw counts c (genes x samples). Per held-out sample: mean + top-k PCs of
+    log2(K / s + 1) (median-of-ratios size factors s) fitted on the other samples. Returns (t, p_modt, p_nb):
+      t / p_modt  moderated deleted-residual t, per-gene Gaussian-theory reference t(d + d0)
+      p_nb        two-sided NB tail of the held-out count at the confounder-adjusted mean with a
+                  trend-shrunk per-gene dispersion (OUTRIDER's model, Brechtmann 2018).
     Default k = n/5 clamped to [5, 20] (5 at H11's n = 16, 20 at H7c's n = 100)."""
+    pos = np.log(c[(c > 0).all(axis=1)])
+    sf = np.exp(np.median(pos - pos.mean(axis=1, keepdims=True), axis=0))  # DESeq2 median of ratios
+    lib = sf * 1e6  # so that c / lib * 1e6 = c / sf: robust to a few huge genes, unlike CPM
+    x = np.log2(c / lib * 1e6 + 1)
     n = x.shape[1]
     k = min(k or int(np.clip(n // 5, 5, 20)), n - 3)
     df = n - 2 - k
-    t = np.empty_like(x)
+    t, p_t, p_nb = (np.empty_like(x) for _ in range(3))
     for j in range(n):
         o = np.delete(np.arange(n), j)
         m = x[:, o].mean(axis=1)
         u, s, vt = np.linalg.svd(x[:, o] - m[:, None], full_matrices=False)
         u, s, vt = u[:, :k], s[:k], vt[:k]
-        s2 = np.maximum(((x[:, o] - m[:, None] - (u * s) @ vt) ** 2).sum(axis=1) / df, 1e-12)
-        s2, dtot, flag = moderate(s2, df, m)
+        fit_o = m[:, None] + (u * s) @ vt
+        s2 = np.maximum(((x[:, o] - fit_o) ** 2).sum(axis=1) / df, 1e-12)
+        s2, dtot, flag = moderate(s2, df, m) if shrink else (s2, df, np.zeros(len(s2), bool))
         v = u.T @ (x[:, j] - m) / s  # factor scores of the held-out sample
-        t[:, j] = (x[:, j] - m - u @ (s * v)) / np.sqrt(s2 * (1 + 1 / (n - 1) + v @ v))
-        # unshrunk (hypervariable) genes: t(df) -> t(df + d0) quantile, so all genes share one reference
+        pred = m + u @ (s * v)
+        t[:, j] = (x[:, j] - pred) / np.sqrt(s2 * (1 + 1 / (n - 1) + v @ v))
         ref = stats.norm if np.isinf(dtot) else stats.t(dtot)
-        t[flag, j] = ref.isf(stats.t.sf(t[flag, j], df))
-    return t
+        t[flag, j] = ref.isf(stats.t.sf(t[flag, j], df))  # unshrunk genes: t(df) -> t(d + d0) quantile
+        p_t[:, j] = 2 * ref.sf(np.abs(t[:, j]))
+        mu_o = np.maximum(np.exp2(fit_o) - 1, 1e-3) * lib[o] / 1e6
+        ratio = c[:, o].sum(axis=1) / mu_o.sum(axis=1)  # log-scale fit -> arithmetic mean (Jensen)
+        mu_o *= ratio[:, None]
+        alpha = np.maximum((((c[:, o] - mu_o) ** 2 - mu_o) / mu_o**2).sum(axis=1) / df, 1e-4)
+        alpha = shrink_dispersion(alpha, df, m)
+        mu = np.maximum(np.exp2(pred) - 1, 1e-3) * lib[j] / 1e6 * ratio
+        # uncertainty of the predicted log mean (LOO leverage) adds to the NB dispersion
+        alpha = alpha + np.expm1(s2 * np.log(2) ** 2 * (1 / (n - 1) + v @ v))
+        nb = stats.nbinom(1 / alpha, 1 / (1 + alpha * mu))
+        p_nb[:, j] = np.minimum(1.0, 2 * np.minimum(nb.cdf(c[:, j]), nb.sf(c[:, j] - 1)))
+    return t, p_t, p_nb
 
 
-def expr_test(counts):
-    """counts: genes x samples DataFrame (raw). Returns (tested gene ids, t, p)."""
-    c = counts[counts.median(axis=1) >= 10]
-    x = np.log2(c.to_numpy() / c.to_numpy().sum(axis=0) * 1e6 + 1)
-    t = loo_t(x)
-    # Student-t (df, scale) per stratum of expression quintile x gene-SD tercile: log-scale residuals
-    # are heavy-tailed (t5 in H7c/H11, NB with large alpha near zero counts, unmodelled factors) and the
-    # tail shape depends on depth and on the gene's dispersion.
+def stratified_null_p(t, x):
+    """p from Student-t (df, scale) fitted per stratum (expression quintile x gene-MAD tercile) and per
+    sign: log-scale NB residuals are skewed (log-Gamma has a heavy lower tail) and their tails depend on
+    depth and dispersion, so one symmetric reference over-penalises up-outliers."""
     def q(v, k):
         return np.minimum((stats.rankdata(v) - 1) * k // len(v), k - 1).astype(int)
 
-    mad = np.median(np.abs(x - np.median(x, axis=1, keepdims=True)), axis=1)  # robust: outliers don't move it
+    mad = np.median(np.abs(x - np.median(x, axis=1, keepdims=True)), axis=1)  # robust to outliers
     strata = q(x.mean(axis=1), 5) * 3 + q(mad, 3)
-    p = np.empty_like(t)
+    p = np.ones_like(t)
     for b in np.unique(strata):
-        tb = t[strata == b]
-        nu, _, scale = stats.t.fit(tb.ravel()[:: max(1, tb.size // 200_000)], floc=0)
-        p[strata == b] = 2 * stats.t.sf(np.abs(tb) / scale, nu)
-    return c.index, t, p
+        for sign in (1, -1):
+            sel = (strata[:, None] == b) & (np.sign(t) == sign)
+            half = np.abs(t[sel])
+            sym = np.r_[half, -half][:: max(1, 2 * half.size // 200_000)]
+            nu, _, scale = stats.t.fit(sym, floc=0)
+            p[sel] = np.minimum(1.0, 2 * stats.t.sf(half / scale, nu))
+    return p
 
 
-def expr_calls(counts, samples):
+def expr_test(counts, method="pooled"):
+    """counts: genes x samples DataFrame (raw). Returns (tested gene ids, t, p).
+    method: pooled (stratified, sign-specific Student-t null; default) | modt (per-gene t(d + d0)) | nb."""
+    c = counts[counts.median(axis=1) >= 10]
+    t, p_t, p_nb = loo_tests(c.to_numpy(float))
+    if method == "pooled":
+        x = np.log2(c.to_numpy(float) + 1)
+        return c.index, t, stratified_null_p(t, x)
+    return c.index, t, p_nb if method == "nb" else p_t
+
+
+def expr_calls(counts, samples, method="pooled"):
     """Per-sample BH FDR < 0.05. Returns ({(sample, gene): padj}, (genes, t))."""
-    genes, t, p = expr_test(counts)
+    genes, t, p = expr_test(counts, method)
     out = {}
     for j, sname in enumerate(samples):
         adj = stats.false_discovery_control(p[:, j])

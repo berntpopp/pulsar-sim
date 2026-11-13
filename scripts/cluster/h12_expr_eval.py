@@ -76,11 +76,19 @@ def main():
     events = {(r.sample_id, r.gene_id) for r in H.tsv(ev_path).itertuples()} if ev_path.exists() else set()
     excluded = {(r.sample_id, r.gene_id) for r in eo.itertuples()} | events
     res = {"cohort": str(cohort), "counts": src, "samples": len(samples), "n_injected": len(eo)}
-    calls, (genes, t) = H.expr_calls(counts, samples)
-    _, _, p = H.expr_test(counts)
-    res["loo"] = score(calls, eo, events) | {"calibration": calibration(p, genes, samples, excluded)}
     truth = {(r.sample_id, r.gene_id) for r in eo.itertuples()}
-    res["loo"]["average_precision"] = H.average_precision(genes, t, samples, truth)
+    c = counts[counts.median(axis=1) >= 10]
+    t, p_t, p_nb = H.loo_tests(c.to_numpy(float))
+    p_pool = H.stratified_null_p(t, np.log2(c.to_numpy(float) + 1))
+    for name, p in (("loo", p_pool), ("loo_modt", p_t), ("loo_nb", p_nb)):
+        calls = {}
+        for j, sname in enumerate(samples):
+            adj = H.stats.false_discovery_control(p[:, j])
+            calls |= {(sname, c.index[g]): adj[g] for g in np.nonzero(adj < 0.05)[0]}
+        score_p = -np.log10(np.maximum(p, 1e-300)) * np.sign(t)  # rank by p, sign irrelevant for AP
+        res[name] = score(calls, eo, events) | {
+            "calibration": calibration(p, c.index, samples, excluded),
+            "average_precision": H.average_precision(c.index, np.abs(score_p), samples, truth)}
     if "--outrider" in sys.argv:
         i = sys.argv.index("--outrider")
         po, ocalls = outrider_p(counts, samples, sys.argv[i + 1], sys.argv[i + 2], Path(sys.argv[i + 3]))
