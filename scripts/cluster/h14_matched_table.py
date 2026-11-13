@@ -13,7 +13,7 @@ import pandas as pd
 JK = {"EXON_SKIP", "A5SS", "A3SS", "READTHROUGH_CHIMERA"}
 HOLDOUT = ("f_se100_fix", "f_pe100u_fix", "f2_se100_fix", "h7c")
 MAIN = ["bb", "mle1", "rust"]
-ABL = ["q0", "q2", "qN", "noloo", "rhoM", "cov3", "muP", "H", "rhoMmask", "mle1R", "mle1Rmask", "mle1Rb"]
+ABL = ["q0", "q2", "qN", "noloo", "rhoM", "cov3", "muP", "H", "rhoMmask", "mle1R", "mle1Rmask", "mle1Rb", "Hg", "g0nl"]
 
 
 def ev(d, name):
@@ -110,10 +110,23 @@ def inject_tables(d):
     if not files:
         return
     t = pd.concat([pd.read_csv(f, sep="\t") for f in files], ignore_index=True)
+    gfiles = sorted((d / "inject_g").glob("*.truth.tsv"))  # Amendment 4c arms, same draws and injections
+    if gfiles:
+        g = pd.concat([pd.read_csv(f, sep="\t") for f in gfiles], ignore_index=True)
+        print(f"(Amendment 4c arms: {len(gfiles)} draws, {len(g)} of {len(t)} carrier cells)")
+        gc = [c for c in g.columns if c.split("@")[0] in ("Hg", "g0nl", "Hg_cleanbasis", "g0nl_cleanbasis")]
+        t = t.merge(g[["tag", "event", "si", *gc]], on=["tag", "event", "si"], how="left")
     t["design"] = t.tag.str.split("_").str[0]
     t["N"] = t.tag.str.extract(r"_N(\d+)_").astype(int)
     meta = {f.stem.removesuffix(".truth"): json.loads(f.with_name(f.name.replace(".truth.tsv", ".json")).read_text())
             for f in files}
+    for f in gfiles:
+        k = f.stem.removesuffix(".truth")
+        gm = json.loads(f.with_name(f.name.replace(".truth.tsv", ".json")).read_text())
+        for c in ("Hg", "g0nl"):
+            if c in gm["callers"]:
+                meta[k]["callers"][c] = gm["callers"][c]
+                meta[k]["meta"][c] = gm["meta"].get(c, "")
     callers = [c.split("@")[0] for c in t.columns if c.endswith("@r10")]
     print(f"\n#### Injected real draws: per-carrier recall at matched cohort-wide call rates ({len(files)} draws, "
           f"{len(t)} carrier cells, {t.groupby('tag').event.nunique().sum()} events)\n")
