@@ -314,6 +314,10 @@ def recall_by_effect(eo, calls):
     z, l = eo.z_resid.abs().to_numpy(), eo.log2_fc.abs().to_numpy()
     strata = {f"z_{a:g}-{b:g}": (z >= a) & (z < b) for a, b in ((0, 3), (3, 5), (5, 10), (10, 20), (20, np.inf))}
     strata |= {"fc_modest": l < 1, "fc_2-4x": (l >= 1) & (l < 2), "fc_4-10x": l >= 2}
+    if "tracer" in eo:  # tracers at fixed |z| (power curves comparable across cohort sizes)
+        tr = eo.tracer.astype(str).str.lower().eq("true").to_numpy()
+        strata = {k: m & ~tr for k, m in strata.items()}
+        strata |= {f"tracer_z{v:g}": tr & np.isclose(z, v) for v in sorted(set(np.round(z[tr], 6)))}
     return {k: dict(n=int(m.sum()), recall=float(hit[m].mean()) if m.any() else None) for k, m in strata.items()}
 
 

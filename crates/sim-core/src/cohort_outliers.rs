@@ -40,6 +40,8 @@ pub struct ExpressionOutlier {
     pub lambda_before: f64,
     /// Expected molecules after injection.
     pub lambda_after: f64,
+    /// Tracer at a fixed residual `|z|` (not from the fold-change mixture).
+    pub tracer: bool,
 }
 
 /// One injected splicing outlier.
@@ -116,6 +118,60 @@ pub(crate) fn inject_expression_outliers(
                 mu,
                 lambda_before: before,
                 lambda_after: *l,
+                tracer: false,
+            });
+        }
+    }
+    out
+}
+
+/// Minimum cohort mean (molecules) of a tracer gene, so the target `|z|` is reachable both ways.
+const MIN_TRACER_MEAN: f64 = 50.0;
+
+/// Inject `design.expression_tracers_per_z` tracers per `|z|` in `design.expression_tracer_z`: the
+/// fold change is solved so that `z_resid` equals the target exactly (random sign; a down-tracer that
+/// would need `FC < 0.01` is redrawn as up).
+pub(crate) fn inject_tracers(
+    cfg: &SimConfig,
+    design: &CohortDesign,
+    samples: &[CohortSample],
+    genes: &[CohortGene],
+    lambda: &mut [Vec<f64>],
+) -> Vec<ExpressionOutlier> {
+    let eligible: Vec<usize> = (0..genes.len())
+        .filter(|&g| mean(&lambda.iter().map(|r| r[g]).collect::<Vec<_>>()) >= MIN_TRACER_MEAN)
+        .collect();
+    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_expr_tracers", "", 0));
+    let mut out = Vec::new();
+    if eligible.is_empty() || samples.is_empty() {
+        return out;
+    }
+    for &z in &design.expression_tracer_z {
+        for _ in 0..design.expression_tracers_per_z {
+            let (s, g) = (
+                rng.gen_range(0..samples.len()),
+                eligible[rng.gen_range(0..eligible.len())],
+            );
+            let mu = genes[g].mean_for(&samples[s]);
+            let sd = residual_sd_log2(mu, genes[g].dispersion);
+            let fc_for = |shift: f64| ((mu + 1.0) * shift.exp2() - 1.0) / mu;
+            let mut shift = if rng.gen_bool(0.5) { z * sd } else { -z * sd };
+            if fc_for(shift) < 0.01 {
+                shift = shift.abs();
+            }
+            let fc = fc_for(shift);
+            let before = lambda[s][g];
+            lambda[s][g] = before * fc;
+            out.push(ExpressionOutlier {
+                sample_idx: s,
+                gene_idx: g,
+                log2_fc: fc.log2(),
+                z_resid: shift / sd.max(1e-12),
+                sd_resid_log2: sd,
+                mu,
+                lambda_before: before,
+                lambda_after: lambda[s][g],
+                tracer: true,
             });
         }
     }

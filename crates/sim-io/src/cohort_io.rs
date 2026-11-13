@@ -268,13 +268,13 @@ fn median_of_others(row: &[usize], skip: usize) -> f64 {
 
 fn expression_outliers_tsv(cohort: &CohortPlan, real: &Realised) -> String {
     let mut out = String::from(
-        "sample_id\tgene_id\tdirection\tlog2_fc\tz_resid\tsd_resid_log2\texpected_mean\texpected_before\texpected_after\trealised_count\tcohort_median_count\n",
+        "sample_id\tgene_id\tdirection\tlog2_fc\tz_resid\tsd_resid_log2\texpected_mean\texpected_before\texpected_after\trealised_count\tcohort_median_count\ttracer\n",
     );
     for o in &cohort.expression_outliers {
         let row = &real.counts[o.gene_idx];
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.6}\t{:.4}\t{:.4}\t{:.4}\t{}\t{:.1}",
+            "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.6}\t{:.4}\t{:.4}\t{:.4}\t{}\t{:.1}\t{}",
             cohort.samples[o.sample_idx].sample_id,
             cohort.genes[o.gene_idx].gene_id,
             if o.log2_fc > 0.0 { "up" } else { "down" },
@@ -285,7 +285,8 @@ fn expression_outliers_tsv(cohort: &CohortPlan, real: &Realised) -> String {
             o.lambda_before,
             o.lambda_after,
             row[o.sample_idx],
-            median_of_others(row, o.sample_idx)
+            median_of_others(row, o.sample_idx),
+            o.tracer
         );
     }
     out
