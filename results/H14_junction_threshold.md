@@ -114,6 +114,25 @@ Gemini's verdict was "disagree overall"; accepted points change the plan as foll
 - Known limits accepted, not fixed: no latent-factor (autoencoder) correction as in FRASER 2.0;
   simulated controls lack real biological overdispersion; Python BB, not `splicing.rs`.
 
+### Amendment 2 (2026-11-13, after §2 results, before any MLE number) — MLE overdispersion follow-up
+Requested by the coordinator: the moment ρ looks under-estimated (MAGE ~1,000 calls per sample, low replicate
+concordance). Added arm, everything else unchanged (same cells, μ, trimming, ΔJ / read filters, BH, gates):
+- **MLE BB (`mle_a{α}_m{m}`, α ∈ {0.05, 0.1} x m ∈ {3, 5}):** per junction, ρ maximises the beta-binomial
+  log-likelihood Σ_i [lnB(k_i + a, N_i − k_i + b) − lnB(a, b)], a = μ(1−ρ)/ρ, b = (1−μ)(1−ρ)/ρ, over the same
+  trimmed reference cells with N >= 1 and μ fixed at the pooled estimate (FRASER 2.0 fits ρ by ML given μ;
+  Ingelfinger et al. 2024, clean-room from the paper). Search: 48 log-spaced ρ in [1e-4, 0.5], then a parabolic
+  refinement in log ρ. Junctions with < 3 kept samples with k > 0 take the trend (as for moments). Shrinkage as
+  before: logit scale toward the median-logit-ρ trend over 20 log-mean-N bins, weight S / (S + 10).
+- **Adoption rule:** the best MLE setting replaces `bb_a0.05_m3` if it passes gates 1-4 of Amendment 1, its jcal
+  recall J >= 0.1 is within 1 event and its holdout recall within 2 events of `bb_a0.05_m3`, and on real data it
+  has a higher pooled RR (±20 bp) and a lower MAGE median calls per sample. Among MLE settings: highest jcal recall
+  J >= 0.1, then fewer false calls per control, then lower α, then m = 3. Otherwise `bb_a0.05_m3` stays.
+- **Reported:** a three-way table (moment BB, MLE BB, PULSAR Rust screen) on all sets and both real cohorts.
+- **Tie-break wording, resolved:** the governing order is §1's: ties go (1) to fewer false calls per control, then
+  (2) to the setting closest to the current one, where Amendment 1 defines (2) as "floor family before BB, then
+  larger effective ΔJ, then larger m". This is how §2.3 applied it; the "floor family first" reading is not the
+  rule. Recorded decision under it: `bb_a0.05_m3` (pending this amendment's comparison).
+
 ## 2. Results
 
 Run 2026-11-13 on bih-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
