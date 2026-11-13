@@ -9,6 +9,7 @@ use crate::event_ops::{
     genomic_to_spliced, intron_left_idx, is_nmd_target, longest_tx, psi_mass, resolve_tx,
     transition, tx_span,
 };
+use crate::event_siblings::{derive_edited, intron_edit, sibling_edits};
 use crate::events::{AltSite, DogTruth, EventKind, EventOutcome, EventSpec, EventTruth};
 use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{AllelicRegime, PhasedVariant};
@@ -94,7 +95,7 @@ fn base_row(
     }
 }
 
-fn derived_tx(
+pub(crate) fn derived_tx(
     reference: &ReferenceData,
     parent: &Transcript,
     spec: &EventSpec,
@@ -279,20 +280,17 @@ fn structural_event(
         spec.psi_h1.or(spec.psi).unwrap_or(0.5),
         spec.psi_h2.or(spec.psi).unwrap_or(0.5),
     );
-    let mut tx = derived_tx(reference, &parent, spec, kind)?;
-    tx.exons = exons;
-    tx.psi_h1 = parent.psi_h1 * psi.0;
-    tx.psi_h2 = parent.psi_h2 * psi.1;
-    tx.baseline_psi = f64::midpoint(psi.0, psi.1) * parent.baseline_psi;
-    let p = &mut reference.transcripts[ti];
-    p.psi_h1 *= 1.0 - psi.0;
-    p.psi_h2 *= 1.0 - psi.1;
-    p.baseline_psi *= 1.0 - f64::midpoint(psi.0, psi.1);
+    let edit = intron_edit(&parent.exons, &exons);
+    let mut targets = vec![(ti, exons)];
+    targets.extend(sibling_edits(reference, &parent, (&edit.0, &edit.1)));
+    let mut ids = Vec::with_capacity(targets.len());
+    for (i, ex) in targets {
+        ids.push(derive_edited(reference, (i, ex), spec, kind, psi)?);
+    }
     let params = format!("{detail};psi_h1={:.4};psi_h2={:.4}", psi.0, psi.1);
     let mut row = base_row(spec, &parent, feature, params);
-    row.event_tx_ids = vec![tx.tx_id.clone()];
+    row.event_tx_ids = ids;
     row.expected_psi = Some(psi);
-    reference.transcripts.push(tx);
     out.truth.push(row);
     Ok(())
 }
