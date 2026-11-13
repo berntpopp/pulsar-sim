@@ -131,7 +131,7 @@ concordance). Added arm, everything else unchanged (same cells, μ, trimming, Δ
 - **Tie-break wording, resolved:** the governing order is §1's: ties go (1) to fewer false calls per control, then
   (2) to the setting closest to the current one, where Amendment 1 defines (2) as "floor family before BB, then
   larger effective ΔJ, then larger m". This is how §2.3 applied it; the "floor family first" reading is not the
-  rule. Recorded decision under it: `bb_a0.05_m3` (pending this amendment's comparison).
+  rule. Recorded decision under it: `bb_a0.05_m3`, confirmed by the comparison in §2.7.
 
 ### Amendment 3 (2026-11-13, synthetic check only, before any MLE number on a simulated or real cohort)
 A synthetic check of the estimator (beta-binomial draws, μ 0.1, N 40, 20 junctions; `h14_jcal.bb_mle_rho`) shows the
@@ -290,6 +290,62 @@ Trade-off: gene-level recall of the simulator's background cohort splicing outli
   has ~10x more calls for every setting (it is ~2.5x for floors, ~11x for BB), (c) BB's MAGE tail and low replicate
   concordance as a sign of under-estimated ρ / per-sample BH runaway, (d) RR confounders (depth, split-read mapping
   bias near SNVs, fine ancestry, multi-junction weighting). (b)-(d) are corrected or listed in the caveats.
+
+### 2.7 MLE follow-up (Amendments 2-3): three-way comparison
+
+Same cells, filters and gates; outputs `$SCR/jcal/out2/` (raw in `results/raw/h14/out2/`). `mle` = ML ρ on the 10%-trimmed
+reference (as pre-registered in Amendment 2); `mle1` = ML ρ with only the most extreme sample dropped (Amendment 3).
+The moment and Rust rows reproduce §2.1-2.2 exactly.
+
+**Simulated** (recall J >= 0.1, junction kinds; false calls per control, mean; AP):
+
+| caller | jcal recall | jcal false/ctrl | jcal AP | H7c recall | H7c false/ctrl | holdout recall (H11 fix + H7c) | holdout J 0.10-0.15 | H7b PE (junction caller) | H11 f_se100 / f_pe100u / f2_se100 false/ctrl |
+|---|---|---|---|---|---|---|---|---|---|
+| current floor | 18/55 | 1708 | 0.0001 | 7/18 | 1974 | 34/68 | 0/21 | 0/4 | 1672 / 2064 / 1674 |
+| **moment BB** `bb_a0.05_m3` | **25/55** | 32.6 | 0.039 | **11/18** | 72.4 | **55/68** | 16/21 | 1/4 | 50 / 159 / 50 |
+| MLE BB `mle_a0.05_m3` | 23/55 | 19.0 | 0.028 | 11/18 | 65.4 | 52/68 | 14/21 | 1/4 | 22 / 121 / 22 |
+| **MLE BB `mle1_a0.05_m3`** | 22/55 | **3.5** | **0.093** | 9/18 | **8.4** | 48/68 | 13/21 | 1/4 | 7.9 / 52 / 8.1 |
+| MLE BB `mle1_a0.1_m3` | 22/55 | 4.4 | 0.093 | 9/18 | 10.8 | 49/68 | 13/21 | 1/4 | 10.2 / 63 / 10.2 |
+| Rust screen (default) | 14/55 | 5.6 | 0.016 | 2/18 | 10.4 | 33/68 | 6/21 | 0/4 | 8.0 / 18 / 9.0 |
+
+The 3 jcal events `mle1_a0.05_m3` loses against the moment BB all have 4 novel-junction reads. H7b deep-intronic
+screen (pulsar-analyses): 4/4, precision 1.0 for every arm (unchanged code).
+
+**Real data** (Geuvadis 464 / MAGE 779):
+
+| caller | calls/sample median (p99) Geuvadis | MAGE | flagged G / M | RR ±20 bp [95% CI] | RR gained vs current | RR ±2 bp | RR dbscSNV-high | cross-study replication (null) | MAGE replicate runs (null) |
+|---|---|---|---|---|---|---|---|---|---|
+| current floor | 1836 (4830) | 4735 (9684) | 4 / 1 | 1.61 [1.57-1.66] | – | 3.6 | 9.6 | 0.080 (0.055) | 0.227 (0.119) |
+| **moment BB** | 92 (1886) | 1053 (5145) | 27 / 25 | 3.53 [3.36-3.70] | 2.98 [2.72-3.23] | 11.3 | 34 | 0.039 (0.011) | 0.086 (0.028) |
+| MLE BB `mle_a0.05_m3` | 82 (1788) | 917 (4780) | 27 / 26 | 3.77 [3.57-3.97] | 3.13 [2.82-3.42] | 12.4 | 37 | 0.041 (0.011) | 0.087 (0.028) |
+| **MLE BB `mle1_a0.05_m3`** | **7 (110)** | **20 (341)** | 19 / 35 | **31.3 [25.5-37.0]** | 19.8 [14.8-25.0] | 151 | 452 | **0.109 (0.010)** | **0.148 (0.016)** |
+| MLE BB `mle1_a0.1_m3` | 8 (170) | 25 (690) | 21 / 42 | 23.7 [19.6-28.7] | 14.8 [10.7-18.7] | 113 | 343 | 0.089 (0.011) | 0.126 (0.015) |
+| MLE BB `mle1_a0.05_m5` | 6 (101) | 12 (287) | 17 / 37 | 41.1 [32.3-51.2] | 27.4 [18.0-36.7] | 200 | 595 | 0.130 (0.012) | 0.222 (0.013) |
+| Rust screen (default) | 6 (46) | 8 (56) | 8 / 14 | 66.6 [57.2-76.3] | 23.3 [15.4-31.2] | 339 | 1155 | 0.223 (0.020) | n/a (primary runs only) |
+
+**Reading.** ML ρ alone (10% trimming) changes little: the bias was the trimming (Amendment 3). With unbiased ρ
+(`mle1`) the caller sits between the two: on simulations it finds 22/55 jcal events (moment caller 25/55; the 3 lost have 4 reads) and 48-49/68
+holdout events (moment caller 55/68) while cutting false calls per control 4-9x to the Rust
+screen's level; on real data it cuts calls per sample 13x (Geuvadis) / 50x (MAGE), raises the rare-variant RR 9x
+to half the Rust screen's, and its cross-study replication is 11x the null (Rust 11x, moment BB 3.5x). MAGE remains
+the harder cohort (20 vs 7 calls per sample, 35 flagged runs): no latent-factor correction.
+
+**Decision under the pre-registered rule (Amendment 2).** `mle1_a0.05_m3` passes gates 1-4 and has higher real RR and
+fewer MAGE calls, but its jcal recall (22/55) is 3 events below `bb_a0.05_m3` (allowed: 1) and its holdout recall
+(48/68; best mle1 setting 49/68) 6-7 below (allowed: 2). `mle_a0.05_m3` misses the jcal margin too (23/55, 2 below).
+**So `bb_a0.05_m3` stays the `h7c_events.py` junction caller** (the benchmark caller that must not lose simulated
+events). Tie-break wording: resolved in Amendment 2 (false calls first, then closeness to current); it did not
+bind here.
+
+**Recommendation for PULSAR's CLI splice screen (outside the pre-registered rule, for the coordinator's decision):**
+the per-junction ML ρ with leave-one-out (single most extreme sample) estimation and logit shrinkage to a coverage
+trend, BH padj < 0.05 per sample, |ΔJ| >= 0.1, >= 3 split reads (`mle1_a0.05_m3`). A clinical / real-cohort screen
+lives on calibration, and this setting gives ~7-20 calls per sample with RR ~31 and 11x-null replication while
+losing only the weakest (<= 4-read) simulated events relative to the moment caller; the current Rust screen is
+better calibrated still but misses most 0.10-0.15 events (holdout 6/21 vs 13/21) because of its test, not its
+ΔJ cutoff. Expected further gain: adding the Rust screen's confounder basis to `mle1`.
+
+Runtime: the real-data run took 3 h 13 min (two 48-point ML grids per junction chunk) vs 47 min before.
 
 ### 2.6 Commands
 ```bash

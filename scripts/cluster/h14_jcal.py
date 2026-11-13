@@ -19,13 +19,15 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from scipy.special import expit, logit
+from scipy.special import expit, gammaln, logit
 from scipy.stats import betabinom
 
 CHROMS = {f"chr{c}": i for i, c in enumerate(list(range(1, 23)) + ["X", "Y"], 1)}
 FLOOR = [("floor", f, z, m) for f in (0.01, 0.02, 0.033, 0.05) for z in (2.5, 3.0, 4.0) for m in (3, 5)]
 BB = [("bb", a, None, m) for a in (0.05, 0.1) for m in (3, 5)]
-SETTINGS = FLOOR + BB
+MLE = [(kind, a, None, m) for kind in ("mle", "mle1") for a in (0.05, 0.1) for m in (3, 5)]
+SETTINGS = FLOOR + BB + MLE
+RHO_GRID = np.geomspace(1e-4, 0.5, 48)
 CURRENT = ("floor", 0.05, 3.0, 3)
 CHOSEN = ("bb", 0.05, None, 3)  # H14 pre-registered decision rule (results/H14_junction_threshold.md)
 MIN_DELTA, MIN_DOWN_DENOM, CHUNK = 0.1, 10, 4000
@@ -33,7 +35,7 @@ MIN_DELTA, MIN_DOWN_DENOM, CHUNK = 0.1, 10, 4000
 
 def name(s):
     kind, a, z, m = s
-    return f"floor_f{a}_z{z:g}_m{m}" if kind == "floor" else f"bb_a{a}_m{m}"
+    return f"floor_f{a}_z{z:g}_m{m}" if kind == "floor" else f"{kind}_a{a}_m{m}"
 
 
 def read_one(path):
@@ -98,7 +100,39 @@ def bb_moments(k, N, dev, ref):
     info = (keep & (kr > 0)).sum(1) >= 3
     rho = np.where(info, np.clip(rho, 1e-4, 0.5), np.nan)
     mean_n = np.divide(sN, keep.sum(1), out=np.zeros_like(sN), where=keep.sum(1) > 0)
-    return mu, rho, mean_n, n_i
+    keep1 = np.ones(dr.shape, bool)  # Amendment 3: drop only the most extreme sample
+    np.put_along_axis(keep1, dr.argmax(1)[:, None], False, axis=1)
+    mu1 = ((kr * keep1).sum(1) + 0.5) / ((Nr * keep1).sum(1) + 1.0)
+    info1 = (keep1 & (kr > 0)).sum(1) >= 3
+    return (mu, rho, mean_n, n_i, bb_mle_rho(kr, Nr, has, mu, info),
+            mu1, bb_mle_rho(kr, Nr, keep1 & (Nr >= 1), mu1, info1))
+
+
+def bb_mle_rho(k, N, has, mu, info):
+    """Per-junction ML ρ given μ (FRASER 2.0 style): beta-binomial log-likelihood over the cells in `has`, maximised
+    on RHO_GRID then refined by a parabola in log ρ. NaN where `info` is False (no information: trend is used)."""
+    out = np.full(len(mu), np.nan)
+    rows = np.nonzero(info)[0]
+    if not len(rows):
+        return out
+    r, c = np.nonzero(has[rows])
+    kk, nn = k[rows][r, c].astype(np.float64), N[rows][r, c].astype(np.float64)
+    m = mu[rows][r]
+    ll = np.empty((len(RHO_GRID), len(rows)))
+    for g, rho in enumerate(RHO_GRID):
+        a, b = m * (1 - rho) / rho, (1 - m) * (1 - rho) / rho
+        term = (gammaln(kk + a) - gammaln(a) + gammaln(nn - kk + b) - gammaln(b)
+                - gammaln(nn + a + b) + gammaln(a + b))
+        ll[g] = np.bincount(r, weights=term, minlength=len(rows))
+    g = np.clip(ll.argmax(0), 1, len(RHO_GRID) - 2)
+    i = np.arange(len(rows))
+    lo, mid, hi = ll[g - 1, i], ll[g, i], ll[g + 1, i]
+    curv = lo - 2 * mid + hi
+    step = np.where(curv < 0, 0.5 * (lo - hi) / np.where(curv < 0, curv, -1.0), 0.0)
+    logr = np.log(RHO_GRID)
+    best = np.where(ll.argmax(0) == g, logr[g] + np.clip(step, -1, 1) * (logr[1] - logr[0]), logr[ll.argmax(0)])
+    out[rows] = np.clip(np.exp(best), RHO_GRID[0], RHO_GRID[-1])
+    return out
 
 
 def chunk_cells(d, sa, sb, ref, j0):
@@ -130,17 +164,18 @@ def shrink_rho(rho, mean_n, n_i):
     return expit(w * np.where(info, logit(np.where(info, rho, 0.5)), 0) + (1 - w) * t)
 
 
-def bb_pvalues(cells, mu, rho, m_tests):
+def bb_pvalues(cells, mu, rho, m_tests, suffix=""):
     m, r = mu[cells.jid.to_numpy()], rho[cells.jid.to_numpy()]
     a, b = m * (1 - r) / r, (1 - m) * (1 - r) / r
     k, N = cells.k.to_numpy(), np.maximum(cells.nbb.to_numpy(), cells.k.to_numpy())
     p = np.minimum(1.0, 2 * np.minimum(betabinom.cdf(k, N, a, b), betabinom.sf(k - 1, N, a, b)))
-    cells["p"] = p
-    o = cells.sort_values(["si", "p"], kind="stable")
+    pc, ac = f"p{suffix}", f"padj{suffix}"
+    cells[pc] = p
+    o = cells.sort_values(["si", pc], kind="stable")
     rank = o.groupby("si").cumcount().to_numpy() + 1
-    mt = np.maximum(m_tests[o.si.to_numpy()], o.groupby("si").p.transform("size").to_numpy())
-    adj = pd.Series(np.minimum(o.p.to_numpy() * mt / rank, 1.0), index=o.index)
-    cells["padj"] = adj[::-1].groupby(o.si[::-1]).cummin()[::-1].reindex(cells.index)
+    mt = np.maximum(m_tests[o.si.to_numpy()], o.groupby("si")[pc].transform("size").to_numpy())
+    adj = pd.Series(np.minimum(o[pc].to_numpy() * mt / rank, 1.0), index=o.index)
+    cells[ac] = adj[::-1].groupby(o.si[::-1]).cummin()[::-1].reindex(cells.index)
     return cells
 
 
@@ -172,8 +207,10 @@ def cohort_cells(paths, ref=None, threads=8, on_chunk=None, on_junctions=None):
         m_tests += mt
         if on_chunk:
             on_chunk(j0, nj, nbb)
-    mu, rho, mean_n, n_i = np.hstack(moms)
+    mu, rho, mean_n, n_i, rho_mle, mu1, rho_mle1 = np.hstack(moms)
     cells = bb_pvalues(pd.concat(out, ignore_index=True), mu, shrink_rho(rho, mean_n, n_i), m_tests)
+    cells = bb_pvalues(cells, mu, shrink_rho(rho_mle, mean_n, n_i), m_tests, "_mle")
+    cells = bb_pvalues(cells, mu1, shrink_rho(rho_mle1, mean_n, n_i), m_tests, "_mle1")
     return cells, junctions, m_tests
 
 
@@ -183,14 +220,15 @@ def call_mask(cells, s):
     base = (np.abs(cells.delta) >= MIN_DELTA) & reads
     if kind == "floor":
         return base & (np.abs(cells.delta) / np.maximum(cells.sd, a) >= z)
-    return base & (cells.padj < a)
+    return base & (cells["padj" if kind == "bb" else f"padj_{kind}"] < a)
 
 
 def score(cells, s):
     """Ranking score for PR curves (higher = more outlying) among cells passing the ΔJ and read filters."""
     kind, a, _, m = s
     reads = np.where(cells.delta > 0, cells.k >= m, cells.dn >= MIN_DOWN_DENOM)
-    sc = np.abs(cells.delta) / np.maximum(cells.sd, a) if kind == "floor" else -np.log10(np.maximum(cells.p, 1e-300))
+    p = cells["p" if kind == "bb" else f"p_{kind}"] if kind != "floor" else None
+    sc = np.abs(cells.delta) / np.maximum(cells.sd, a) if kind == "floor" else -np.log10(np.maximum(p, 1e-300))
     return np.where(reads, sc, -np.inf)
 
 
@@ -204,10 +242,23 @@ def selftest():
     assert got["bb_a0.1_m3"] == [True, True, True, True, False], got
     k = np.array([[0, 0, 0, 0, 0, 0, 0, 0, 0, 8], [3, 4, 5, 3, 4, 5, 3, 4, 5, 4]], np.float32)
     N = np.full_like(k, 50)
-    mu, rho, _, _ = bb_moments(k, N, np.abs(k / N - np.median(k / N, 1, keepdims=True)), np.ones(10, bool))
+    mu, rho, *_ = bb_moments(k, N, np.abs(k / N - np.median(k / N, 1, keepdims=True)), np.ones(10, bool))
     assert mu[0] < 0.01 and np.isnan(rho[0]) and abs(mu[1] - 0.08) < 0.01, (mu, rho)
     selftest_cohort()
+    selftest_mle()
     print("selftest ok")
+
+
+def selftest_mle():
+    """ML ρ recovers a known overdispersion (μ 0.1, ρ 0.05, N 60, 400 samples), as well as or better than moments."""
+    rng = np.random.default_rng(14)
+    rho, mu, n = 0.05, 0.1, 400
+    p = rng.beta(mu * (1 - rho) / rho, (1 - mu) * (1 - rho) / rho, size=(3, n))
+    N = np.full((3, n), 60.0)
+    k = rng.binomial(60, p).astype(float)
+    _, m_rho, _, _, mle, _, mle1 = bb_moments(k, N, np.zeros_like(k), np.ones(n, bool))
+    assert np.all(np.abs(mle1 - rho) < 0.02), (mle1, mle, m_rho)
+    assert np.mean(np.abs(mle - rho)) <= np.mean(np.abs(m_rho - rho)) + 0.005, (mle, m_rho)
 
 
 def selftest_cohort():
