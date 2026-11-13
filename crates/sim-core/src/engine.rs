@@ -16,7 +16,9 @@ use crate::events::{
     DogTruth, EventOutcome, EventSpec, EventTruth, finalize_events, merge_causal_variants,
 };
 use crate::expression::{ExprUnits, ExpressionPlan, TpmTable, baseline_expression};
-use crate::genome::{ReferenceData, build_synthetic_reference};
+use crate::fusion::{FusionModel, FusionTruth};
+use crate::fusion_lift::{lift_molecule, support};
+use crate::genome::{ReferenceData, SpliceEventKind, build_synthetic_reference};
 use crate::haplotype::{
     DifferentialGeneTruth, GeneAseTruth, Haplotype, PhasedVariant, RnaEditingSite, TxBase,
     build_gene_ase_priors, build_haplotype_transcript, synthesize_editing_sites,
@@ -113,6 +115,7 @@ impl RunPlan {
         let mut reference = ReferenceData {
             chroms: std::mem::take(&mut self.reference.chroms),
             transcripts: self.reference.transcripts.clone(),
+            cds: std::mem::take(&mut self.reference.cds),
         };
         let ev_cfg = SimConfig {
             event: specs.to_vec(),
@@ -122,6 +125,7 @@ impl RunPlan {
             Ok(p) => p,
             Err(e) => {
                 self.reference.chroms = reference.chroms;
+                self.reference.cds = reference.cds;
                 return Err(e);
             }
         };
@@ -144,9 +148,7 @@ impl RunPlan {
         let sites = (&*variants, &*editing_sites, &site_index);
         let mut prepared = self.reprepare(&reference, &private.causal, sites);
         let events = self.events.extended(private);
-        for p in &mut prepared {
-            p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
-        }
+        attach_events(&mut prepared, &events);
         Ok(Self {
             reference,
             variants,
@@ -161,9 +163,10 @@ impl RunPlan {
         })
     }
 
-    /// Take back the chromosome sequences lent to a [`RunPlan::fork_with_events`] fork.
+    /// Take back the chromosome sequences (and CDS map) lent to a [`RunPlan::fork_with_events`] fork.
     pub fn rejoin(&mut self, fork: Self) {
         self.reference.chroms = fork.reference.chroms;
+        self.reference.cds = fork.reference.cds;
     }
 
     /// Prepared transcripts for a forked `reference`: reuse entries whose transcript is unchanged
@@ -204,6 +207,16 @@ impl RunPlan {
     }
 }
 
+/// `DoG` decay lengths, and fused transcripts (virtual contig, full length for sampling weights).
+fn attach_events(prepared: &mut [PreparedTx], events: &EventOutcome) {
+    for p in prepared {
+        p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
+        if let Some(m) = events.fusion(&p.tx.tx_id) {
+            p.tx = m.vtx.clone();
+        }
+    }
+}
+
 /// Build the per-sample plan (reference, variants, editing, priors, transcript sampling table).
 ///
 /// `external_tpm` (gene or transcript id -> TPM) replaces the default log-normal baseline.
@@ -225,9 +238,7 @@ pub fn plan_run(
     let de_truth = build_de_truth(cfg, &reference, &variants, &ase_truth, &baseline);
     let site_index = SiteIndex::new(&variants, &editing_sites);
     let mut prepared = prepare_transcripts(&reference, (&variants, &editing_sites, &site_index))?;
-    for p in &mut prepared {
-        p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
-    }
+    attach_events(&mut prepared, &events);
     let chrom_idx = reference
         .chroms
         .iter()
@@ -271,6 +282,8 @@ pub struct RunTally {
     junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
     /// Junctions seen in splicing-noise molecules -> `(gene_id, tx_id, strand)`.
     noise_jx: HashMap<(String, usize, usize), (String, String, crate::genome::Strand)>,
+    /// Fusion transcript -> `(split reads, spanning pairs)`.
+    fusion_support: HashMap<String, (usize, usize)>,
 }
 
 impl RunTally {
@@ -290,7 +303,7 @@ impl RunTally {
 
     /// Remember the junctions of a splicing-noise molecule for its `truth_junctions.tsv` rows.
     fn record_noise(&mut self, mol: &MoleculeResult) {
-        if mol.row.event_kind != crate::genome::SpliceEventKind::SplicingNoise {
+        if mol.row.event_kind != SpliceEventKind::SplicingNoise {
             return;
         }
         for aln in &mol.alns {
@@ -326,6 +339,14 @@ impl RunTally {
                 mol.row.haplotype,
             );
             self.record_noise(mol);
+            if mol.row.event_kind == SpliceEventKind::Fusion {
+                let (split, spanning) = support(&mol.alns);
+                let slot = self
+                    .fusion_support
+                    .entry(mol.row.tx_id.clone())
+                    .or_default();
+                (slot.0, slot.1) = (slot.0 + split, slot.1 + spanning);
+            }
             for aln in &mol.alns {
                 self.alignments += 1;
                 for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
@@ -372,6 +393,8 @@ pub struct RunTruth {
     pub event_truth: Vec<EventTruth>,
     /// Downstream-of-gene readthrough truth.
     pub dog_truth: Vec<DogTruth>,
+    /// Gene fusion truth with observed molecules and junction support.
+    pub fusion_truth: Vec<FusionTruth>,
 }
 
 /// Simulate one molecule from the plan (pure function of `(cfg.seed, sample_id, mol_idx)`).
@@ -415,6 +438,16 @@ fn simulate_molecule_once(
     rng: &mut ChaCha8Rng,
 ) -> Result<MoleculeResult, SimError> {
     let base_ptx = &plan.prepared[mol.tx_idx.min(plan.prepared.len() - 1)];
+    let partner = mol
+        .chimera_partner_tx_idx
+        .and_then(|i| plan.prepared.get(i))
+        .map(|p| plan.trace(p, Haplotype::H1));
+    if let Some(model) = (base_ptx.tx.event_kind == SpliceEventKind::Fusion)
+        .then(|| plan.events.fusion(&base_ptx.tx.tx_id))
+        .flatten()
+    {
+        return simulate_fusion(cfg, plan, model, (base_ptx, mol, partner.as_deref()), rng);
+    }
     let chrom_seq = plan
         .chrom_seq(&base_ptx.tx.chrom)
         .ok_or_else(|| SimError::InvalidInput(format!("missing chrom {}", base_ptx.tx.chrom)))?;
@@ -437,10 +470,6 @@ fn simulate_molecule_once(
     } else {
         (base_ptx, plan.trace(base_ptx, mol.haplotype))
     };
-    let partner = mol
-        .chimera_partner_tx_idx
-        .and_then(|i| plan.prepared.get(i))
-        .map(|p| plan.trace(p, Haplotype::H1));
     let ctx = (
         mol,
         trace.as_slice(),
@@ -448,6 +477,23 @@ fn simulate_molecule_once(
         &*plan.editing_sites,
     );
     sequence_molecule(rng, cfg, active, chrom_seq, ctx)
+}
+
+/// Sequence a fusion molecule on its virtual contig, then lift the reads to the genome.
+fn simulate_fusion(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    model: &FusionModel,
+    ctx: (&PreparedTx, &SampledMolecule, Option<&[TxBase]>),
+    rng: &mut ChaCha8Rng,
+) -> Result<MoleculeResult, SimError> {
+    let (vptx, mol, partner) = ctx;
+    let seq_of = |c: &str| plan.chrom_seq(c);
+    let sites = (&*plan.variants, &*plan.editing_sites, &plan.site_index);
+    let trace = model.trace(&seq_of, mol.haplotype, sites);
+    let ctx = (mol, trace.as_slice(), partner, &*plan.editing_sites);
+    let virt = sequence_molecule(rng, cfg, vptx, &model.vseq, ctx)?;
+    lift_molecule(model, &seq_of, virt)
 }
 
 /// Stream all molecules in ordered chunks to `sink`; output is identical for any thread count.
@@ -488,7 +534,7 @@ where
 
 /// Finalize truth tables from the plan priors and the observed streaming tally.
 #[must_use]
-pub fn finalize_truth(_cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunTruth {
+pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunTruth {
     let mut editing_sites = plan.editing_sites.clone();
     for (site, &(edited, total)) in editing_sites.iter_mut().zip(&tally.editing) {
         site.edited_reads = edited;
@@ -513,6 +559,7 @@ pub fn finalize_truth(_cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> Run
     RunTruth {
         event_truth,
         dog_truth,
+        fusion_truth: finalize_fusions(cfg, plan, tally),
         editing_sites,
         ase_truth,
         asj_truth: asj_rows,
@@ -520,6 +567,30 @@ pub fn finalize_truth(_cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> Run
         // Outliers are a cohort concept: rows live in `cohort/truth_*_outliers.tsv`, never per sample.
         outlier_truth: Vec::new(),
     }
+}
+
+fn finalize_fusions(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> Vec<FusionTruth> {
+    let get = |m: &HashMap<String, (usize, usize)>, k: &str| m.get(k).copied().unwrap_or_default();
+    plan.events
+        .fusions
+        .iter()
+        .map(|m| {
+            let tx = m.truth.tx_id.as_str();
+            let (split_reads, spanning_pairs) = get(&tally.fusion_support, tx);
+            let expected_molecules = plan
+                .prepared
+                .iter()
+                .position(|p| p.tx.tx_id == tx)
+                .map_or(0.0, |i| plan.expected_molecules(cfg, i));
+            FusionTruth {
+                molecules: get(&tally.tx_hap, tx),
+                split_reads,
+                spanning_pairs,
+                expected_molecules,
+                ..m.truth.clone()
+            }
+        })
+        .collect()
 }
 
 /// Execute a complete simulation run in memory (small runs, tests, scoring fixtures).

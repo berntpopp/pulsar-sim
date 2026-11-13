@@ -11,6 +11,7 @@ use crate::event_ops::{
 };
 use crate::event_siblings::{derive_edited, intron_edit, sibling_edits};
 use crate::events::{AltSite, DogTruth, EventKind, EventOutcome, EventSpec, EventTruth};
+use crate::fusion::fusion_event;
 use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{AllelicRegime, PhasedVariant};
 use crate::math::{f64_to_usize, sample_beta, sample_lognormal};
@@ -35,6 +36,7 @@ fn canonical_gene_ids(reference: &ReferenceData, spec: &EventSpec) -> EventSpec 
     EventSpec {
         gene: canon(&spec.gene),
         downstream_gene: canon(&spec.downstream_gene),
+        partner_gene: canon(&spec.partner_gene),
         ..spec.clone()
     }
 }
@@ -64,12 +66,13 @@ pub fn apply_events(
             }
             EventKind::ReadthroughDog => dog_event(cfg, spec, reference, &mut out)?,
             EventKind::ReadthroughChimera => chimera_event(spec, reference, &mut out)?,
+            EventKind::Fusion => fusion_event(spec, reference, &mut out)?,
         }
     }
     Ok(out)
 }
 
-fn base_row(
+pub(crate) fn base_row(
     spec: &EventSpec,
     tx: &Transcript,
     feature: (usize, usize),

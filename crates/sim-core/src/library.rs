@@ -316,7 +316,7 @@ fn append_adapter_readthrough<R: Rng + ?Sized>(
     }
 }
 
-const fn complement(b: u8) -> u8 {
+pub(crate) const fn complement(b: u8) -> u8 {
     match b {
         b'A' => b'T',
         b'T' => b'A',

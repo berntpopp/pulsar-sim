@@ -1,10 +1,10 @@
-//! Writers for `truth_events.tsv` and `truth_dog.tsv`.
+//! Writers for `truth_events.tsv`, `truth_dog.tsv`, and `truth_fusions.{tsv,fa}`.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use sim_core::{DogTruth, EventSpec, EventTruth, SimError, parse_events_toml};
+use sim_core::{DogTruth, EventSpec, EventTruth, FusionTruth, SimError, parse_events_toml};
 
 use crate::io_err;
 use crate::parsers::read_text_file;
@@ -86,6 +86,60 @@ pub fn write_dog_tsv(path: &Path, rows: &[DogTruth]) -> Result<(), SimError> {
         );
     }
     fs::write(path, out).map_err(|e| io_err(path, e))
+}
+
+/// `truth_fusions.tsv` header: BEDPE (RNA junction bases, 0-based half-open) then fusion columns.
+pub const FUSIONS_HEADER: &str = "chrom1\tstart1\tend1\tchrom2\tstart2\tend2\tname\tscore\tstrand1\tstrand2\tclass\tframe\tgene1\ttx1\tgene2\ttx2\tdna_pos1\tdna_pos2\thaplotype\tfraction\tfusion_tx_id\texpected_molecules\tmolecules\tsplit_reads\tspanning_pairs\n";
+
+/// Write `truth_fusions.tsv` (one row per fused transcript) and `truth_fusions.fa` (its sequence).
+pub fn write_fusions(dir: &Path, rows: &[FusionTruth]) -> Result<(), SimError> {
+    let (mut tsv, mut fa) = (String::from(FUSIONS_HEADER), String::new());
+    for f in rows {
+        let (a, b) = (&f.five, &f.three);
+        let _ = writeln!(
+            tsv,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t.\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{}\t{:.2}\t{}\t{}\t{}",
+            a.chrom,
+            a.junction_0b,
+            a.junction_0b + 1,
+            b.chrom,
+            b.junction_0b,
+            b.junction_0b + 1,
+            f.event_id,
+            a.strand.as_char(),
+            b.strand.as_char(),
+            f.class.as_str(),
+            f.frame.as_str(),
+            a.gene_id,
+            a.tx_id,
+            b.gene_id,
+            b.tx_id,
+            a.dna_0b + 1,
+            b.dna_0b + 1,
+            f.haplotype,
+            f.fraction,
+            f.tx_id,
+            f.expected_molecules,
+            f.molecules.0 + f.molecules.1,
+            f.split_reads,
+            f.spanning_pairs
+        );
+        let _ = writeln!(
+            fa,
+            ">{} {}--{} {}",
+            f.tx_id,
+            a.gene_id,
+            b.gene_id,
+            f.class.as_str()
+        );
+        for line in f.sequence.chunks(80) {
+            fa.push_str(&String::from_utf8_lossy(line));
+            fa.push('\n');
+        }
+    }
+    let (tp, fp) = (dir.join("truth_fusions.tsv"), dir.join("truth_fusions.fa"));
+    fs::write(&tp, tsv).map_err(|e| io_err(&tp, e))?;
+    fs::write(&fp, fa).map_err(|e| io_err(&fp, e))
 }
 
 /// `cohort/truth_sample_events.tsv` body: `(sample_id, row)` pairs of proband-private events as

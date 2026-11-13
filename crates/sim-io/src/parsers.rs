@@ -1,6 +1,6 @@
 //! Parsers and writers for FASTA, GTF, VCF, and FASTQ/FASTQ.gz files.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -9,8 +9,8 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use sim_core::{
-    Chrom, Exon, FastqRecord, PhasedVariant, ReferenceData, SimError, SpliceEventKind, Strand,
-    Transcript, derive_rng_seed,
+    Chrom, Exon, FastqRecord, FusionTruth, PhasedVariant, ReferenceData, SimError, SpliceEventKind,
+    Strand, Transcript, derive_rng_seed,
 };
 
 use crate::io_err;
@@ -326,16 +326,30 @@ pub fn write_vcf_file(
     path: impl AsRef<Path>,
     sample_id: &str,
     variants: &[PhasedVariant],
+    fusions: &[FusionTruth],
 ) -> Result<(), SimError> {
     let mut out = String::from("##fileformat=VCFv4.3\n##source=pulsar-sim\n");
     out.push_str("##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n");
+    if !fusions.is_empty() {
+        out.push_str(
+            "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n",
+        );
+        out.push_str(
+            "##INFO=<ID=MATEID,Number=.,Type=String,Description=\"ID of mate breakend\">\n",
+        );
+    }
     out.push_str("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n");
     out.push_str("##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n");
     let _ = writeln!(
         out,
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}"
     );
-    for v in variants {
+    let mut bnds = bnd_lines(variants, fusions);
+    bnds.reverse();
+    for (i, v) in variants.iter().enumerate() {
+        while let Some((_, line)) = bnds.pop_if(|b| b.0 <= i) {
+            out.push_str(&line);
+        }
         let gt = format!("{}|{}", u8::from(v.h1_alt), u8::from(v.h2_alt));
         let (id, info) = v.event_id.as_ref().map_or((".", String::from(".")), |e| {
             (e.as_str(), format!("EVENT={e}"))
@@ -351,7 +365,40 @@ pub fn write_vcf_file(
             v.phase_set
         );
     }
+    bnds.into_iter()
+        .rev()
+        .for_each(|(_, line)| out.push_str(&line));
     std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
+}
+
+/// VCF 4.3 `BND` lines of each fusion's causal SV with the index of the first variant they precede
+/// (same chromosome, larger position; else after that chromosome's last variant), sorted.
+fn bnd_lines(variants: &[PhasedVariant], fusions: &[FusionTruth]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for f in fusions {
+        let gt = if f.haplotype == 2 { "0|1" } else { "1|0" };
+        let ids = [format!("{}_5", f.event_id), format!("{}_3", f.event_id)];
+        for (k, (chrom, pos_0b, ref_b, alt)) in f.bnd_records().into_iter().enumerate() {
+            let same = |v: &PhasedVariant| v.chrom == chrom;
+            let at = variants
+                .iter()
+                .position(|v| same(v) && v.pos_0b > pos_0b)
+                .or_else(|| variants.iter().rposition(same).map(|i| i + 1))
+                .unwrap_or(variants.len());
+            let line = format!(
+                "{chrom}\t{}\t{}\t{}\t{alt}\t60\tPASS\tSVTYPE=BND;MATEID={};EVENT={}\tGT:PS\t{gt}:{}\n",
+                pos_0b + 1,
+                ids[k],
+                char::from(ref_b),
+                ids[1 - k],
+                f.event_id,
+                pos_0b + 1
+            );
+            out.push((at, line));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Write FASTQ records to `.fq` or `.fq.gz` (automatically detected from extension).
@@ -389,11 +436,30 @@ pub fn load_external_reference(
     gtf_path: &Path,
 ) -> Result<ReferenceData, SimError> {
     let chroms = parse_fasta_file(fasta_path)?;
-    let transcripts = parse_gtf_file(gtf_path)?;
+    let gtf = read_text_file(gtf_path)?;
     Ok(ReferenceData {
         chroms,
-        transcripts,
+        transcripts: parse_gtf_str(&gtf)?,
+        cds: parse_gtf_cds(&gtf),
     })
+}
+
+/// Genomic CDS span `[start_0b, end_0b)` per `transcript_id` from GTF `CDS` lines.
+#[must_use]
+pub fn parse_gtf_cds(raw: &str) -> BTreeMap<String, (usize, usize)> {
+    let mut cds: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for cols in raw.lines().map(|l| l.split('\t').collect::<Vec<_>>()) {
+        if cols.len() < 9 || cols[2] != "CDS" {
+            continue;
+        }
+        let (Ok(s), Ok(e)) = (cols[3].parse::<usize>(), cols[4].parse::<usize>()) else {
+            continue;
+        };
+        let (_, tx) = extract_gtf_ids(cols[8]);
+        let span = cds.entry(tx).or_insert((usize::MAX, 0));
+        *span = (span.0.min(s.saturating_sub(1)), span.1.max(e));
+    }
+    cds
 }
 
 #[cfg(test)]
@@ -426,5 +492,77 @@ mod tests {
             .map(|t| t.baseline_psi)
             .collect();
         assert_eq!(w, vec![10.0, 0.3, 1.0, 0.01]);
+    }
+
+    #[test]
+    fn gtf_cds_spans_cover_all_cds_lines_of_a_transcript() {
+        let gtf = "c\ts\tCDS\t200\t300\t.\t+\t0\tgene_id \"G\"; transcript_id \"T\";\n\
+                   c\ts\tCDS\t50\t90\t.\t+\t0\tgene_id \"G\"; transcript_id \"T\";\n\
+                   c\ts\texon\t1\t400\t.\t+\t.\tgene_id \"G\"; transcript_id \"U\";\n";
+        assert_eq!(
+            parse_gtf_cds(gtf),
+            BTreeMap::from([(String::from("T"), (49, 300))])
+        );
+    }
+
+    #[test]
+    fn bnd_records_are_placed_in_variant_order() {
+        let var = |chrom: &str, pos_0b| PhasedVariant {
+            chrom: String::from(chrom),
+            pos_0b,
+            ref_bases: b"A".to_vec(),
+            alt_bases: b"G".to_vec(),
+            h1_alt: true,
+            h2_alt: false,
+            phase_set: 1,
+            event_id: None,
+        };
+        let end = |chrom: &str, strand, dna_0b| sim_core::Breakend {
+            gene_id: String::from("G"),
+            tx_id: String::from("T"),
+            chrom: String::from(chrom),
+            strand,
+            junction_0b: dna_0b,
+            dna_0b,
+            dna_ref: b'C',
+        };
+        let fusion = FusionTruth {
+            event_id: String::from("F"),
+            tx_id: String::from("T.F"),
+            class: sim_core::FusionClass::Translocation,
+            frame: sim_core::FusionFrame::Unknown,
+            haplotype: 2,
+            fraction: 0.5,
+            five: end("chr1", Strand::Plus, 1445),
+            three: end("chr2", Strand::Plus, 6045),
+            sequence: Vec::new(),
+            expected_molecules: 0.0,
+            molecules: (0, 0),
+            split_reads: 0,
+            spanning_pairs: 0,
+        };
+        let variants = [var("chr1", 100), var("chr1", 2000), var("chr2", 50)];
+        let dir = std::env::temp_dir().join("pulsar_sim_bnd_vcf");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("v.vcf");
+        write_vcf_file(&path, "S", &variants, std::slice::from_ref(&fusion)).expect("vcf");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let body: Vec<(&str, &str)> = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                (c[1], c[4])
+            })
+            .collect();
+        let want = [
+            ("101", "G"),
+            ("1446", "C[chr2:6046["),
+            ("2001", "G"),
+            ("51", "G"),
+            ("6046", "]chr1:1446]C"),
+        ];
+        assert_eq!(body, want);
+        assert!(text.contains("SVTYPE=BND;MATEID=F_3;EVENT=F\tGT:PS\t0|1:1446"));
     }
 }

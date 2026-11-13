@@ -234,6 +234,9 @@ pub struct TruthAlignment {
     pub gene_id: String,
     /// Recorded edits used by the mandatory per-read invariant verifier.
     pub replay_edits: Vec<ReplayEdit>,
+    /// `SA:Z` other segments of a chimeric (fusion) read (`rname,pos,strand,CIGAR,mapQ,NM;`...).
+    #[serde(default)]
+    pub sa: String,
 }
 
 /// Compose a `TruthAlignment` from forward-ordered `ReadBaseStep`s and run mandatory self-verification.
@@ -295,6 +298,7 @@ pub fn compose_and_verify_alignment(
         tx_id: meta.tx_id,
         gene_id: meta.gene_id,
         replay_edits,
+        sa: String::new(),
     };
     verify_read_invariant(&aln, chrom_seq)?;
     Ok(aln)
