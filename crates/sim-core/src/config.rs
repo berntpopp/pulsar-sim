@@ -422,6 +422,13 @@ impl SimConfig {
             ReadMode::OntCdna => Strandedness::Unstranded,
             ReadMode::OntDrna | ReadMode::Hifi => Strandedness::Forward,
         };
+        // Nascent pre-mRNA share fitted on the H13 training runs' intronic read share (Geuvadis 3.1%, SG-NEx
+        // cDNA 4.0%; `simbench_premrna_fit.sh`); RNA004 and HiFi fits were rejected on held-out runs.
+        cfg.pre_mrna_fraction = match mode {
+            ReadMode::Sr => 0.0472,
+            ReadMode::OntCdna => 0.0654,
+            ReadMode::OntDrna | ReadMode::Hifi => 0.0,
+        };
         match mode {
             ReadMode::Sr => {}
             // SG-NEx `K562_directcDNA_replicate4.bam` (minimap2, chr22): per aligned base 3.6% sub,
@@ -506,6 +513,9 @@ impl SimConfig {
             | ScenarioPreset::LongNagnagRare => Self::for_mode(ReadMode::OntDrna),
             _ => Self::for_mode(ReadMode::Sr),
         };
+        // Adversarial presets are controlled cases: no background splicing noise or nascent RNA.
+        cfg.splice_noise = 0.0;
+        cfg.pre_mrna_fraction = 0.0;
         cfg.scenario = Some(preset);
         cfg.sample_id = format!("SIM_{}", preset.as_str().replace('-', "_"));
         apply_scenario_overrides(&mut cfg, preset);

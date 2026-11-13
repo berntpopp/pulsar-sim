@@ -407,6 +407,25 @@ stage_novel() { # <plat> <sim>: realign with the SQANTI-SIM reduced GTF (hidden 
   done
 }
 
+stage_novel_sr() { # <sim> <aligner>: short-read hidden-junction test. Every aligner gets ONLY the SQANTI-SIM
+  # reduced GTF (500 ISM / 1,000 NIC / 1,000 NNC transcripts hidden): PULSAR an index built on it, STAR a
+  # 2-pass genome with it as sjdb, HISAT2 a plain genome index plus its splice sites at run time.
+  local sim=$1 a=$2 I=$B/index N=$B/norm/sr/$1 O=$B/aln_novel/sr/$1
+  mkdir -p "$O" "$B/scores_novel/sr/$sim"
+  case $a in
+    pulsar) timed "$O/$a.time" "$B/bin/pulsar align --preset sr --fasta $FA --gtf $I/reduced.gtf --index $I/pulsar_reduced.pidx \
+      --fq1 $N/R1.fq.gz --fq2 $N/R2.fq.gz --threads $T -o $O/pulsar.bam" ;;
+    star) rm -rf "$O/star.startmp"
+      timed "$O/$a.time" "STAR --runThreadN $T --genomeDir $I/star_reduced --readFilesIn $N/R1.fq.gz $N/R2.fq.gz --readFilesCommand zcat \
+        --twopassMode Basic --outSAMtype BAM Unsorted --outSAMunmapped Within --outSAMattributes NH HI AS nM NM MD \
+        --outTmpDir $O/star.startmp --outFileNamePrefix $O/star. >/dev/null && mv $O/star.Aligned.out.bam $O/star.bam"
+      rm -rf "$O/star.startmp" "$O/star._STARgenome" "$O/star._STARpass1" ;;
+    hisat2) timed "$O/$a.time" "hisat2 -p $T -x $I/hisat2_plain/grch38 --known-splicesite-infile $I/reduced.ss -1 $N/R1.fq.gz \
+      -2 $N/R2.fq.gz 2>/dev/null | $ST view -@2 -b -o $O/hisat2.bam" ;;
+  esac
+  $ST view -F 0x904 "$O/$a.bam" | $PY "$HERE/simbench_score.py" "$N/truth.tsv" "$I/reduced.gtf" >"$B/scores_novel/sr/$sim/$a.json"
+}
+
 stage_table() {
   $PY "$HERE/simbench_table.py" "$B"
 }
