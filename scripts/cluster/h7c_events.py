@@ -269,7 +269,8 @@ def main():
         hits = dict(pe=pe_hit, junction=jhit, ir=ir_hit, dog=dog_hit, ase=ase_hit)
         rows.append(dict(sample=s, event_id=e["event_id"], kind=lab, gene=e["gene"], method=method,
                          support=support, event_mols=e["mols"], novel_junction_reads=sum(js.values()),
-                         het_snp_reads=het_reads, truth_jaccard=round(e.get("truth_jaccard", 0.0), 4),
+                         het_snp_reads=het_reads,
+                         truth_jaccard=round(e["truth_jaccard"], 4) if method in ("junction", "pe") else None,
                          detected=hits[method], junction_caller=jhit,
                          pe_screen=pe_hit, exonskip_screen=es_hit, ir_caller=ir_hit, dog_caller=dog_hit,
                          ase_caller=ase_hit))
