@@ -52,6 +52,17 @@ def main():
     assert tp >= 0.5 * len(truth), f"recall {tp}/{len(truth)}"
     assert len(calls) - tp <= max(3, 0.1 * len(calls)), f"{len(calls) - tp} false of {len(calls)}"
     print(f"ok: null calls 0..3, injected recall {tp}/{len(truth)}, false {len(calls) - tp}")
+    parity()
+
+
+def parity():
+    """Same calls as PULSAR `pulsar outrider` (its test reads the same fixture and expected calls)."""
+    fx = Path(__file__).resolve().parents[2] / "fixtures" / "outrider_parity"
+    counts = pd.read_csv(f"{fx}.counts.tsv", sep="\t", index_col=0)
+    want = {tuple(r) for r in pd.read_csv(f"{fx}.calls.tsv", sep="\t").itertuples(index=False)}
+    got, _ = H.expr_calls(counts, list(counts.columns))
+    assert set(got) == want, (sorted(got), sorted(want))
+    print(f"ok: parity fixture, {len(want)} calls")
 
 
 if __name__ == "__main__":
