@@ -460,6 +460,159 @@ better calibrated still but misses most 0.10-0.15 events (holdout 6/21 vs 13/21)
 
 Runtime: the real-data run took 3 h 13 min (two 48-point ML grids per junction chunk) vs 47 min before.
 
+### 2.8 Matched operating points, ablation, cohort size (Amendments 4, 4b, 4c)
+
+Run 2026-11-13/14 on slurm-hpc; outputs `$SCR/jcal/out3/` (raw copies: `results/raw/h14/out3/`, all tables
+`results/raw/h14/out3/tables.md` from `h14_matched_table.py`). Code: harness ced7b85 (`h14_matched.py`,
+`h14_inject.py`, `h14_rust_ablate/`), plus a one-line table-script fix (this commit). Seeds: bootstrap 14, calibration
+draws 14-18, injection draws 21-23, jcal control subsets 14. **Vendoring check:** `h14-rust-ablate` with default
+switches reproduces `h14-rust-arm` on jcal exactly (501 / 501 calls, max |Δp| 5e-9). U = Python candidate cells
+(Amendment 4); Rust ran on exactly the Python reference runs (MAGE: primary + two swap cohorts).
+
+**First finding (Amendment 4c): the Rust screen's confounder basis is never active.** Rank 0 on every simulated
+cohort, Geuvadis-464, MAGE-731 and every 24-100-run draw. The top eigenvalue is 8.7x (Geuvadis) / 8.9x (MAGE) the
+Marchenko-Pastur edge but explains 4.5% / 3.3% of the trace, below the hard-coded 0.15 gate. So `q0`, `q2`, `qN`
+and `mle1Rb` equal their basis-free versions, `muP` = `q0muP`, and the leakage check is moot for the shipped code. The
+hypothesis "simulations lack the confounders the Rust basis removes" is **falsified**: the basis removes nothing.
+
+#### Simulated (recall of junction-kind events, truth J >= 0.1, at matched false calls per control F; U-wide AP)
+
+| caller | jcal AP | jcal F1 / F5 / F20 | holdout F1 / F5 / F20 | holdout J 0.10-0.15 F5 | **pooled F5** | jcal default recall (false/ctrl) |
+|---|---|---|---|---|---|---|
+| moment BB | 0.033 | 4 / 21 / 23 of 55 | 5 / 37 / 51 of 68 | 9/21 | 58/123 | 25/55 (32.6) |
+| mle1 | 0.104 | 15 / 22 / 23 | 25 / 43 / 51 | 11/21 | 65/123 | 22/55 (3.5) |
+| **Rust default** | 0.023 | 5 / 14 / 18 | 9 / 27 / 43 | 4/21 | **41/123** | 14/55 (5.6) |
+| q0, q2, qN, noloo | 0.023 | 5 / 14 / 18 | 9 / 27 / 43 | 4/21 | 41/123 | 14/55 (5.5-5.6) |
+| cov3 (min denominator 3) | 0.022 | 5 / 15 / 20 | 12 / 29 / 44 | 4/21 | 44/123 | 11/55 (4.9) |
+| muP (pooled μ) | 0.032 | 6 / 16 / 25 | 11 / 29 / 48 | 4/21 | 45/123 | 17/55 (6.6) |
+| **rhoM (mle1's ρ)** | **0.134** | 17 / 21 / 23 | 35 / 46 / 50 | 12/21 | **67/123** | 21/55 (9.5) |
+| H = rhoM + mask + qN | 0.132 | 17 / 21 / 23 | 35 / 46 / 50 | 12/21 | 67/123 | 21/55 (9.5) |
+| mle1R (mle1 recipe in Rust) | 0.124 | 16 / 23 / 23 | 40 / 48 / 53 | 12/21 | 71/123 | 23/55 (8.2) |
+| Hg (H, basis gate 0; expl.) | 0.128 | 14 / 20 / 22 | 35 / 43 / 50 | 11/21 | 63/123 | 22/55 (26.0) |
+| g0nl (Rust, gate 0, noloo; expl.) | 0.026 | 5 / 12 / 15 | 15 / 27 / 37 | 7/21 | 39/123 | 14/55 (12.0) |
+
+`mle1R` tracks Python mle1 (AP 0.124 vs 0.104; pooled 71 vs 65), validating the switch implementation. H7b (8 events,
+4 pseudoexons): every arm <= 1 found at F <= 20 (unchanged conclusion: deep-intronic events need the separate screen).
+BH scope (default operating point, jcal): per-sample BH adds 0-1 events and 0.1-1.3 false calls per control for every
+variant, so it is not the gap either. jcal with fewer controls (40 / 24 / 16 samples, F5): Rust 14 / 11 / 16, rhoM 21
+/ 18 / 16, mle1 22 / 17 / 15 of 55.
+
+**Ablation verdict (pre-registered rule): `rhoM` alone explains the gap.** mle1 − Rust = 24 events (65 − 41); `rhoM`
+recovers 26 (108%); no other single switch recovers > 4 (17%). Real top-10 RR of `rhoM` = 87.0 vs Rust 77.8 (>= 0.8x:
+pass). Mechanism (as hypothesised in Amendment 4, now measured): the shipped estimator fits ρ by ML even when the
+background cells are (nearly) all k = 0; the likelihood then increases with ρ and only the log-normal prior at 0.01
+holds it, so novel-junction outliers get an inflated ρ and a weak p. In the injected real draws Rust's recall on
+**novel** junctions is 0.104 vs 0.556-0.600 for the ρ-swapped arms, while on up/down shifts of existing junctions it is
+equal or slightly better (0.225 vs 0.233; 0.128 vs 0.114).
+
+#### Real cohorts at matched budgets (Geuvadis 464 + MAGE 779; RR = MH ±20 bp; ratio = paired bootstrap vs mle1)
+
+| caller | budget | calls/run median (p99) G / M | flagged G / M | RR ±20 bp | depth-stratified RR | RR / RR_mle1 | RR ±2 bp | cross-study rep (null) | MAGE rep (null) |
+|---|---|---|---|---|---|---|---|---|---|
+| mle1 | top 10 / run | 10 / 10 | – | 75.7 [69.2-82.4] | 73.3 | 1 | 367 | 0.298 (0.009) | 0.446 (0.016) |
+| Rust | top 10 | 10 / 10 | – | 77.8 [71.0-84.4] | 76.2 | 0.97-1.09 | 377 | 0.303 (0.010) | 0.588 (0.019) |
+| **H** | top 10 | 10 / 10 | – | **86.5 [79.7-93.7]** | 84.1 | **1.10-1.20** | 425 | **0.344 (0.010)** | **0.624 (0.017)** |
+| moment BB | top 10 | 10 / 10 | – | 16.7 [14.3-19.8] | 14.5 | 0.19-0.26 | 75 | 0.045 (0.006) | 0.110 (0.023) |
+| mle1 | top 50 | 50 / 50 | – | 28.0 | 26.9 | 1 | 130 | 0.116 | 0.195 |
+| Rust | top 50 | 50 / 50 | – | 28.0 | 27.9 | 0.96-1.03 | 126 | 0.124 | 0.269 |
+| H | top 50 | 50 / 50 | – | 31.8 | 31.5 | 1.11-1.17 | 147 | 0.143 | 0.297 |
+| mle1 | cohort-wide 10/run | 7 (51) / 9 (30) | 11 / 8 | 71.6 [61.7-81.2] | 69.0 | 1 | 359 | 0.232 (0.017) | 0.438 (0.015) |
+| Rust | cohort-wide 10/run | 6 (59) / 8 (53) | 13 / 16 | 68.0 [58.0-78.4] | 66.3 | 0.88-1.02 | 336 | 0.222 (0.018) | 0.569 (0.018) |
+| **H** | cohort-wide 10/run | 7 (52) / 9 (34) | 8 / 10 | **81.0 [71.7-92.0]** | 78.4 | **1.08-1.20** | 408 | **0.278 (0.023)** | **0.651 (0.020)** |
+| Hg (expl.) | cohort-wide 10/run | 8 (35) / 9 (26) | 8 / 4 | 81.8 [72.7-90.9] | 78.7 | 1.07-1.22 | 398 | 0.316 (0.024) | 0.710 (0.017) |
+| mle1 | T = Rust default total | 6 (40) / 9 (31) | 8 / 7 | 71.7 | 69.0 | 1 | 360 | 0.245 | 0.423 |
+| Rust | T = Rust default | 5 (46) / 8 (57) | 9 / 15 | 68.1 | 66.5 | 0.89-1.02 | 342 | 0.232 | 0.548 |
+| H | T = Rust default | 6 (39) / 9 (38) | 10 / 8 | 80.8 | 78.3 | 1.08-1.18 | 399 | 0.297 | 0.639 |
+| mle1 | **default** (BH 0.05/sample) | 7 (110) / 20 (341) | 19 / 35 | 31.3 [25.5-37.0] | 30.2 | 1 | 151 | 0.109 (0.010) | 0.148 (0.009) |
+| Rust | **default** (BH 0.1 global) | 6 (46) / 8 (56) | 8 / 14 | 66.6 [57.2-76.3] | 64.6 | 1.91-2.37 | 339 | 0.228 (0.020) | 0.534 (0.017) |
+| H | **default** (BH 0.1 global) | 15 (156) / 32 (315) | 20 / 33 | 33.4 [29.7-37.1] | 32.8 | 0.96-1.18 | 157 | 0.147 (0.018) | 0.310 (0.013) |
+| Hg (expl.) | default | 100 (536) / 571 (1465) | 20 / 2 | 6.2 | 6.2 | – | 21 | 0.041 | 0.086 |
+
+All budgets (top 5/20, cohort-wide 5/20, T = mle1 total) and all arms are in `tables.md`; the ordering H > Rust ≈ mle1
+on RR and H > Rust > mle1 on replication holds at every budget. Depth-decile stratification lowers every RR by 2-4%
+and changes no ordering. Reading: **at matched volume the Rust screen is not better calibrated than mle1 — its earlier
+"66.6 vs 31.3" advantage was call volume** (Rust default ≈ 6/8 calls per run, mle1 7/20). Its MAGE-replicate edge
+over mle1 (0.588 vs 0.446 at top 10) is real and is kept by H. Activating the basis (Hg) helps a little at full
+cohort size (fewer flagged MAGE runs at matched volume, replication 0.316 vs 0.278) but wrecks the default threshold
+(571 calls per MAGE run) and costs recall in small draws (below): exploratory, not recommended.
+
+#### Semi-synthetic injection into real draws (24 draws, 2,880 events, 4,608 carrier cells; recall per carrier cell)
+
+| caller | N | r = 5 / 10 / 20 calls per run | r10 k = 1 / 2 / 3 | r10 all carriers (k > 1) | default recall | default calls/run median (p99) MAGE / Geuvadis |
+|---|---|---|---|---|---|---|
+| mle1 | 24 | 0.115 / 0.149 / 0.288 | 0.242 / 0.155 / 0.051 | 0.060 | 0.539 | 139 (1261) / 70 (1065) |
+| Rust | 24 | 0.046 / 0.082 / 0.137 | 0.215 / 0.007 / 0.000 | 0.000 | 0.179 | 64 (200) / 25 (287) |
+| H | 24 | 0.142 / 0.227 / 0.323 | 0.293 / 0.255 / 0.142 | 0.150 | 0.611 | 412 (1351) / 219 (1111) |
+| mle1 | 40 | 0.135 / 0.264 / 0.367 | 0.394 / 0.252 / 0.144 | 0.164 | 0.503 | 64 (1865) / 33 (463) |
+| Rust | 40 | 0.059 / 0.109 / 0.170 | 0.258 / 0.046 / 0.002 | 0.019 | 0.183 | 43 (259) / 16 (92) |
+| H | 40 | 0.189 / 0.300 / 0.409 | 0.338 / 0.303 / 0.261 | 0.225 | 0.591 | 190 (1363) / 91 (509) |
+| mle1 | 100 | 0.259 / 0.378 / 0.471 | 0.458 / 0.358 / 0.310 | 0.285 | 0.500 | 28 (1114) / 15 (172) |
+| Rust | 100 | 0.102 / 0.150 / 0.229 | 0.220 / 0.135 / 0.090 | 0.094 | 0.189 | 19 (110) / 10 (49) |
+| H | 100 | 0.276 / 0.401 / 0.495 | 0.407 / 0.392 / 0.400 | 0.333 | 0.595 | 68 (779) / 32 (260) |
+| Hg (expl.) | 100 | 0.218 / 0.348 / 0.461 | 0.396 / 0.333 / 0.310 | 0.278 | 0.695 | 959 (1958) / 165 (629) |
+
+Shared outliers: the Rust default misses essentially every k = 2-3 event at N <= 40 (a second carrier with k > 0 in an
+otherwise all-zero junction drives its ML ρ up); mle1 (breakdown point 1) loses k = 3 events (0.051 at N 24); the
+`mask` switch restores them (rhoM 0.117 → H 0.142 at k = 3, N 24; 0.310 → 0.400 at N 100) at a small cost for k = 1.
+Leakage (basis fitted before vs after injection): no difference for any arm (Hg 0.278 vs 0.277, g0nl 0.129 vs 0.129;
+shipped arms have rank 0). By design: glab / gmulti / MAGE r10 recall Rust 0.190 / 0.165 / 0.101, H 0.347 / 0.351 /
+0.204. By ΔJ 0.10 / 0.15 / 0.20 / 0.30: Rust 0.035 / 0.091 / 0.176 / 0.307, H 0.143 / 0.243 / 0.356 / 0.463.
+
+#### Cohort size (real draws of individuals sequenced in both studies; 5 draws per N, pooled)
+
+| caller | N | default calls/run median (p99) G / M | default RR ±20 bp | top-10 RR ±20 bp | top-10 cross-study rep (null) | cw10 RR | cw10 rep |
+|---|---|---|---|---|---|---|---|
+| Rust | 24 | 19 (815) / 84 (1086) | 20.0 [15.5-25.4] | 90.2 [68.0-112.1] | 0.291 (0.043) | 71.0 | 0.255 |
+| Rust | 40 | 12 (615) / 40 (524) | 30.0 [22.6-39.5] | 91.6 [72.4-108.7] | 0.287 (0.025) | 70.7 | 0.256 |
+| Rust | 100 | 8 (154) / 16 (108) | 49.1 [40.1-59.0] | 101.0 [88.8-112.9] | 0.281 (0.008) | 78.6 | 0.249 |
+| H | 24 | 186 (1308) / 532 (3768) | 6.5 [5.4-7.6] | 79.3 [58.4-104.8] | 0.353 (0.046) | 67.2 | 0.307 |
+| H | 40 | 72 (1044) / 193 (2226) | 11.0 [8.9-13.0] | 75.4 [57.9-91.0] | 0.354 (0.030) | 69.2 | 0.329 |
+| H | 100 | 28 (697) / 67 (777) | 22.6 [19.7-25.7] | 96.8 [86.3-109.5] | 0.345 (0.010) | 84.9 | 0.320 |
+| mle1 | 24 | 56 (1641) / 139 (4807) | 8.7 [6.6-11.7] | 73.0 [50.8-94.2] | 0.292 (0.046) | 65.7 | 0.217 |
+| mle1 | 40 | 18 (1528) / 50 (3725) | 12.6 [9.1-17.6] | 77.0 [61.0-93.9] | 0.317 (0.028) | 66.3 | 0.270 |
+| mle1 | 100 | 9 (451) / 26 (1293) | 21.8 [16.6-27.6] | 88.4 [78.0-100.5] | 0.297 (0.009) | 79.2 | 0.259 |
+
+Ranking quality holds down to N = 24 for every ML caller (top-10 RR 73-90, CIs overlapping; H has the best
+replication at every N). **Default-threshold calibration does not:** every caller's calls per run inflate as N falls.
+Pre-registered criterion (median default calls <= 2x full cohort, top-10 RR CI > 1 and >= 0.5x full): Rust holds at
+N = 100 (Geuvadis 8 <= 12, MAGE 16 <= 16) and fails at 40 (MAGE 40 > 16); mle1 holds at 100 (9 <= 14, 26 <= 40), fails
+at 40; H fails at 100 (MAGE 67 > 64). Simulated cohorts (jcal subsets) agree: false calls per control at the default
+rise from 5.6 (40 samples) to 11.4 (24) for Rust and 9.5 → 26 for H.
+
+#### Decision (Amendment 4b governing rule)
+- Condition 1: on injected real draws N 24/40, k <= 2 (2,160 carrier cells), r = 10 recall Rust 0.152 vs mle1 0.272:
+  0.152 < 0.75 x 0.272 = 0.204 → **met** (Rust loses 44%; H 0.301).
+- Condition 2: H's MAGE-draw p99 calls per run at its default (BH 0.1 global, |ΔJ| >= 0.1) < 60: N 24 1,351, N 40 1,363
+  → **not met** (Rust default itself: 200 / 259).
+- **Outcome: the Rust default stays** the CLI caller. Its threshold under the Amendment 4 rule: BH FDR 0.1 global (6 /
+  8 calls per run on the full cohorts, closest to 10 without exceeding the simulated F = 5 cut). **Minimum cohort size:
+  100** (pre-registered calibration criterion; at 24-40 the default gives 12-84 calls per run, MAGE p99 500-1,100).
+- For the record, the Amendment 4 recommendation rule (superseded by 4b) would have chosen `rhoM`: pooled F5 67 vs
+  Rust 41, real top-10 RR 87.0 vs 77.8, replication excess 0.323 vs 0.293.
+
+**What the rule does not capture (for the coordinator):** at every matched budget — simulated, injected real draws,
+full real cohorts — the Rust screen with mle1's ρ estimator and k > 1 masking (H) ranks better than the shipped
+screen: +26 simulated events at F 5, recall 0.30 vs 0.15 on injected draws, RR 81-87 vs 68-78 and higher replication
+on Geuvadis/MAGE. It fails the rule only because its BH 0.1 threshold over-calls (full cohorts 15 / 32 per run;
+exploratory, not pre-registered: BH 1e-3 gives 7 / 11, p99 51 / 44, vs Rust's 6 / 8, p99 46 / 56). The shipped
+estimator's prior-held, inflated ρ acts as an implicit conservative threshold, and buys it by losing novel-junction and
+shared outliers. Adopting H would need a pre-registered threshold calibration (and a re-run of the cohort-size
+criterion), not another ranking test.
+
+#### Caveats
+- One confirmed hypothesis came from reading the code before the data; Amendment 4c was added after the basis
+  diagnostics and one injected draw's summary were seen (labelled exploratory; outside every rule).
+- Injection rewrites fraser.tsv counts (no realignment): novel junctions get reads with zero unsplit support; shifts
+  conserve donor reads. The k > 1 events share ΔJ, not reads. 2,880 events but only 24 draws (3 per configuration).
+- The MAGE swap cohorts score replicate runs for Rust against a reference that contains them; Python scores them
+  against the primary reference (one sample of 731).
+- RR proxies use the 1000G panel (singletons dropped, MAC >= 2); no SpliceAI at scale (not redistributable).
+  Depth-decile strata adjust junction depth only, not gene class or mapping bias near variants.
+- The cohort-size draws come from the 93 individuals sequenced in both studies (n = 100 adds 7 per study): mostly
+  Geuvadis populations, so the MAGE draws are not representative of all 26 MAGE populations.
+- Python mle1's n_i / mean-N use all reference samples; the Rust `rhoM` uses cells with denominator >= 10 (`cov`),
+  so the two shrinkage weights differ slightly (mle1R ≈ mle1 nonetheless).
+
 ### 2.6 Commands
 ```bash
 # simulation (slurm-hpc; $J = $SCR/jcal)
@@ -476,4 +629,12 @@ sbatch --array=1-22 h14_fetch_1kgp.sh $J/data/1kgp individuals.txt genes_merged.
 h14-rust-arm rust_paths_<study>.txt 0.05 0.1 > real_rust_<study>.tsv
 H14_RUST_PREFIX=$J/out/real_rust sbatch h14_real.sh <code> samples_1243_lab.tsv $SCR/pulsar_analyses/align $J/data/1kgp $J/out/real_all
 python3 -I h14_jcal.py   # selftest (threshold logic + end-to-end cohort case)
+# Amendment 4/4b/4c ($O = $SCR/jcal/out3; scripts in $O and $O/{real,inject,inject_g,calib}; binary built by $O/build.sh)
+sbatch --array=1-8 $O/sim.sh                     # h14_matched.py sim, 8 simulated sets (sim_sets.txt)
+python3 -I h14_matched.py lists samples_1243_lab.tsv $ALIGN $O/real
+sbatch --array=1-44 $O/real/rust.sh; sbatch --array=1-8 $O/real/rust2.sh   # h14-rust-ablate per variant x cohort
+sbatch $O/real/real.sh                           # h14_matched.py real -> real_matched.json
+sbatch --array=1-24 $O/inject/inject.sh; sbatch --array=1-24 $O/inject_g/inject.sh
+sbatch --array=1-15 $O/calib/calib.sh; for n in 24 40 100; do python3 -I h14_inject.py pool_calib $O/calib $n; done
+python3 -I h14_matched_table.py $O > tables.md
 ```
