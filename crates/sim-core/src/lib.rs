@@ -20,6 +20,7 @@ pub mod library;
 pub mod long_read;
 pub mod math;
 pub mod molecules;
+mod poison_exon;
 pub mod profile;
 mod pseudoexon_sites;
 pub mod quality;
