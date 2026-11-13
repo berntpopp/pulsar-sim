@@ -47,7 +47,7 @@ def main():
     events = rows(setup / "sim/cohort/truth_sample_events.tsv")
     cases = sorted({e["sample_id"] for e in events})
     tools = {"pulsar": lambda c: align / f"{c}.bam"}
-    for t in ("star", "hisat2", "minimap2"):
+    for t in ("star", "star1", "hisat2", "hisat2_2p", "minimap2"):
         tools[t] = (lambda t: lambda c: setup / "cmp" / f"{c}.{t}.bam")(t)
     # a tool with a missing BAM (e.g. an aligner crash) reports NA for that case and is pooled
     # over the cases it has, as `found/truth`
