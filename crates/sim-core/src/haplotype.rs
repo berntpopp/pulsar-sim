@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{SimConfig, derive_rng_seed};
-use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
+use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::math::{sample_beta, sample_empirical_indel_len};
 use crate::sites::SiteIndex;
 
@@ -518,13 +519,14 @@ pub fn synthesize_editing_sites(
             .or_default()
             .extend(v.pos_0b..v.pos_0b + v.ref_len());
     }
+    // Per-transcript RNG streams and an order-preserving collect: identical to a serial scan.
     let mut sites: Vec<RnaEditingSite> = reference
         .transcripts
-        .iter()
+        .par_iter()
         .enumerate()
         .filter(|(_, tx)| tx.event_kind == SpliceEventKind::Annotated)
         .filter_map(|(i, tx)| Some((i, tx, reference.chrom_seq(&tx.chrom)?)))
-        .flat_map(|(i, tx, seq)| scan_transcript_editing_motifs(cfg, i, (tx, seq, &blocked)))
+        .flat_map_iter(|(i, tx, seq)| scan_transcript_editing_motifs(cfg, i, (tx, seq, &blocked)))
         .collect();
     sites.sort_by(|a, b| a.chrom.cmp(&b.chrom).then(a.pos_0b.cmp(&b.pos_0b)));
     sites.dedup_by(|a, b| a.chrom == b.chrom && a.pos_0b == b.pos_0b);
@@ -595,45 +597,69 @@ fn scan_transcript_editing_motifs(
     out
 }
 
+/// Variant / editing-site lookup tables used to build haplotype traces.
+pub type TraceSites<'a> = (&'a [PhasedVariant], &'a [RnaEditingSite], &'a SiteIndex);
+
 /// Build the haplotype-specific spliced transcript nucleotide trace (`Vec<TxBase>`).
 #[must_use]
 pub fn build_haplotype_transcript(
     tx: &Transcript,
     chrom_seq: &[u8],
     hap: Haplotype,
-    sites: (&[PhasedVariant], &[RnaEditingSite], &SiteIndex),
+    sites: TraceSites<'_>,
 ) -> Vec<TxBase> {
-    let (variants, editing_sites, index) = sites;
     let mut trace = Vec::with_capacity(tx.spliced_len() + 16);
     for exon in &tx.exons {
-        let end = exon.end_0b.min(chrom_seq.len());
-        let mut pos = exon.start_0b;
-        let mut vars = index
-            .variants_in(&tx.chrom, exon.start_0b, end)
-            .map(|(_, i)| &variants[i])
-            .filter(|v| v.carries_alt(hap) && v.pos_0b + v.ref_len() <= exon.end_0b)
-            .peekable();
-        let mut edits = index
-            .editing_in(&tx.chrom, exon.start_0b, end)
-            .filter(|&(_, i)| editing_sites[i].strand == tx.strand)
-            .peekable();
-        while pos < end {
-            while vars.next_if(|v| v.pos_0b < pos).is_some() {}
-            if let Some(var) = vars.next_if(|v| v.pos_0b == pos) {
-                append_variant_bases(&mut trace, var);
-                pos += var.ref_len();
-                continue;
-            }
-            while edits.next_if(|&(p, _)| p < pos).is_some() {}
-            trace.push(TxBase {
-                ref_pos_0b: Some(pos),
-                base: chrom_seq[pos],
-                editing_site_idx: edits.next_if(|&(p, _)| p == pos).map(|(_, i)| i),
-            });
-            pos += 1;
-        }
+        push_exon_trace(&mut trace, (tx, exon), chrom_seq, hap, sites);
     }
     trace
+}
+
+/// Haplotype-carried variants inside `exon`, in position order (the ones a trace may apply).
+pub(crate) fn exon_variants<'a>(
+    (tx, exon): (&'a Transcript, &'a Exon),
+    end: usize,
+    hap: Haplotype,
+    sites: TraceSites<'a>,
+) -> impl Iterator<Item = &'a PhasedVariant> + 'a {
+    let (variants, _, index) = sites;
+    index
+        .variants_in(&tx.chrom, exon.start_0b, end)
+        .map(|(_, i)| &variants[i])
+        .filter(move |v| v.carries_alt(hap) && v.pos_0b + v.ref_len() <= exon.end_0b)
+}
+
+/// Append the trace bases of one exon of `tx` (see [`build_haplotype_transcript`]).
+pub(crate) fn push_exon_trace(
+    trace: &mut Vec<TxBase>,
+    (tx, exon): (&Transcript, &Exon),
+    chrom_seq: &[u8],
+    hap: Haplotype,
+    sites: TraceSites<'_>,
+) {
+    let (_, editing_sites, index) = sites;
+    let end = exon.end_0b.min(chrom_seq.len());
+    let mut pos = exon.start_0b;
+    let mut vars = exon_variants((tx, exon), end, hap, sites).peekable();
+    let mut edits = index
+        .editing_in(&tx.chrom, exon.start_0b, end)
+        .filter(|&(_, i)| editing_sites[i].strand == tx.strand)
+        .peekable();
+    while pos < end {
+        while vars.next_if(|v| v.pos_0b < pos).is_some() {}
+        if let Some(var) = vars.next_if(|v| v.pos_0b == pos) {
+            append_variant_bases(trace, var);
+            pos += var.ref_len();
+            continue;
+        }
+        while edits.next_if(|&(p, _)| p < pos).is_some() {}
+        trace.push(TxBase {
+            ref_pos_0b: Some(pos),
+            base: chrom_seq[pos],
+            editing_site_idx: edits.next_if(|&(p, _)| p == pos).map(|(_, i)| i),
+        });
+        pos += 1;
+    }
 }
 
 fn append_variant_bases(trace: &mut Vec<TxBase>, var: &PhasedVariant) {

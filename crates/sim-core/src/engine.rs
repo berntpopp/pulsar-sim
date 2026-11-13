@@ -22,12 +22,13 @@ use crate::haplotype::{
     build_gene_ase_priors, build_haplotype_transcript, synthesize_editing_sites,
     synthesize_phased_variants,
 };
-use crate::library::sequence_molecule;
+use crate::library::{sequence_long, sequence_short};
 use crate::math::usize_to_f64;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
 use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_one, prepare_transcripts};
 use crate::sites::SiteIndex;
 use crate::splice_noise::noisy_tx;
+use crate::trace_window::LazyTrace;
 
 /// Molecules simulated per ordered parallel chunk (bounds peak memory independent of `read_count`).
 pub const CHUNK_MOLECULES: usize = 1 << 15;
@@ -317,14 +318,8 @@ impl RunTally {
                     slot.0 += usize::from(edited);
                 }
             }
-            bump(
-                hap_slot(&mut self.gene_hap, &mol.row.gene_id),
-                mol.row.haplotype,
-            );
-            bump(
-                hap_slot(&mut self.tx_hap, &mol.row.tx_id),
-                mol.row.haplotype,
-            );
+            bump_key(&mut self.gene_hap, &mol.row.gene_id, mol.row.haplotype);
+            bump_key(&mut self.tx_hap, &mol.row.tx_id, mol.row.haplotype);
             self.record_noise(mol);
             for aln in &mol.alns {
                 self.alignments += 1;
@@ -340,11 +335,15 @@ impl RunTally {
     }
 }
 
-fn hap_slot<'a>(map: &'a mut HashMap<String, (usize, usize)>, key: &str) -> &'a mut (usize, usize) {
-    if !map.contains_key(key) {
-        map.insert(String::from(key), (0, 0));
+/// `bump` the counter for `key`, allocating the key only the first time it is seen.
+fn bump_key(map: &mut HashMap<String, (usize, usize)>, key: &str, hp: u8) {
+    if let Some(slot) = map.get_mut(key) {
+        bump(slot, hp);
+    } else {
+        let mut slot = (0, 0);
+        bump(&mut slot, hp);
+        map.insert(String::from(key), slot);
     }
-    map.entry(String::from(key)).or_default()
 }
 
 const fn bump(slot: &mut (usize, usize), hp: u8) {
@@ -419,12 +418,12 @@ fn simulate_molecule_once(
         .chrom_seq(&base_ptx.tx.chrom)
         .ok_or_else(|| SimError::InvalidInput(format!("missing chrom {}", base_ptx.tx.chrom)))?;
     let pre_ptx;
-    let (active, trace) = if let Some(decay_len) = base_ptx.dog_decay_len {
+    let active = if let Some(decay_len) = base_ptx.dog_decay_len {
         pre_ptx = build_dog_window(cfg, base_ptx, mol, decay_len);
-        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+        &pre_ptx
     } else if mol.is_pre_mrna {
         pre_ptx = build_pre_mrna_window(cfg, base_ptx, mol, chrom_seq.len());
-        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+        &pre_ptx
     } else if let Some(noisy) = noisy_tx(
         rng,
         cfg,
@@ -433,10 +432,23 @@ fn simulate_molecule_once(
         chrom_seq,
     ) {
         pre_ptx = noisy;
-        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+        &pre_ptx
     } else {
-        (base_ptx, plan.trace(base_ptx, mol.haplotype))
+        base_ptx
     };
+    if cfg.read_mode == ReadMode::Sr {
+        // A fragment reads a few hundred bases: build only that window of the haplotype trace.
+        let sites = (&*plan.variants, &*plan.editing_sites, &plan.site_index);
+        let trace = LazyTrace::new(&active.tx, chrom_seq, mol.haplotype, sites);
+        return sequence_short(
+            rng,
+            cfg,
+            active,
+            chrom_seq,
+            (mol, &trace, &plan.editing_sites),
+        );
+    }
+    let trace = plan.trace(active, mol.haplotype);
     let partner = mol
         .chimera_partner_tx_idx
         .and_then(|i| plan.prepared.get(i))
@@ -447,13 +459,15 @@ fn simulate_molecule_once(
         partner.as_deref(),
         &*plan.editing_sites,
     );
-    sequence_molecule(rng, cfg, active, chrom_seq, ctx)
+    sequence_long(rng, cfg, active, chrom_seq, ctx)
 }
 
 /// Stream all molecules in ordered chunks to `sink`; output is identical for any thread count.
+///
+/// Chunk `k + 1` is generated while chunk `k` is tallied and written, on the same pool.
 pub fn stream_run<F>(cfg: &SimConfig, plan: &RunPlan, mut sink: F) -> Result<RunTally, SimError>
 where
-    F: FnMut(&[MoleculeResult]) -> Result<(), SimError>,
+    F: FnMut(&[MoleculeResult]) -> Result<(), SimError> + Send,
 {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(cfg.threads.max(1))
@@ -463,27 +477,44 @@ where
         editing: vec![(0, 0); plan.editing_sites.len()],
         ..RunTally::default()
     };
-    let mut start = 0usize;
-    while start < cfg.read_count {
+    let generate = |start: usize| -> Result<Vec<MoleculeResult>, SimError> {
         let end = (start + CHUNK_MOLECULES).min(cfg.read_count);
-        let chunk: Result<Vec<MoleculeResult>, SimError> = pool.install(|| {
-            (start..end)
-                .into_par_iter()
-                .map(|idx| {
-                    simulate_molecule(
-                        cfg,
-                        plan,
-                        &sample_molecule(cfg, &plan.cdf, &plan.prepared, idx),
-                    )
-                })
-                .collect()
-        });
-        let chunk = chunk?;
-        tally.absorb(&chunk);
-        sink(&chunk)?;
-        start = end;
-    }
-    Ok(tally)
+        (start..end)
+            .into_par_iter()
+            .map(|idx| {
+                simulate_molecule(
+                    cfg,
+                    plan,
+                    &sample_molecule(cfg, &plan.cdf, &plan.prepared, idx),
+                )
+            })
+            .collect()
+    };
+    pool.install(|| {
+        let mut ready: Option<Vec<MoleculeResult>> = None;
+        let mut start = 0usize;
+        loop {
+            let (next, written) = rayon::join(
+                || {
+                    (start < cfg.read_count)
+                        .then(|| generate(start))
+                        .transpose()
+                },
+                || {
+                    ready.take().map_or(Ok(()), |chunk| {
+                        tally.absorb(&chunk);
+                        sink(&chunk)
+                    })
+                },
+            );
+            written?;
+            ready = next?;
+            if ready.is_none() {
+                return Ok(tally);
+            }
+            start += CHUNK_MOLECULES;
+        }
+    })
 }
 
 /// Finalize truth tables from the plan priors and the observed streaming tally.
