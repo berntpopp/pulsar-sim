@@ -149,7 +149,11 @@ def main():
         files = sorted(Path(arg("--geuvadis")).glob("GEUV_*.genes.tsv"))
         files = [f for f in files if not f.name.endswith(".vcf.genes.tsv")]
         tables = {f.name.split(".")[0]: f for f in files}
-        counts = pd.DataFrame({s: H.tsv(f).set_index("gene_id").raw_fragments for s, f in tables.items()})
+        cols = {}
+        for s, f in tables.items():
+            g = H.tsv(f).drop_duplicates("gene_id").set_index("gene_id").raw_fragments
+            cols[s] = g
+        counts = pd.DataFrame(cols).fillna(0).astype(int)  # gene missing in a table = 0 fragments
         chrom_of = H.tsv(files[0]).set_index("gene_id").chrom.to_dict()
 
         def lof_check(loo, pul, c):

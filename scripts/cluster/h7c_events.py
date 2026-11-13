@@ -229,6 +229,9 @@ def loo_tests(c, k=None, shrink=True):
         alpha = alpha + np.expm1(s2 * np.log(2) ** 2 * (1 / (n - 1) + v @ v))
         nb = stats.nbinom(1 / alpha, 1 / (1 + alpha * mu))
         p_nb[:, j] = np.minimum(1.0, 2 * np.minimum(nb.cdf(c[:, j]), nb.sf(c[:, j] - 1)))
+    bad = ~np.isfinite(t)  # degenerate genes (e.g. zero residual variance): untestable, p = 1
+    t[bad], p_t[bad] = 0.0, 1.0
+    p_nb[~np.isfinite(p_nb)] = 1.0
     return t, p_t, p_nb
 
 
