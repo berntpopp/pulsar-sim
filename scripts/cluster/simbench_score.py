@@ -137,7 +137,6 @@ def score(truth_lines, sam_lines, known=None):
                 nov_t += len(nov)
                 nov_found += sum(1 for j in ci if j in nov and f[2] == chrom)
                 for j in nov:
-                    by_t[cls(chrom, j)] += 1
                     by_f[cls(chrom, j)] += j in ci and f[2] == chrom
         jx_c += len(ci)
         jx_c_ok += sum(1 for j in ci if j in tj and f[2] == chrom)
@@ -171,6 +170,11 @@ def score(truth_lines, sam_lines, known=None):
                     "novel_read_jx_recall": nov_found / max(1, nov_reads_total),
                     "novel_aln_junctions_false": len({j for j in cset if j not in known} - tset)})
         false = {j for j in cset if j not in known} - tset
+        for t in truth.values():  # denominators over all truth reads, mapped or not, as for novel_read_jx_recall
+            if t[3]:
+                for s_, e_ in parse_iv(t[2]):
+                    if (t[0], s_, e_) not in known:
+                        by_t[cls(t[0], (s_, e_))] += 1
         for k in ("nic", "nnc"):
             tk = {j for j in tn if novelty(j, known, starts, ends) == k}
             out[f"{k}_truth_junctions"] = len(tk)
@@ -194,8 +198,10 @@ def selftest():
     assert s["read_jx_recall"] == 1.0 and s["jxset_f1"] == 1.0, s
     # known: introns 10-50 and 60-200 -> truth 110-200 is nnc (start unknown); a false 10-200 is nic
     known = {("chr1", 10, 50), ("chr1", 60, 200)}
-    s = score(truth + ["d\t0\tchr1\t+\t0-10\t.\t1\n"], sam + ["d\t0\tchr1\t1\t60\t10M190N20M\n"], known)
-    assert s["nnc_truth_junctions"] == 1 and s["nnc_read_jx_recall"] == 1.0 and s["nic_truth_junctions"] == 0, s
+    s = score(truth + ["d\t0\tchr1\t+\t0-10\t.\t1\n", "e\t0\tchr1\t+\t100-110;200-220\t110-200\t1\n"],
+              sam + ["d\t0\tchr1\t1\t60\t10M190N20M\n"], known)
+    assert s["nnc_truth_read_jx"] == 2 and s["nnc_read_jx_recall"] == 0.5 == s["novel_read_jx_recall"], s
+    assert s["nnc_truth_junctions"] == 1 and s["nic_truth_junctions"] == 0, s
     assert s["nic_false_junctions"] == 1 and s["nnc_false_junctions"] == 0, s
     print("selftest ok")
 
