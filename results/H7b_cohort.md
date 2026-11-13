@@ -45,3 +45,26 @@ Fragments with an `N` gap exactly on the injected junction (primary, mapped):
 - With observable depth, the fixed PULSAR + pulsar-analyses chain finds every injected donor-gain pseudoexon with no false positives in 20 controls. So the H7 failures came from depth (1 truth read per created junction) plus the two fixed bugs, not from a remaining detection limit.
 - PULSAR still recovers fewer reads per pseudoexon junction than STAR and HISAT2 (0.67 vs 0.84–0.86), worst on the variant-created donor (CASE_03: 41/92, CASE_02: 22/42). Detection survives because the screen needs only >= 3 reads, but z-scores and PSI are biased low, and low-depth cases (as in H7) will be lost first. This is the next PULSAR fix.
 - Report redundancy: each pseudoexon also appears as an `OneSided_DeepIntronic` row for the same carrier, so the REPORT header counts "4 one-sided cryptics" that are the same events. The scorer counts them once. Fixed in pulsar-analyses `c3f990c` (with a regression test).
+
+## Follow-up: closing PULSAR's pseudoexon read gap (2026-11-13)
+
+Same simulated cohort, reads and scoring; only the PULSAR binary changes. Every build re-aligns all 24 samples (slurm-hpc jobs 31127238, 31131742, 31132122).
+
+Per-fragment diff against STAR 2-pass and HISAT2. Only their output BAMs were used, as black-box oracles. The diff script is `pe_diff.py` in `$SCR/pxrecall`. After the off-by-one fix, 56 of PULSAR's 62 misses crossed the junction with a 1–12 bp overhang; STAR or HISAT2 placed 51 of those. A de novo junction needs a long overhang, while STAR (two-pass) and HISAT2 (splice-site reuse) already know the junction from other reads.
+
+| PULSAR build | Pseudoexon truth fragments (of 348) | False junctions ≥3 reads, 24 samples (all / non-canonical) |
+|---|---|---|
+| `db52302` (H7b run above) | 232 (0.67) | — |
+| `a6c24a4`: variant-created donor no longer repeat-shifted | 278 (0.80) | 1380 / 559 |
+| `483404a`: + junctions learned between FASTQ chunks, free to use | 317 (0.91) | 1413 / 565 |
+| **`8fa4c0f`: learned junctions cost (1, 2); non-canonical needs an exact overhang** | **313 (0.90)** | **1391 / 556** |
+| same with cost (2, 4) | 307 (0.88) | 1382 / 564 |
+| STAR 2-pass / HISAT2 | 301 (0.86) / 292 (0.84) | — |
+
+For `8fa4c0f` vs `a6c24a4`:
+- Unchanged to 5 decimals: annotated junction recall (median 0.98453, min 0.98056), precision (0.99572), split and gene-count Pearson, CASE_01/CTRL_01 mapping F1 and junction F1.
+- Deep-intronic screen: 4/4 found, precision 1.0.
+- A 7- and a 16-thread alignment give byte-identical BAMs (`483404a`, CTRL_13, 10.8M records).
+- The free version (`483404a`) pulled reads carrying a 3 bp insertion next to a repeat copy onto a learned non-canonical "junction" (chr14:90266086-90273385). The per-read cost removed that while keeping most of the gain.
+
+Remaining misses (35): 11 short overhangs still aligned into the intron, 7 reads that cross both pseudoexon junctions but get only one, 4 soft-clipped, 5 with the mate placed elsewhere. 8 of these are missed by STAR and HISAT2 as well. Junction fragments seen before the junction is learned cannot use it; this is the cost of a one-pass design.
