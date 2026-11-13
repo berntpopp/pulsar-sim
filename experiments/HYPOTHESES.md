@@ -260,3 +260,24 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   python3 -I scripts/cluster/h7c_pick_events.py gencode.v46.gtf <h7b>/sim/cohort/truth_de.tsv GRCh38.fa 4 48 100-600 > $R/events_h11.toml
   H7C_PULSAR=<bb780c0 build> H7C_TAG=main_bb780c0 scripts/cluster/h7c_submit.sh h11_se100 h11_pe100u h11_pe250 h11_ont_drna h11_ont_drna002 h11_ont_cdna h11_hifi
   ```
+
+## `H13` — Cross-Simulator Benchmark: Realism, Features, Speed, and the PULSAR Anti-Overfitting Check (pre-registered 2026-11-13, before any H13 simulation)
+
+- **Why:** every realism number so far (H4–H4d) compares pulsar-sim only with real data, and every PULSAR accuracy number (H10, H11) comes from pulsar-sim truth. Neither says whether pulsar-sim is more realistic than established simulators, nor whether PULSAR's lead is an artefact of being tuned on pulsar-sim reads.
+- **Simulators:** short reads Polyester 1.38, RSEM 1.3.3 `rsem-simulate-reads` (model fitted on the training run), ART 2016.06.05 (HS20, on transcripts), Flux Simulator 1.2.1, BEERS2 1.0; long reads Trans-NanoSim 3.2.3 (trained on the training run), PBSIM3 3.0.5 (transcript mode; QSHMM with the training run's accuracy and sub:ins:del ratio for ONT; ERRHMM-SEQUEL 10 passes + ccs for HiFi), IsoSeqSim 0.2 (training-run error rates), SQANTI-SIM 0.3.1 (ONT cDNA on the trained NanoSim model, 500 ISM / 1000 NIC / 1000 NNC hidden from a reduced GTF). pulsar-sim at `v0.2-maturity` `97bb1f9` with its committed models (`pulsar`) and with `learn-profile` on the training BAM (`pulsar_fit`).
+- **Platforms and runs (train = what pulsar-sim's committed models were fitted on; test = held out for every simulator):** `sr` Geuvadis 2x75 unstranded, train ERR188383, test ERR188052 (another individual, never used by pulsar-sim), first 2M pairs each; `cdna` SG-NEx PCR cDNA, train Hct116 rep1 run6, test HepG2 rep1 run4; `drna` RNA004, train ONT HG002 rep1, tests ENA ERR13726215 HEK293T (other lab, never fitted) and ONT UHRR (pooled into pulsar-sim's RNA004 defaults, so partly in-sample for pulsar-sim only); `hifi` Kinnex FLNC, train HG002 Revio, test Revio UHRR2024 flnc-1 (never fitted). Long reads: first 100k reads of each run.
+- **Abundance (Gemini design review):** one table per platform estimated on the TEST run (Salmon for `sr`, oarfish on minimap2 transcriptome alignments for long reads), fed to every simulator that accepts one, so the comparison measures read-level realism, not cell-type expression differences.
+- **Realism:** simulated FASTQs and real runs are aligned with the same command (STAR 2-pass for `sr`, the H10 minimap2 presets for long reads) and compared with `pulsar-sim realism` (H4 metrics) plus `simbench_metrics.py` (exonic/intronic/intergenic class, annotated junction share, junction overhang, read GC, 20-bin gene-body coverage, transcript coverage fraction; JSD). Floor = train-vs-test real distance. A cell passes when `d(sim, test) <= max(threshold, floor)` (H4b gate).
+- **Aligner ranking:** each simulator's reads aligned by PULSAR `v0.18.0` (`3ac6396`), STAR 2.7.11b 2-pass, HISAT2 2.2.1 and minimap2 2.31 `splice:sr` (`sr`), or PULSAR and minimap2 H10 presets (long). One scorer for all (`simbench_score.py`): truth from each simulator's own coordinates projected through GENCODE; correct = same chromosome and >= 50% aligned-base overlap with the truth blocks; read and set junction metrics exact.
+- **Quantitative Gates:**
+  1. Realism: pulsar-sim (`pulsar`) has at least as many cells within the floor as every other simulator on each platform's never-fitted test run.
+  2. Speed: pulsar-sim wall time is the lowest of all simulators on every platform at equal read count and 16 offered threads.
+  3. Features: pulsar-sim emits ground truth for strictly more of {novel junctions, pseudoexons, intron retention, read-through, ASE from a VCF, DE/outliers, cohorts, >= 3 platforms, genome truth BAM} than any other simulator, each verified by a run.
+  4. Anti-overfitting: for every metric (mapping F1, read junction recall, read junction precision, junction-set F1) where PULSAR ranks first on pulsar-sim data, it ranks first on at least half of the other simulators that provide that truth. A metric where PULSAR is first only on pulsar-sim data is a red flag and is investigated.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  B=$SCRATCH/users/$USER/simbench; S=$B/scripts   # copy of scripts/cluster/simbench*
+  for s in prep real expr; do SB_SCRIPTS=$S sbatch ... $S/simbench.sh $s; done
+  SB_SCRIPTS=$S $S/simbench.sh submit <plat> <sim>      # sim -> norm -> align x aligners -> score, realism
+  SB_SCRIPTS=$S $S/simbench.sh table
+  ```
