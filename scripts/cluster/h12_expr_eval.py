@@ -48,11 +48,22 @@ def outrider_p(counts, samples, binary, template, work):
         args.append(f"{s}={work / f'{s}.genes.tsv'}")
     out = {}
     for name, flags in (("all", ["--max-fdr", "1", "--min-abs-log2fc", "0"]), ("calls", [])):
-        subprocess.run([binary, "outrider", *flags, "-o", str(work / f"{name}.tsv"), *args], check=True)
+        timer = ["/usr/bin/time", "-v", "-o", str(work / f"{name}.time")] if Path("/usr/bin/time").exists() else []
+        subprocess.run([*timer, binary, "outrider", *flags, "-o", str(work / f"{name}.tsv"), *args], check=True)
         out[name] = H.tsv(work / f"{name}.tsv")
     p = out["all"].pivot_table(index="gene_id", columns="sample", values="p_value").reindex(columns=samples)
     calls = {(r.sample, r.gene_id) for r in out["calls"].itertuples()}
     return p, calls
+
+
+def resources(path):
+    """Wall seconds and peak RSS (GB) of one `pulsar outrider` run from `time -v`."""
+    if not path.exists():
+        return {}
+    t = dict(line.strip().rsplit(": ", 1) for line in path.read_text().splitlines() if ": " in line)
+    h, m, sec = (["0"] + t["Elapsed (wall clock) time (h:mm:ss or m:ss)"].split(":"))[-3:]
+    return {"wall_s": int(h) * 3600 + int(m) * 60 + float(sec),
+            "peak_rss_gb": int(t["Maximum resident set size (kbytes)"]) / 1e6}
 
 
 def calibration(p, genes, samples, excluded):
@@ -92,7 +103,7 @@ def main():
     if "--outrider" in sys.argv:
         i = sys.argv.index("--outrider")
         po, ocalls = outrider_p(counts, samples, sys.argv[i + 1], sys.argv[i + 2], Path(sys.argv[i + 3]))
-        res["outrider"] = score(ocalls, eo, events) | {
+        res["outrider"] = score(ocalls, eo, events) | resources(Path(sys.argv[i + 3]) / "calls.time") | {
             "calibration": calibration(po.to_numpy(), po.index, samples, excluded), "tested_genes": len(po)}
     print(json.dumps(res, indent=1))
 

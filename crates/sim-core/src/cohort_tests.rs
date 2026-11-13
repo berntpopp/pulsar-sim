@@ -317,3 +317,31 @@ fn confounder_shift_is_bounded() {
         }
     }
 }
+
+#[test]
+fn tracers_hit_their_residual_z_exactly() {
+    let design = CohortDesign {
+        expression_tracer_z: vec![3.0, 8.0, 20.0],
+        expression_tracers_per_z: 4,
+        ..quiet_design(8, 2e6)
+    };
+    let (_, _, cohort) = setup(&design);
+    let tracers: Vec<_> = cohort
+        .expression_outliers
+        .iter()
+        .filter(|o| o.tracer)
+        .collect();
+    assert_eq!(tracers.len(), 12);
+    for (i, o) in tracers.iter().enumerate() {
+        let want = [3.0, 8.0, 20.0][i.div_euclid(4)];
+        assert!(
+            (o.z_resid.abs() - want).abs() < 1e-9,
+            "{} vs {want}",
+            o.z_resid
+        );
+        let g = &cohort.genes[o.gene_idx];
+        let mu = g.mean_for(&cohort.samples[o.sample_idx]);
+        let shift = (mu * o.log2_fc.exp2() + 1.0).log2() - (mu + 1.0).log2();
+        assert!((shift / residual_sd_log2(mu, g.dispersion) - o.z_resid).abs() < 1e-6);
+    }
+}

@@ -16,7 +16,9 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::cohort_outliers::{SplicingOutlier, inject_expression_outliers, plan_splicing_outliers};
+use crate::cohort_outliers::{
+    SplicingOutlier, inject_expression_outliers, inject_tracers, plan_splicing_outliers,
+};
 use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::events::{EventSpec, validate_specs};
 use crate::expression::{
@@ -91,6 +93,10 @@ pub struct CohortDesign {
     pub expression_outlier_modest_frac: f64,
     /// Largest outlier fold change (`>= 2`; down-outliers mirror it, e.g. `10` -> `0.1x`).
     pub expression_outlier_max_fc: f64,
+    /// Tracer outliers at fixed residual `|z|` (power curves comparable across cohort sizes).
+    pub expression_tracer_z: Vec<f64>,
+    /// Tracers per `|z|` value per cohort (genes with cohort mean >= 50 molecules).
+    pub expression_tracers_per_z: usize,
     /// Splicing outlier frequency per `(gene, sample)` (genes with an alternative junction).
     pub splicing_outlier_freq: f64,
     /// Minimum `|Delta Psi|`.
@@ -152,6 +158,8 @@ impl Default for CohortDesign {
             expression_outlier_freq: 1e-3,
             expression_outlier_modest_frac: 0.3,
             expression_outlier_max_fc: 10.0,
+            expression_tracer_z: Vec::new(),
+            expression_tracers_per_z: 0,
             splicing_outlier_freq: 1e-3,
             splicing_delta_min: 0.2,
             splicing_delta_max: 0.8,
@@ -479,8 +487,9 @@ pub fn plan_cohort(
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
         .collect();
-    let expression_outliers =
+    let mut expression_outliers =
         inject_expression_outliers(cfg, design, &samples, &genes, &mut lambda);
+    expression_outliers.extend(inject_tracers(cfg, design, &samples, &genes, &mut lambda));
     let splicing_outliers =
         plan_splicing_outliers(cfg, design, reference, (&genes, &base_tx_scale), &lambda);
     Ok(CohortPlan {
