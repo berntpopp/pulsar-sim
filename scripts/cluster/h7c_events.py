@@ -266,15 +266,38 @@ def expr_test(counts, method="pooled"):
     return c.index, t, p_nb if method == "nb" else p_t
 
 
-def expr_calls(counts, samples, method="pooled"):
-    """Per-sample BH FDR < 0.05. Returns ({(sample, gene): padj}, (genes, t))."""
-    genes, t, p = expr_test(counts, method)
+def bh_calls(genes, p, samples, fdr=0.05):
     out = {}
     for j, sname in enumerate(samples):
         adj = stats.false_discovery_control(p[:, j])
-        for g in np.nonzero(adj < 0.05)[0]:
+        for g in np.nonzero(adj < fdr)[0]:
             out[(sname, genes[g])] = adj[g]
-    return out, (genes, t)
+    return out
+
+
+def aberrant_samples(calls, samples, n_genes):
+    """Samples whose call count exceeds max(0.5 % of tested genes, 5 x the cohort median count):
+    whole-sample failures (OUTRIDER / DROP 'aberrant samples'), not gene outliers."""
+    n = pd.Series([s for s, _ in calls], dtype=object).value_counts().reindex(samples, fill_value=0)
+    cut = max(np.ceil(0.005 * n_genes), 5 * n.median())
+    return [s for s in samples if n[s] > cut]
+
+
+def expr_calls(counts, samples, method="pooled", aberrant_out=None):
+    """Per-sample BH FDR < 0.05. Aberrant samples are flagged, dropped from fitting the factors and
+    the null, and get no calls; the rest are re-tested. Returns ({(sample, gene): padj}, (genes, t))."""
+    genes, t, p = expr_test(counts[samples], method)
+    calls = bh_calls(genes, p, samples)
+    bad = aberrant_samples(calls, samples, len(genes))
+    if aberrant_out is not None:
+        aberrant_out[:] = bad
+    if not bad:
+        return calls, (genes, t)
+    keep = [s for s in samples if s not in bad]
+    genes, t_keep, p = expr_test(counts[keep], method)
+    t = np.zeros((len(genes), len(samples)))
+    t[:, [samples.index(s) for s in keep]] = t_keep
+    return bh_calls(genes, p, keep), (genes, t)
 
 
 def average_precision(genes, t, samples, truth):
