@@ -201,17 +201,19 @@ const ONT_DRNA_RNA004: QualityProfile = QualityProfile {
     lag1: 0.828,
 };
 
-// Fitted on SG-NEx `K562_directcDNA_replicate4.bam` (1015 primary reads).
+// Fitted on the H13 training run SG-NEx `SGNex_Hct116_cDNA_replicate1_run6` (R9.4.1 PCR cDNA; 5000
+// primary reads, `fit_platform.py`); replaces the v0.1 `K562_directcDNA_replicate4` fit. H13 gap 4:
+// held-out HepG2 `quality_r1` 0.131 / 0.191 -> 0.067 / 0.119, last-cycle 0.212 / 0.302 -> 0.141 / 0.149.
 const ONT_CDNA: QualityProfile = QualityProfile {
     quantiles: [
-        1, 1, 1, 1, 1, 1, 1, 2, 3, 3, 4, 6, 8, 10, 12, 15, 17, 21, 25, 27, 30,
+        1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 6, 7, 10, 13, 16, 20, 23, 26, 29, 31, 90,
     ],
     offset: [
-        -0.162, 0.173, 0.164, 0.154, 0.149, 0.153, 0.135, 0.127, 0.11, 0.09, 0.095, 0.099, 0.044,
-        -0.049, -0.119, -0.154, -0.19, -0.216, -0.216, -0.191, -0.434,
+        -0.866, -0.5, 0.034, 0.083, 0.062, 0.047, 0.045, 0.054, 0.052, 0.05, 0.048, 0.053, 0.066,
+        0.058, 0.067, 0.076, 0.075, 0.074, 0.055, 0.05, -0.198,
     ],
-    read_var: 0.075,
-    lag1: 0.682,
+    read_var: 0.164,
+    lag1: 0.854,
 };
 
 // Fitted on PacBio Kinnex full-length RNA, Revio HG002 `2-FLNC/flnc.bam` (Revio-binned
@@ -407,6 +409,22 @@ mod tests {
         let binned = sample_quality_track(&mut rng, &cfg, true, 250);
         assert!(binned.iter().all(|q| [35, 45, 56, 70].contains(q)));
         assert!((phred_error_prob(b'+') - 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cdna_quality_matches_the_training_run_median() {
+        let cfg = SimConfig::for_mode(ReadMode::OntCdna);
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let mut q: Vec<u8> = (0..200)
+            .flat_map(|_| sample_quality_track(&mut rng, &cfg, false, 500))
+            .map(|b| b - 33)
+            .collect();
+        q.sort_unstable();
+        let median = q[q.len().div_euclid(2)];
+        assert!(
+            (13..=19).contains(&median),
+            "median Q{median}, Hct116 training run Q16"
+        );
     }
 
     #[test]

@@ -8,7 +8,11 @@
 //!   transcript joins).
 //!
 //! The per-intron rate depends on expression, as in the training runs: low-coverage junctions carry
-//! relatively more noise. Expression is the transcript's expected molecule count in this run.
+//! relatively more noise. Expression is the transcript's expected molecule count in this run. The rates
+//! below are the per-bin training rates times one calibration factor per platform (sr 13.6, cDNA 2.33,
+//! RNA004 3.6, `HiFi` 5.0) that makes a simulation with the TRAINING-run abundance reproduce the training
+//! run's unannotated-junction share (truth BAM; `scripts/cluster/simbench_premrna_fit.sh`), because the
+//! per-bin training rates undercount noise whose parent junction is itself unannotated.
 
 use rand::Rng;
 
@@ -35,7 +39,7 @@ pub(crate) struct NoiseShape {
 
 /// Geuvadis ERR188383 (STAR 2-pass, 1M spliced reads).
 const SR: NoiseShape = NoiseShape {
-    rate_by_expr: [0.013_39, 0.001_37, 0.000_95, 0.001_31],
+    rate_by_expr: [0.18210, 0.01863, 0.01292, 0.01782],
     skip_ratio: 3.23,
     p_donor: 0.395,
     p_shorter: 0.374,
@@ -48,7 +52,7 @@ const SR: NoiseShape = NoiseShape {
 };
 /// SG-NEx Hct116 cDNA rep1 run6 (minimap2 `-ax splice`).
 const ONT_CDNA: NoiseShape = NoiseShape {
-    rate_by_expr: [0.028_07, 0.008_30, 0.003_69, 0.002_79],
+    rate_by_expr: [0.06540, 0.01934, 0.00860, 0.00650],
     skip_ratio: 1.277,
     p_donor: 0.436,
     p_shorter: 0.274,
@@ -60,7 +64,7 @@ const ONT_CDNA: NoiseShape = NoiseShape {
 };
 /// ONT HG002 RNA004 rep1 (minimap2 `-ax splice -k14 -uf`).
 const RNA004: NoiseShape = NoiseShape {
-    rate_by_expr: [0.013_27, 0.001_83, 0.001_27, 0.001_23],
+    rate_by_expr: [0.04777, 0.00659, 0.00457, 0.00443],
     skip_ratio: 1.552,
     p_donor: 0.501,
     p_shorter: 0.467,
@@ -74,7 +78,7 @@ const RNA004: NoiseShape = NoiseShape {
 /// `PacBio` Revio `HG002` Kinnex FLNC (minimap2 `-ax splice:hq -uf`); the `>= 1000` bin had no noise
 /// observation, so it takes the `< 1000` rate.
 const HIFI: NoiseShape = NoiseShape {
-    rate_by_expr: [0.014_18, 0.001_81, 0.000_60, 0.000_60],
+    rate_by_expr: [0.07090, 0.00905, 0.00300, 0.00300],
     skip_ratio: 2.492,
     p_donor: 0.489,
     p_shorter: 0.463,
@@ -124,23 +128,26 @@ pub(crate) fn noisy_tx<R: Rng + ?Sized>(
         .count();
     let p_shift = (shape.rate_by_expr[bin] * scale).min(0.5);
     let p_skip = (p_shift * shape.skip_ratio).min(0.5);
-    let mut exons = base.tx.exons.clone();
-    let mut changed = false;
+    // Copy the exon chain only once a noise junction is drawn (most molecules carry none).
+    let mut exons: Option<Vec<Exon>> = None;
     for k in 0..n - 1 {
         if !rng.gen_bool(p_shift) {
             continue;
         }
-        if let Some((s, e)) = shift_intron(rng, shape, &exons, k, (seq, base.tx.strand)) {
-            exons[k].end_0b = s;
-            exons[k + 1].start_0b = e;
-            changed = true;
+        let chain = exons.as_deref().unwrap_or(&base.tx.exons);
+        if let Some((s, e)) = shift_intron(rng, shape, chain, k, (seq, base.tx.strand)) {
+            let ex = exons.get_or_insert_with(|| base.tx.exons.clone());
+            ex[k].end_0b = s;
+            ex[k + 1].start_0b = e;
         }
     }
     if n >= 3 && rng.gen_bool(p_skip) {
-        exons.remove(rng.gen_range(1..n - 1));
-        changed = true;
+        let idx = rng.gen_range(1..n - 1);
+        exons
+            .get_or_insert_with(|| base.tx.exons.clone())
+            .remove(idx);
     }
-    changed.then(|| {
+    exons.map(|exons| {
         let mut t = base.clone();
         t.tx.tx_id = format!("{}_NOISE", base.tx.tx_id);
         t.tx.exons = exons;

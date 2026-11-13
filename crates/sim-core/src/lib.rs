@@ -76,6 +76,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn background_rna_defaults_are_per_platform_and_off_in_scenarios() {
+        assert!(SimConfig::for_mode(ReadMode::Sr).pre_mrna_fraction > 0.04);
+        assert!(SimConfig::for_mode(ReadMode::OntCdna).pre_mrna_fraction > 0.06);
+        assert!(
+            SimConfig::for_mode(ReadMode::OntDrna)
+                .pre_mrna_fraction
+                .abs()
+                < f64::EPSILON
+        );
+        assert!(SimConfig::for_mode(ReadMode::Hifi).pre_mrna_fraction.abs() < f64::EPSILON);
+        assert!((SimConfig::for_mode(ReadMode::Hifi).splice_noise - 1.0).abs() < f64::EPSILON);
+        let s = SimConfig::for_scenario(ScenarioPreset::ShortIndelGrid);
+        assert!(s.splice_noise.abs() < f64::EPSILON && s.pre_mrna_fraction.abs() < f64::EPSILON);
+        assert!(
+            SimConfig::default().splice_noise.abs() < f64::EPSILON,
+            "old configs keep noise off"
+        );
+    }
+
+    #[test]
     fn all_modes_and_presets_satisfy_h1_invariants() {
         for mode in [
             ReadMode::Sr,
