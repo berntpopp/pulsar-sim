@@ -49,7 +49,9 @@ def main():
     tools = {"pulsar": lambda c: align / f"{c}.bam"}
     for t in ("star", "hisat2", "minimap2"):
         tools[t] = (lambda t: lambda c: setup / "cmp" / f"{c}.{t}.bam")(t)
-    tools = {t: f for t, f in tools.items() if all(f(c).exists() for c in cases)}
+    # a tool with a missing BAM (e.g. an aligner crash) reports NA for that case and is pooled
+    # over the cases it has, as `found/truth`
+    tools = {t: f for t, f in tools.items() if any(f(c).exists() for c in cases)}
     print("sample\tevent_id\tjunction\tmotif\ttruth\t" + "\t".join(tools))
     tot = defaultdict(lambda: defaultdict(int))
     for c in cases:
@@ -62,15 +64,21 @@ def main():
                 js.append((e["event_id"], (r["chrom"], int(r["intron_start_0b"]), int(r["intron_end_0b"])),
                            r["motif"], int(r["read_count"])))
         want = {k for _, k, _, _ in js}
-        counts = {t: count(f(c), want) for t, f in tools.items()}
+        counts = {t: count(f(c), want) if f(c).exists() else None for t, f in tools.items()}
         for eid, k, motif, n in js:
-            vals = [counts[t].get(k, 0) for t in tools]
             kind = eid.rsplit("_", 1)[0]
-            for t, v in zip(["truth", *tools], [n, *vals]):
-                tot[kind][t] += v
-            print(f"{c}\t{eid}\t{k[0]}:{k[1]}-{k[2]}\t{motif}\t{n}\t" + "\t".join(map(str, vals)))
+            tot[kind]["truth"] += n
+            vals = []
+            for t in tools:
+                if counts[t] is None:
+                    vals.append("NA")
+                    continue
+                vals.append(str(counts[t].get(k, 0)))
+                tot[kind][t] += counts[t].get(k, 0)
+                tot[kind][t + "_truth"] += n
+            print(f"{c}\t{eid}\t{k[0]}:{k[1]}-{k[2]}\t{motif}\t{n}\t" + "\t".join(vals))
     for kind, t in sorted(tot.items()):
-        print(f"TOTAL\t{kind}\t-\t-\t{t['truth']}\t" + "\t".join(str(t[x]) for x in tools))
+        print(f"TOTAL\t{kind}\t-\t-\t{t['truth']}\t" + "\t".join(f"{t[x]}/{t[x + '_truth']}" for x in tools))
 
 
 if __name__ == "__main__":

@@ -61,7 +61,8 @@ def main():
         for x in r[1:]:
             if x[0] == "TOTAL":
                 t = int(x[4])
-                print(f"| {x[1]} | {t} | " + " | ".join(f"{v} ({int(v) / max(t, 1):.2f})" for v in x[5:]) + " |")
+                cells = [v.split("/") for v in x[5:]]
+                print(f"| {x[1]} | {t} | " + " | ".join(f"{a}/{b} ({int(a) / max(int(b), 1):.2f})" for a, b in cells) + " |")
 
 
 if __name__ == "__main__":
