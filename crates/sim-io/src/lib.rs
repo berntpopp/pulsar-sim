@@ -22,7 +22,9 @@ use sim_core::{
     SpliceOutlierTruth, Strand, TruthAlignment, finalize_truth, stream_run,
 };
 
-pub use cohort_io::{load_cohort_design, parse_tpm_table, simulate_cohort_to_dir};
+pub use cohort_io::{
+    load_cohort_design, parse_tpm_table, simulate_cohort_counts_only, simulate_cohort_to_dir,
+};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
     parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file, write_fasta_file,

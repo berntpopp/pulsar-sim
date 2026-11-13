@@ -10,10 +10,11 @@ Callers (pre-registered in experiments/HYPOTHESES.md, H7c):
             call |delta| >= 0.1, |z| >= 3 (SD = max(1.4826 MAD, 0.05)), up-calls need n_split >= 3.
   ir / dog  log2((mean depth + 0.1) / (gene CPM + 0.1)) per intron / downstream region; call
             delta >= 1, z >= 3 (SD = max(1.4826 MAD, 0.25)), carrier mean depth >= 1.
-  expr      log2(CPM + 1) of genes with median count >= 10; per sample, mean + top 5 PCs fitted on the
-            other samples (leave-one-out), deleted-residual t; p from one Student-t (scale, df) fitted to
-            all t of the cohort (heavy-tail null), per-sample BH FDR < 0.05; also run on truth counts
-            (ceiling). Average precision of |t| over all injected outliers is reported as well.
+  expr      log2(CPM + 1) of genes with median count >= 10; per sample, mean + top k PCs (n/5 in [5, 20])
+            fitted on the other samples (leave-one-out), moderated deleted-residual t; p from a Student-t
+            (scale, df) fitted to all t of the cohort per expression x gene-SD stratum (heavy-tail null),
+            per-sample BH FDR < 0.05; also run on truth counts (ceiling). Average precision of |t| over
+            all injected outliers is reported as well.
   ase       PULSAR `--vcf` genes.tsv `ase_padj_fdr < 0.05` (cases only).
   pe / es   pulsar-analyses `DeepIntronic_Pseudoexon` (+-10 bp) / `Aberrant_ExonSkip` (+-2 bp).
 """
@@ -155,24 +156,30 @@ def coverage_calls(align, samples, suffix, cpm):
 
 def moderate(s2, df, level, bins=20):
     """limma-trend style empirical Bayes (Smyth 2004): prior s0^2 per expression-level bin, prior df d0
-    by moments of log s2. Returns (posterior s2, total df)."""
+    by moments of log s2, robust to hypervariable genes: genes > 3 SD above the prior are left unshrunk
+    (flagged) and the prior is re-estimated without them. Returns (posterior s2, total df, flagged)."""
     from scipy.optimize import brentq
     from scipy.special import digamma, polygamma
     e = np.log(s2) - digamma(df / 2) + np.log(df / 2)
     b = np.minimum((stats.rankdata(level) - 1) * bins // len(level), bins - 1).astype(int)
-    prior = (np.bincount(b, e) / np.bincount(b))[b]
-    v = ((e - prior) ** 2).sum() / max(len(e) - bins, 1) - polygamma(1, df / 2)
+    flag = np.zeros(len(e), bool)
+    for _ in range(2):
+        ok = ~flag
+        prior = (np.bincount(b[ok], e[ok], minlength=bins) / np.maximum(np.bincount(b[ok], minlength=bins), 1))[b]
+        v = ((e[ok] - prior[ok]) ** 2).sum() / max(ok.sum() - bins, 1) - polygamma(1, df / 2)
+        flag = e - prior > 3 * np.sqrt(polygamma(1, df / 2) + max(v, 0.0))
     if v <= 0:
-        return np.exp(prior), np.inf
+        return np.where(flag, s2, np.exp(prior)), np.inf, flag
     d0 = 2 * brentq(lambda a: polygamma(1, a) - v, 1e-6, 1e6)
-    return (d0 * np.exp(prior) + df * s2) / (d0 + df), df + d0
+    return np.where(flag, s2, (d0 * np.exp(prior) + df * s2) / (d0 + df)), df + d0, flag
 
 
-def loo_t(x, k=5):
+def loo_t(x, k=None):
     """Deleted-residual t (genes x samples): mean + top-k PCs fitted on the other samples, so an outlier
-    neither shrinks itself by (1 - leverage) nor inflates its own gene SD; gene SD moderated."""
+    neither shrinks itself by (1 - leverage) nor inflates its own gene SD; gene SD moderated.
+    Default k = n/5 clamped to [5, 20] (5 at H11's n = 16, 20 at H7c's n = 100)."""
     n = x.shape[1]
-    k = min(k, n - 3)
+    k = min(k or int(np.clip(n // 5, 5, 20)), n - 3)
     df = n - 2 - k
     t = np.empty_like(x)
     for j in range(n):
@@ -181,9 +188,12 @@ def loo_t(x, k=5):
         u, s, vt = np.linalg.svd(x[:, o] - m[:, None], full_matrices=False)
         u, s, vt = u[:, :k], s[:k], vt[:k]
         s2 = np.maximum(((x[:, o] - m[:, None] - (u * s) @ vt) ** 2).sum(axis=1) / df, 1e-12)
-        s2, _ = moderate(s2, df, m)
+        s2, dtot, flag = moderate(s2, df, m)
         v = u.T @ (x[:, j] - m) / s  # factor scores of the held-out sample
         t[:, j] = (x[:, j] - m - u @ (s * v)) / np.sqrt(s2 * (1 + 1 / (n - 1) + v @ v))
+        # unshrunk (hypervariable) genes: t(df) -> t(df + d0) quantile, so all genes share one reference
+        ref = stats.norm if np.isinf(dtot) else stats.t(dtot)
+        t[flag, j] = ref.isf(stats.t.sf(t[flag, j], df))
     return t
 
 
@@ -192,11 +202,20 @@ def expr_test(counts):
     c = counts[counts.median(axis=1) >= 10]
     x = np.log2(c.to_numpy() / c.to_numpy().sum(axis=0) * 1e6 + 1)
     t = loo_t(x)
-    # One t(df, scale) for the whole cohort: log-scale residuals may be heavy-tailed (t5 in H7c/H11),
-    # so the Gaussian-theory t(d + d0) reference does not hold in the tails.
-    flat = t.ravel()[:: max(1, t.size // 500_000)]
-    nu, _, scale = stats.t.fit(flat, floc=0)
-    return c.index, t, 2 * stats.t.sf(np.abs(t) / scale, nu)
+    # Student-t (df, scale) per stratum of expression quintile x gene-SD tercile: log-scale residuals
+    # are heavy-tailed (t5 in H7c/H11, NB with large alpha near zero counts, unmodelled factors) and the
+    # tail shape depends on depth and on the gene's dispersion.
+    def q(v, k):
+        return np.minimum((stats.rankdata(v) - 1) * k // len(v), k - 1).astype(int)
+
+    mad = np.median(np.abs(x - np.median(x, axis=1, keepdims=True)), axis=1)  # robust: outliers don't move it
+    strata = q(x.mean(axis=1), 5) * 3 + q(mad, 3)
+    p = np.empty_like(t)
+    for b in np.unique(strata):
+        tb = t[strata == b]
+        nu, _, scale = stats.t.fit(tb.ravel()[:: max(1, tb.size // 200_000)], floc=0)
+        p[strata == b] = 2 * stats.t.sf(np.abs(tb) / scale, nu)
+    return c.index, t, p
 
 
 def expr_calls(counts, samples):
@@ -216,6 +235,15 @@ def average_precision(genes, t, samples, truth):
     order = np.argsort(-np.abs(t).ravel(), kind="stable")
     h = hit[order]
     return float((np.cumsum(h)[h] / (np.flatnonzero(h) + 1)).sum() / max(len(truth), 1))
+
+
+def recall_by_effect(eo, calls):
+    """Recall per |z_resid| bin and per |log2 FC| tier (all injected outliers, untested genes = missed)."""
+    hit = np.array([(r.sample_id, r.gene_id) in calls for r in eo.itertuples()])
+    z, l = eo.z_resid.abs().to_numpy(), eo.log2_fc.abs().to_numpy()
+    strata = {f"z_{a:g}-{b:g}": (z >= a) & (z < b) for a, b in ((0, 3), (3, 5), (5, 10), (10, 20), (20, np.inf))}
+    strata |= {"fc_modest": l < 1, "fc_2-4x": (l >= 1) & (l < 2), "fc_4-10x": l >= 2}
+    return {k: dict(n=int(m.sum()), recall=float(hit[m].mean()) if m.any() else None) for k, m in strata.items()}
 
 
 def outlier_score(calls, truth, associated):
@@ -249,6 +277,9 @@ def main():
                 sc = {k: sc[k] for k in ("recall", "n_truth")}
             sc["average_precision"] = average_precision(genes, tt, samples, t)
             res[f"expr_{src}_{name}"] = sc
+    if "z_resid" in eo:  # H12 truth: recall by injected effect (residual z and fold-change tier)
+        for src, (calls, _) in expr.items():
+            res[f"expr_{src}_recall_by_effect"] = recall_by_effect(eo, calls)
 
     # Splicing: junction caller vs cohort splicing outliers (gene level) and private events.
     jcalls = junction_calls(align, samples)

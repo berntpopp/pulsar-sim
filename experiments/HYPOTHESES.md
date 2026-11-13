@@ -261,3 +261,13 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   python3 -I scripts/cluster/h7c_pick_events.py gencode.v46.gtf <h7b>/sim/cohort/truth_de.tsv GRCh38.fa 4 48 100-600 > $R/events_h11.toml
   H7C_PULSAR=<bb780c0 build> H7C_TAG=main_bb780c0 scripts/cluster/h7c_submit.sh h11_se100 h11_pe100u h11_pe250 h11_ont_drna h11_ont_drna002 h11_ont_cdna h11_hifi
   ```
+
+## `H12` — Expression Count Model Fitted to Real Data, OUTRIDER-Style Truth, Calibrated Outlier Callers (amendment 2026-11-13, after the H11 expression diagnosis)
+
+- **Why:** H11 expression precision was 2-3 % (`results/H11_expr_calibration.md`): the caller was miscalibrated, and the H7 design (Student-t5 residuals clipped at |t| = 8, hand-set NB trend, |z| = 3 of the *total* cohort SD) made injected outliers indistinguishable from its own null.
+- **Model change (pulsar-sim `fix/expr-benchmark`):** Gamma-Poisson (NB) default, `alpha_g = (a0 + a1 / mu_g^p) exp(N(0, scatter^2) + hv_shift Bernoulli(hv_frac))`; 20 latent factors with geometric loading decay and a log-normal per-gene confounder sensitivity; sex covariate; batch effects absorbed by the latent factors (`batch_sd = 0` unless set). Parameters fitted to GTEx v8 EBV-transformed lymphocytes (fit half, 87 of 174 samples, seed 42) by the simulated method of moments (`scripts/fit_expression.py`). t5 kept as a stress test, truncated by redrawing. Outliers: lambda x FC, `|log2 FC|` log-uniform in [0.5, 1) (30 %) or [1, log2 10]; truth `z_resid` on the NB noise at the confounder-adjusted mean; private-event expression effects in `truth_event_expression.tsv`.
+- **Gates (set during development, after exploratory counts-only runs; not pre-registered):**
+  1. Realism: on held-out GTEx (other LCL half; fibroblasts with LCL noise parameters), KS of the new model below the H7 model on >= 6 of the 10 mean-binned CV^2 / zero-fraction metrics and on the dispersion distribution. Reported per metric, with the real-vs-real floor.
+  2. Null calibration (controls-only / no-outlier counts-only cohort, 16 samples): `P(p < a) / a <= 1.5` at a = 1e-2, 1e-3, 1e-4 for the h7c LOO caller and for PULSAR `outrider`; at most 1 call per 4 samples at per-sample BH 0.05.
+  3. Precision of both callers >= 0.8 on a 100-sample counts-only cohort; recall reported by `|z_resid|` stratum (not gated).
+- **Verification (bih-hpc):** `sbatch --chdir=<root> scripts/cluster/h12_validate.sh <scripts> <pulsar-sim>`; `sbatch --chdir=<root> scripts/cluster/h12_bench.sh <scripts/cluster> <pulsar-sim> <pulsar fix> <template genes.tsv> <pulsar v0.18.0>`; full H11-style SE 1x100 re-simulation: `H7C_ROOT=<root>/h12 H7C_NO_CMP=1 H7C_TAG=fix_outrider scripts/cluster/h7c_submit.sh h11_se100`.
