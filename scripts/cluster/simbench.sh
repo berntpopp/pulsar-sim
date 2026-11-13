@@ -133,13 +133,16 @@ stage_sim() { # simulate <plat> <sim>: wall/RSS in sim/<plat>/<sim>.time
 
 sim_cmd() {
   local p=$1 sim=$2 O=$B/sim/$1/$2 X=$B/expr/$1 ps=$B/bin/pulsar-sim
+  if [[ $sim == pv_* ]]; then # gap-fix variant: binary bin/pulsar-sim-<tag>, extra flags in SB_PV_ARGS
+    ps=$B/bin/pulsar-sim-${sim#pv_} sim=pulsar
+  fi
   local srargs="--read-len 75 --frag-mean 185 --frag-sd 90 --strandedness unstranded"
   case $p:$sim in
-    sr:pulsar) echo "$ps simulate --mode sr --fasta $FA --gtf $GTF --expression-tsv $X/quant.sf --reads $NSR $srargs \
+    sr:pulsar) echo "$ps simulate ${SB_PV_ARGS:-} --mode sr --fasta $FA --gtf $GTF --expression-tsv $X/quant.sf --reads $NSR $srargs \
       --threads $T --seed $SEED --no-sam --gzip --out-dir $O >/dev/null" ;;
     sr:pulsar_fit) echo "$ps simulate --mode sr --profile $B/fit/pulsar/sr.profile.toml --fasta $FA --gtf $GTF \
       --expression-tsv $X/quant.sf --reads $NSR $srargs --threads $T --seed $SEED --no-sam --gzip --out-dir $O >/dev/null" ;;
-    *:pulsar) echo "$ps simulate --mode $MODE --fasta $FA --gtf $GTF --expression-tsv $X/tpm.tsv --reads $NLR \
+    *:pulsar) echo "$ps simulate --mode $MODE ${SB_PV_ARGS:-} --fasta $FA --gtf $GTF --expression-tsv $X/tpm.tsv --reads $NLR \
       --threads $T --seed $SEED --no-sam --gzip --out-dir $O >/dev/null" ;;
     *:pulsar_fit) echo "$ps simulate --mode $MODE --profile $B/fit/pulsar/$p.profile.toml --fasta $FA --gtf $GTF \
       --expression-tsv $X/tpm.tsv --reads $NLR --threads $T --seed $SEED --no-sam --gzip --out-dir $O >/dev/null" ;;
@@ -244,7 +247,7 @@ stage_norm() { # normalise to R1/R2.fq.gz + truth.tsv (shuffled), then k-mer sel
   local sim=$2 O=$B/sim/$1/$2 N=$B/norm/$1/$2 kind=long
   [[ $1 == sr ]] && kind=pe
   case $sim in
-    pulsar*) $PY "$HERE/simbench_truth.py" pulsar "$GTF" "$N" "$O" "$kind" ;;
+    pulsar* | pv_*) $PY "$HERE/simbench_truth.py" pulsar "$GTF" "$N" "$O" "$kind" ;;
     rsem) $PY "$HERE/simbench_truth.py" rsem "$GTF" "$N" "$B/index/rsem/gencode.transcripts.fa" "$O/rsem" ;;
     polyester) $PY "$HERE/simbench_truth.py" polyester "$GTF" "$N" "$O/sample_01_1.fasta" "$O/sample_01_2.fasta" "$B/index/txome.fa" ;;
     art) $PY "$HERE/simbench_truth.py" art "$GTF" "$N" "$O/art" ;;
@@ -374,6 +377,7 @@ sb() { # sb <name> <cpus> <mem> <time> <dep|-> <stage args...>; prints job id
 stage_submit() { # submit <plat> <sim> [sim_dep|-] [skip_sim]: whole chain for one simulator
   local p=$1 sim=$2 dep=${3:--} j n a sc=() ra=minimap2 alns="pulsar minimap2"
   [[ $p == sr ]] && ra=star alns="pulsar star hisat2 minimap2"
+  [[ -n ${SB_ALNS:-} ]] && alns=$SB_ALNS
   mkdir -p "$B/logs"
   if [[ ${4:-} == skip_sim ]]; then j=$dep; else j=$(sb "sim_${p}_$sim" 16 96G 12:00:00 "$dep" sim "$p" "$sim"); fi
   n=$(sb "norm_${p}_$sim" 2 48G 03:00:00 "$j" norm "$p" "$sim")
