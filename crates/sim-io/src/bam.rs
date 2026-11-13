@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 
 use flate2::Compression;
 use flate2::Crc;
+use flate2::read::GzDecoder;
 use flate2::write::DeflateEncoder;
 use rayon::prelude::*;
 use sim_core::{Chrom, CigarOp, SimError, Strand, TruthAlignment, cigar_ref_span};
@@ -49,6 +50,50 @@ pub fn write_bgzf_blocks<W: Write>(out: &mut W, data: &[u8]) -> io::Result<()> {
         out.write_all(&b)?;
     }
     Ok(())
+}
+
+/// A BGZF block header: gzip + `FEXTRA` with exactly the `BC` (block size) subfield (`SAMv1` 4.1).
+pub(crate) fn is_bgzf_header(h: &[u8]) -> bool {
+    h.len() >= 18 && h[..4] == [0x1f, 0x8b, 8, 4] && h[10..16] == [6, 0, b'B', b'C', 2, 0]
+}
+
+/// BGZF blocks inflated per batch in parallel (~64 KiB of text each; tiny in tests to cross
+/// batch boundaries).
+const BGZF_BATCH_BLOCKS: usize = if cfg!(test) { 2 } else { 512 };
+
+/// Read up to [`BGZF_BATCH_BLOCKS`] blocks and inflate them in parallel (CRC and size checked);
+/// empty at end of file.
+pub(crate) fn read_bgzf_batch(r: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut blocks = Vec::new();
+    while blocks.len() < BGZF_BATCH_BLOCKS {
+        let mut head = [0u8; 18];
+        let n = r.read(&mut head)?;
+        if n == 0 {
+            break;
+        }
+        r.read_exact(&mut head[n..])?;
+        let bsize = usize::from(u16::from_le_bytes([head[16], head[17]])) + 1;
+        if !is_bgzf_header(&head) || bsize < 26 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "not a BGZF block",
+            ));
+        }
+        let mut block = head.to_vec();
+        block.resize(bsize, 0);
+        r.read_exact(&mut block[18..])?;
+        blocks.push(block);
+    }
+    let parts: Vec<Vec<u8>> = blocks
+        .par_iter()
+        .map(|b| {
+            let mut out = Vec::with_capacity(1 << 16);
+            GzDecoder::new(b.as_slice())
+                .read_to_end(&mut out)
+                .map(|_| out)
+        })
+        .collect::<io::Result<_>>()?;
+    Ok(parts.concat())
 }
 
 /// Encode the binary BAM header (`BAM\1`, SAM text, reference dictionary).
