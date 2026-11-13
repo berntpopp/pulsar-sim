@@ -29,7 +29,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H9 | event x platform coverage | [H9](results/H9_event_matrix.md) |
 | H10 | PULSAR vs established aligners | [H10](results/H10_competitor_benchmark.md) |
 | H11 / H11b | other library types; short-read event-screen misses | [H11 expression](results/H11_expr_calibration.md), [H11b](results/H11b_sr_event_screen.md) |
-| H12 | fitted expression model, calibrated outlier callers | [H12](results/H12_expression_model.md) |
+| H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
 
