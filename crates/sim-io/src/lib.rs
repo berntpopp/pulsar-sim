@@ -1,5 +1,6 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
+mod aligner_gtf;
 pub mod bam;
 pub mod cohort_io;
 #[cfg(test)]
@@ -166,17 +167,18 @@ pub(crate) fn stream_sample_to_dir(
     let digests = writer.finish()?;
     let truth = finalize_truth(cfg, plan, &tally);
     if standalone {
-        write_reference_files(&cfg.out_dir, &plan.reference)?;
+        write_reference_files(cfg, &cfg.out_dir, &plan.reference)?;
     }
     let de = standalone.then_some(plan.de_truth.as_slice());
     write_tables(cfg, &plan.variants, &truth, de)?;
+    aligner_gtf::write_junction_novelty(cfg, &plan.reference.transcripts, &truth.junction_truth)?;
     let manifest = write_sidecars(cfg, digests, tally.alignments)?;
     Ok((manifest, tally, truth.event_truth))
 }
 
 /// Write reference, annotation, and all non-read truth tables for a run.
 pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), SimError> {
-    write_reference_files(&cfg.out_dir, &run.reference)?;
+    write_reference_files(cfg, &cfg.out_dir, &run.reference)?;
     let truth = RunTruth {
         event_truth: run.event_truth.clone(),
         dog_truth: run.dog_truth.clone(),
@@ -186,16 +188,19 @@ pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), Sim
         junction_truth: run.junction_truth.clone(),
         outlier_truth: run.outlier_truth.clone(),
     };
-    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))
+    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))?;
+    aligner_gtf::write_junction_novelty(cfg, &run.reference.transcripts, &truth.junction_truth)
 }
 
 pub(crate) fn write_reference_files(
+    cfg: &SimConfig,
     out_dir: &Path,
     reference: &ReferenceData,
 ) -> Result<(), SimError> {
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
     write_fasta_file(out_dir.join("reference.fa"), &reference.chroms)?;
-    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)
+    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)?;
+    aligner_gtf::write_aligner_annotation(cfg, out_dir, &reference.transcripts)
 }
 
 fn write_tables(
