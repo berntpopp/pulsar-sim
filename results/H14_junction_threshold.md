@@ -116,4 +116,167 @@ Gemini's verdict was "disagree overall"; accepted points change the plan as foll
 
 ## 2. Results
 
-(pending)
+Run 2026-11-13 on bih-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
+e9fcc16, this commit for the caller change). Simulator `fix/sr-event-truth` 0048e6b (own build); PULSAR v0.18.0
+3ac6396 (jcal, H7c `align_v0180`), H11 `base_3ac6396` / `fix_a8c6fc5` alignments as found; PULSAR Rust screen
+`fix/gh-vcf-splice-333-345` 4ce17be via `scripts/cluster/h14_rust_arm` (arm added at the coordinator's request,
+after the pre-registration; reported, not part of the decision grid). Seeds: simulation 42, event picker 14,
+bootstrap 14. The re-implemented floor caller reproduces `h7c_events.py::junction_calls` exactly (f_se100 fix:
+33,628 calls, precision 0.0099, both implementations).
+
+### 2.1 Simulated data
+
+**jcal** (40 samples, 96 events; 63/96 events ended with < 5 novel-junction reads and 25 with truth J < 0.05,
+i.e. realised effects were smaller than the targets, so ~33 events are observable; recall is out of all events
+in the bin):
+
+| setting | min ΔJ (absent) | calls | false / control mean (max) | precision | AP | recall J >= 0.1 | J [0.05,0.1) | [0.1,0.15) | [0.15,0.3) | >= 0.3 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **floor_f0.05_z3_m3 (current)** | 0.150 | 68,980 | 1708 (3214) | 0.0098 | 0.0001 | 18/55 | 0/16 | 0/8 | 6/30 | 12/17 |
+| floor_f0.033_z3_m3 | 0.100 | 79,554 | 1973 (3628) | 0.0091 | 0.0001 | 25/55 | 1/16 | 2/8 | 11/30 | 12/17 |
+| floor_f0.01_z4_m3 | 0.100 | 68,589 | 1699 (3327) | 0.0093 | 0.0001 | 25/55 | 1/16 | 2/8 | 11/30 | 12/17 |
+| floor_f0.033_z3_m5 | 0.100 | 25,922 | 638 (1214) | 0.0219 | 0.0003 | 21/55 | 0/16 | 2/8 | 8/30 | 11/17 |
+| **bb_a0.05_m3 (chosen)** | – | 1,674 | 32.6 (190) | 0.2258 | 0.0390 | 25/55 | 1/16 | 2/8 | 11/30 | 12/17 |
+| bb_a0.1_m3 | – | 2,104 | 42.7 (247) | 0.1915 | 0.0390 | 25/55 | 1/16 | 2/8 | 11/30 | 12/17 |
+| rust_d0.1_q0.1 (PULSAR default) | – | 501 | 5.6 (28) | 0.5788 | 0.0162 | 14/55 | 0/16 | 0/8 | 3/30 | 11/17 |
+
+By support (novel-junction reads), current -> chosen: [5,10) 5 -> 8 of 13, [10,30) 5 -> 7 of 11, [30,100) 3 -> 4 of
+6, >= 100 3 -> 3 of 3, < 5 2 -> 4 of 63. By kind (of 24 each), current -> chosen: A3SS 5 -> 6, A5SS 4 -> 6,
+EXON_SKIP 4 -> 8, READTHROUGH_CHIMERA 5 -> 6. Full 31-setting tables: `h14_table.py` on
+`$SCR/jcal/out/*.json` (raw JSON/TSV in `results/raw/`, gitignored).
+
+**False calls per control on the other cohorts** (mean; gate 1 limit = 1.25 x current):
+
+| set | current | floor_f0.033_z3_m3 | floor_f0.01_z4_m3 | bb_a0.05_m3 | rust default |
+|---|---|---|---|---|---|
+| H7c `align_v0180` (100) | 1974 | **2574 (1.30x, fails)** | 1966 | 72 | 10 |
+| f_se100 fix | 1672 | 1977 | – | 50 | 8 |
+| f_pe100u fix | 2064 | 2669 (1.29x) | – | 159 | – |
+| H7b (24) | 2066 | 2733 | – | 261 | 19 |
+
+**Holdout (pooled H11 fix sets + H7c, 90 junction-kind events):** recall J >= 0.1: current 34/68,
+floor_f0.033_z3_m3 55/68, bb_a0.05_m3 55/68, z4 floors with f 0.033 42/68; J [0.1, 0.15): current 0/21, chosen
+16/21. Base 3ac6396 alignments show the same ordering (f_se100 base: 4/17 -> 10/17).
+
+**H7b** (4 pseudoexons, truth J 0.10-0.19): junction caller current 0/4, chosen 1/4, Rust default 0/4, Rust
+ΔJ >= 0.05 2/4. Gate 4 concerns the pulsar-analyses deep-intronic screen (separate code, unchanged): `scores/deep_intronic.json`
+of `h7b` and `learnjx/h7b` both 4/4 recovered, 4 calls, precision 1.0.
+
+### 2.2 Real data (Geuvadis 464 + MAGE 779 runs; 301,882 / 1,221,638 tested junctions)
+
+| setting | calls/sample median (p99) Geuvadis | MAGE | flagged G / M | RR ±20 bp [95% CI] | RR gained calls | RR ±2 bp | RR dbscSNV-high | cross-study replication (null) | MAGE replicate replication (null) |
+|---|---|---|---|---|---|---|---|---|---|
+| **current** | 1836 (4830) | 4735 (9684) | 4 / 1 | 1.61 [1.57-1.66] | – | 3.58 | 9.55 | 0.080 (0.055) | 0.227 (0.119) |
+| floor_f0.033_z3_m3 | 2417 (6669) | 6042 (11542) | 5 / 1 | 1.60 [1.55-1.64] | 1.53 [1.45-1.61] | 3.32 | 8.70 | 0.072 (0.053) | 0.217 (0.118) |
+| floor_f0.01_z4_m3 | 2008 (5364) | 5006 (10888) | 4 / 5 | 1.58 [1.54-1.63] | 1.55 [1.45-1.65] | 3.48 | 8.73 | 0.076 (0.057) | 0.227 (0.126) |
+| floor_f0.05_z4_m5 | 450 (1630) | 1094 (3507) | 6 / 8 | 2.45 [2.33-2.56] | – | 7.88 | 24.9 | 0.114 (0.051) | 0.282 (0.094) |
+| **bb_a0.05_m3** | 92 (1886) | 1053 (5145) | 27 / 25 | **3.53 [3.36-3.70]** | **2.98 [2.72-3.23]** | 11.3 | 34.3 | 0.039 (0.011) | 0.086 (0.028) |
+| bb_a0.05_m5 | 62 (1746) | 444 (4228) | 28 / 31 | 5.31 [4.95-5.74] | 3.53 [3.10-4.00] | 18.9 | 62.8 | 0.062 (0.014) | 0.154 (0.025) |
+| bb_a0.1_m3 | 118 (2381) | 1239 (6243) | 27 / 26 | 3.26 [3.10-3.41] | 2.70 [2.48-2.92] | 9.9 | 30.4 | 0.037 (0.012) | 0.089 (0.028) |
+
+RR = Mantel-Haenszel relative risk of a rare (1000G AF < 0.001) variant within ±20 bp of a splice site, outlier vs
+tested non-outlier (sample, junction) pairs, strata study x super-population, CI from 200 bootstraps over
+individuals. Replication = share of a run's calls (same junction, same direction) also called in another run of
+the same individual; null = the same with a different individual. Lowering the floor adds calls whose enrichment
+(gained RR 1.5) is below the current calls' and leaves the overall RR flat; the beta-binomial test both removes
+~95% (Geuvadis) / ~78% (MAGE) of the calls and doubles the enrichment. Its absolute replication is lower, but its
+excess over the null is larger (3.5x vs 1.45x cross-study; 3.0x vs 1.9x MAGE replicates).
+
+Calls per sample, chosen setting (median): Geuvadis labs 66 (MPIMG) to 136 (LUMC); populations EUR 83, YRI 143;
+MAGE populations 852 (CHB) to 1356 (GWD). The current setting shows the same lab ordering (LUMC highest). The
+chosen setting has a heavier tail (25-27 flagged samples per study at Q3 + 3 IQR, vs 1-4). MAGE / Geuvadis median
+calls are ~2.5x for the floor settings but ~11x for the beta-binomial (92 -> 1053); at a matched MAGE median
+(floor_f0.05_z4_m5, 1094) the beta-binomial flags 3x more samples and replicates less across MAGE runs (0.086 vs
+0.282). Likely cause: ρ from trimmed moments without a consistency factor is biased low, which matters more at
+MAGE depth (2x150 bp); see caveats.
+
+SpliceAI spot check (GeneFoundry, pre-registered <= 25; 8 of 12 attempted lookups returned, 4 upstream timeouts):
+rare SNVs at chosen-only (gained) calls had SpliceAI Δ >= 0.2 in 3/6 (0.46 and 0.39 predicted pseudoexons in SPG11
+and STIL, 0.34 GPCPD1); at calls shared with the current caller 1/3 (0.95, exon skipping, NTMT1). Descriptive only.
+
+**PULSAR Rust screen arm** (4ce17be, run on the primary runs only; not in the pre-registered grid; `real_all.json`):
+
+| setting | calls/sample median (p99) Geuvadis | MAGE | RR ±20 bp [95% CI] | RR ±2 bp | RR dbscSNV-high | cross-study replication (null) |
+|---|---|---|---|---|---|---|
+| rust_d0.1_q0.1 (default) | 6 (46) | 8 (56) | 66.6 [57.2-76.3] | 339 | 1155 | 0.223 (0.020) |
+| rust_d0.05_q0.1 | 6 (49) | 10 (60) | 65.7 [57.0-75.0] | 319 | 1062 | 0.228 (0.022) |
+| rust_d0.1_q0.05 | 5 (41) | 7 (45) | 71.7 [61.1-83.1] | 365 | 1268 | 0.243 (0.021) |
+
+The Rust screen (per-junction ML ρ, leave-one-out, rank-4 confounder basis) is by far the best calibrated caller on
+real data: ~15x (Geuvadis) to ~130x (MAGE) fewer calls than the Python beta-binomial, ~20x higher enrichment, 5x better cross-study
+replication. On simulated data it is the least sensitive (jcal J >= 0.1 14/55, H7c 2/18, H7b 0/4), so it trades the
+0.10-0.15 events for specificity. Lowering its ΔJ cutoff to 0.05 barely changes its calls: its limit is the test
+(confounder-adjusted ρ, LOO), not the ΔJ cutoff.
+
+### 2.3 Decision (pre-registered rule)
+1. Highest jcal recall J >= 0.1 = 25/55, shared by every floor point with an effective minimum ΔJ of 0.10 at m = 3
+   and by bb m = 3 (current: 18/55).
+2. Gate 1 (false/control <= 1.25 x current on jcal and H7c): floor z <= 3 points fail on H7c (1.30x);
+   floor_f{0.01,0.02}_z4_m3 pass (H7c 0.996x); bb_a{0.05,0.1}_m3 pass (0.04-0.05x).
+3. Gate 2 (real median calls <= 1.5 x current): all survivors pass (bb 0.05x / 0.22x).
+4. Gate 3 (RR >= 0.8 x 1.61 and gained-call RR lower bound > 1): floor_f0.01_z4_m3 1.58, gained [1.45-1.65] pass;
+   bb_a0.05_m3 3.53, gained [2.72-3.23] pass.
+5. Gate 4: pulsar-analyses screen unchanged, 4/4 at precision 1.0 (h7b, learnjx/h7b).
+6. Tie-break: the rule in §1 breaks ties first by fewer false calls per control, then by closeness to the current
+   setting; Amendment 1 defines that closeness order ("floor family before BB, ..."). Read that way:
+   **bb_a0.05_m3** (32.6 vs 1699 false calls per control on jcal). The amendment's wording can also be read as
+   putting "floor family before BB" first, which would pick floor_f0.01_z4_m3 (or the identical f0.02_z4_m3). That
+   reading was not the intent, but the ambiguity is mine; under it the floor change would be 0.01 at z 4, which
+   reaches the same effective ΔJ 0.10 but keeps the current caller's real-data enrichment (RR 1.58) and ~2,000
+   calls per Geuvadis sample.
+7. Holdout: 55/68 vs current 34/68 (no worse: pass).
+
+**Chosen: beta-binomial, BH padj < 0.05 per sample, |ΔJ| >= 0.1, up-calls >= 3 split reads, down-calls denominator
+>= 10** (`h14_jcal.CHOSEN`), now the junction caller of `h7c_events.py`. Check: `h7c_events.py` on f_se100 fix gives
+1,225 calls, precision 0.163, as `h14_sim.py`. The SD-floor alternative the request proposed (0.033) recovers the
+same simulated events but fails gate 1 on H7c and adds calls that are less enriched for rare variants. The
+effective detection limit is now ΔJ 0.10 for junctions absent in controls (was 0.15).
+
+Trade-off: gene-level recall of the simulator's background cohort splicing outliers falls (f_se100 fix 0.31 ->
+0.17), because the old caller's ~1,700 calls per sample hit many outlier genes by volume (precision 0.01).
+
+### 2.4 Caveats
+- jcal realised much smaller effects than targeted (most events < 5 reads); power at J 0.1-0.15 rests on 8 jcal +
+  21 holdout events. The simulated controls lack biological overdispersion; real-data RR is the stronger evidence.
+- RR uses AF < 0.001 from the 1000G phased panel, which drops singletons (MAC >= 2); gnomAD was not used. Variant
+  windows ±20 bp; pairs with N >= 3 are "tested". The BB BH treats cells outside the ΔJ/read candidate set as
+  p = 1 (conservative). Absent-row denominators are the sample's split reads at the two sites (no unsplit reads).
+- No latent-factor (autoencoder) correction as in FRASER 2.0; MAGE still has ~1,000 calls per sample, and the
+  beta-binomial's MAGE tail and low MAGE-replicate concordance point to under-estimated ρ (trimmed moments, no
+  consistency factor) and per-sample BH on batch-shifted runs. Follow-up: consistency-corrected or ML ρ (e.g.
+  PULSAR `estimate_mle_rho`) and a per-sample cap / sample QC exclusion.
+- RR confounders not adjusted: junction depth and gene class (the BB tests concentrate on deeper junctions),
+  carrier-specific split-read misalignment next to exonic SNVs/indels (can create outliers at ±20 bp), fine-scale
+  ancestry within super-populations, and one variant counted across several junctions. The larger jumps at ±2 bp
+  (3.6 -> 11.3) and dbscSNV-high (9.6 -> 34) argue for genuine cis-splicing signal.
+- Replication is low for every setting (< 12% cross-study), so most outlier calls in these LCL cohorts are not
+  reproducible individual effects; the gain is relative, not absolute.
+- The PULSAR Rust screen (4ce17be) is far more conservative than either Python caller and misses 0.10-0.15 events
+  (recall J >= 0.1 jcal 14/55, H7c 2/18); its 0/4 H7b at defaults confirms the coordinator's finding.
+
+### 2.5 Second opinion (Gemini 4 Carbon, `agy --model gemini-4-carbon-high`)
+- Design (before any run): "disagree overall" — grid degeneracy, BB estimator robustness, no holdout, pooled RR /
+  pseudoreplication, an inverted enrichment gate. Accepted points became Amendment 1.
+- Results: **agrees with adopting bb_a0.05_m3** (holdout 0.10-0.15 events 16/21 vs 0/21, 5-20x fewer calls, 3x
+  canonical / dbscSNV enrichment), but flagged (a) the tie-break ambiguity (§2.3 step 6), (b) my misreading that MAGE
+  has ~10x more calls for every setting (it is ~2.5x for floors, ~11x for BB), (c) BB's MAGE tail and low replicate
+  concordance as a sign of under-estimated ρ / per-sample BH runaway, (d) RR confounders (depth, split-read mapping
+  bias near SNVs, fine ancestry, multi-junction weighting). (b)-(d) are corrected or listed in the caveats.
+
+### 2.6 Commands
+```bash
+# simulation (bih-hpc; $J = $SCR/jcal)
+B=$(for t in 10-30 30-100 100-400; do for i in 1 2 3 4 5 6 7 8; do printf '%s,' $t; done; done); B=${B%,}
+python3 -I h7c_pick_events.py data/gencode.v46.chr1-22.gtf $SCR/h7b/sim/cohort/truth_de.tsv GRCh38.fa 10 14 "$B" \
+  exon_skip,a5ss,a3ss,readthrough_chimera > events_pick.toml
+python3 -I h14_set_effects.py events_pick.toml > events_jcal.toml
+H7C_SIM=$J/target_sim/release/pulsar-sim sbatch h7c_sim.sh $J/jcal 40 10 10000000 events_jcal.toml --single --read-len 100
+H7C_PULSAR=pulsar_v0180 H7C_TAG=v0180 H7C_ASE=0 sbatch --array=1-40 h7c_align.sh $J/jcal sr-se
+# scoring (all simulated sets; list lines "<setup> <align_dir> <out_prefix>")
+H14_RUST=$J/target_rust/release/h14-rust-arm sbatch --array=1-9 h14_sim.sh sim_sets.txt <code>
+# real data
+sbatch --array=1-22 h14_fetch_1kgp.sh $J/data/1kgp individuals.txt genes_merged.bed
+h14-rust-arm rust_paths_<study>.txt 0.05 0.1 > real_rust_<study>.tsv
+H14_RUST_PREFIX=$J/out/real_rust sbatch h14_real.sh <code> samples_1243_lab.tsv $SCR/pulsar_analyses/align $J/data/1kgp $J/out/real_all
+python3 -I h14_jcal.py   # selftest (threshold logic + end-to-end cohort case)
+```
