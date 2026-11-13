@@ -8,6 +8,8 @@ Writes `<out_prefix>.events.tsv` (one row per private case event) and `<out_pref
 Callers (pre-registered in experiments/HYPOTHESES.md, H7c):
   junction  FRASER-style: per junction, intron Jaccard (`--out-fraser`, absent = 0) vs cohort median;
             call |delta| >= 0.1, |z| >= 3 (SD = max(1.4826 MAD, 0.05)), up-calls need n_split >= 3.
+            Since H14 (results/H14_junction_threshold.md): beta-binomial test instead of the SD floor
+            (h14_jcal.CHOSEN: BH padj < 0.05 per sample, same |delta| and read filters).
   ir / dog  log2((mean depth + 0.1) / (gene CPM + 0.1)) per intron / downstream region; call
             delta >= 1, z >= 3 (SD = max(1.4826 MAD, 0.25)), carrier mean depth >= 1.
   expr      log2(CPM + 1) of genes with median count >= 10; per sample, mean + top k PCs (n/5 in [5, 20])
@@ -28,6 +30,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy import stats
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import h14_jcal as jc  # noqa: E402
 
 BINS = [0, 5, 10, 30, 100, 300]
 PRIMARY = {"PE_DONOR": "pe", "PE_ACCEPTOR": "pe", "PE_HOM": "pe", "EXON_SKIP": "junction",
@@ -126,23 +131,12 @@ def load_matrix(samples, path_of, cols, key_cols):
 
 
 def junction_calls(align, samples):
-    df = load_matrix(samples, lambda s: align / f"{s}.fraser.tsv", ["n_split", "total_denom", "jaccard"],
-                     ["chrom", "donor_0b", "acceptor_0b"])
-    df["a"] = df[["donor_0b", "acceptor_0b"]].min(axis=1)
-    df["b"] = df[["donor_0b", "acceptor_0b"]].max(axis=1)
-    keep = df.groupby(["chrom", "a", "b"]).n_split.transform("max") >= 3
-    df = df[keep]
-    jac = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="jaccard", aggfunc="max")
-    nsp = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="n_split", aggfunc="max")
-    den = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="total_denom", aggfunc="max")
-    jac = jac.reindex(columns=range(len(samples)))
-    x = jac.fillna(0).to_numpy()
-    n = nsp.reindex(index=jac.index, columns=jac.columns).fillna(0).to_numpy()
-    dn = den.reindex(index=jac.index, columns=jac.columns).fillna(0).to_numpy()
-    delta, z = robust_z(x, 0.05)
-    call = (np.abs(delta) >= 0.1) & (np.abs(z) >= 3) & np.where(delta > 0, n >= 3, dn >= 10)
-    r, c = np.nonzero(call)
-    return {(samples[j], *jac.index[i]) for i, j in zip(r, c)}
+    """Beta-binomial junction caller chosen in H14 (`h14_jcal.CHOSEN`); replaces the SD-floor robust z."""
+    present = [s for s in samples if (align / f"{s}.fraser.tsv").exists()]
+    cells, junctions, _ = jc.cohort_cells([align / f"{s}.fraser.tsv" for s in present], threads=4)
+    call = cells[jc.call_mask(cells, jc.CHOSEN).to_numpy()]
+    j = junctions.iloc[call.jid.to_numpy()]
+    return set(zip([present[i] for i in call.si], j.chrom, j.a.tolist(), j.b.tolist()))
 
 
 def coverage_calls(align, samples, suffix, cpm):

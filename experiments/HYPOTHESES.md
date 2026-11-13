@@ -292,3 +292,15 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   SB_SCRIPTS=$S $S/simbench.sh submit <plat> <sim>      # sim -> norm -> align x aligners -> score, realism
   SB_SCRIPTS=$S $S/simbench.sh table
   ```
+
+## `H14` — Junction-Outlier Caller Threshold: SD Floor Grid vs Beta-Binomial (pre-registered 2026-11-13, before any H14 run)
+
+- **Hypothesis:** the H7c junction caller's SD floor 0.05 at z >= 3 makes the effective minimum ΔJ 0.15 (documented 0.10) for junctions absent in controls; a lower floor or a beta-binomial test recovers events with truth J 0.10-0.15 without unacceptable false calls on simulated controls and on Geuvadis/MAGE (rare-variant enrichment as accuracy proxy).
+- **Design, settings, metrics, gates and decision rule:** pre-registered in full in `results/H14_junction_threshold.md` §1 (floor {0.01, 0.02, 0.033, 0.05} x z {2.5, 3, 4} x up-call reads {3, 5}; beta-binomial α {0.05, 0.1} x reads {3, 5}; new 40-sample `jcal` simulation with 96 junction events; H11/H7c/H7b re-scored; Geuvadis 464 + MAGE 779 runs with 1000G 30x rare variants).
+- **Verification Command (slurm-hpc):**
+  ```bash
+  python3 -I scripts/cluster/h14_jcal.py                                   # selftest of the threshold logic
+  sbatch --array=1-<n> scripts/cluster/h14_sim.sh <list: setup align out> <code dir>
+  sbatch --array=1-22 scripts/cluster/h14_fetch_1kgp.sh <out> <individuals.txt> <genes_merged.bed>
+  python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
+  ```
