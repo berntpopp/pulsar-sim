@@ -160,7 +160,7 @@ pub fn build_pre_mrna_window(
         start_0b: start,
         end_0b: start + win,
     }];
-    pre.tx.event_kind = SpliceEventKind::IntronRetention;
+    pre.tx.event_kind = SpliceEventKind::PreMrna;
     pre.tx.is_annotated = false;
     pre
 }
