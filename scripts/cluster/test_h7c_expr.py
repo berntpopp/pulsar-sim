@@ -59,10 +59,13 @@ def parity():
     """Same calls as PULSAR `pulsar outrider` (its test reads the same fixture and expected calls)."""
     fx = Path(__file__).resolve().parents[2] / "fixtures" / "outrider_parity"
     counts = pd.read_csv(f"{fx}.counts.tsv", sep="\t", index_col=0)
-    want = {tuple(r) for r in pd.read_csv(f"{fx}.calls.tsv", sep="\t").itertuples(index=False)}
-    got, _ = H.expr_calls(counts, list(counts.columns))
+    ref = pd.read_csv(f"{fx}.calls.tsv", sep="\t")
+    want = {(r.sample, r.gene_id) for r in ref.itertuples() if r.padj < 0.05}
+    bad = []
+    got, _ = H.expr_calls(counts, list(counts.columns), aberrant_out=bad)
     assert set(got) == want, (sorted(got), sorted(want))
-    print(f"ok: parity fixture, {len(want)} calls")
+    assert bad == list(pd.read_csv(f"{fx}.aberrant.tsv", sep="\t")["sample"]), bad
+    print(f"ok: parity fixture, {len(want)} calls, aberrant {bad}")
 
 
 if __name__ == "__main__":

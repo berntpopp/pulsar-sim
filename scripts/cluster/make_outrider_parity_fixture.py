@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write the cross-implementation fixture for the expression-outlier caller (h7c_events.py vs PULSAR
-`pulsar outrider`): NB counts, 1,500 genes x 16 samples, 3 latent factors, 8 injected 10x outliers.
+`pulsar outrider`): NB counts, 1,500 genes x 16 samples, 3 latent factors, 8 injected 10x outliers, and one aberrant
+sample (S15: every gene x LogNormal(0, 1), a failed library).
 
     python3 -I scripts/cluster/make_outrider_parity_fixture.py fixtures/outrider_parity
 """
@@ -25,13 +26,22 @@ def main():
     hits = [(int(s), int(gene)) for s, gene in zip(rng.integers(0, n, 8), rng.choice(g, 8, replace=False))]
     for k, (s, gene) in enumerate(hits):
         lam[gene, s] *= 10.0 if k % 2 == 0 else 0.1
+    lam[:, n - 1] *= np.exp(rng.normal(0, 1.0, g))  # aberrant sample
     samples = [f"S{i:02d}" for i in range(n)]
     counts = pd.DataFrame(rng.poisson(lam), index=[f"G{i:04d}" for i in range(g)], columns=samples)
     counts.index.name = "gene_id"
     counts.to_csv(f"{out}.counts.tsv", sep="\t")
-    calls, _ = H.expr_calls(counts, samples)
-    pd.DataFrame(sorted(calls), columns=["sample", "gene_id"]).to_csv(f"{out}.calls.tsv", sep="\t", index=False)
-    print(f"{len(calls)} calls; injected {sorted((samples[s], f'G{x:04d}') for s, x in hits)}")
+    bad = []
+    calls, _ = H.expr_calls(counts, samples, aberrant_out=bad)
+    pd.DataFrame({"sample": bad}).to_csv(f"{out}.aberrant.tsv", sep="\t", index=False)
+    # Reference p-values differ slightly between implementations (df fit, power iteration), so the
+    # parity test needs margins: every pair with padj < 0.2 is listed with its padj.
+    keep = [x for x in samples if x not in bad]
+    genes, _, p = H.expr_test(counts[keep])
+    near = H.bh_calls(genes, p, keep, fdr=0.2)
+    rows = sorted((s_, g_, near[(s_, g_)]) for s_, g_ in near)
+    pd.DataFrame(rows, columns=["sample", "gene_id", "padj"]).to_csv(f"{out}.calls.tsv", sep="\t", index=False)
+    print(f"{len(calls)} calls; aberrant {bad}; injected {sorted((samples[s], f'G{x:04d}') for s, x in hits)}")
 
 
 if __name__ == "__main__":
