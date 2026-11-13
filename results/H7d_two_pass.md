@@ -116,8 +116,93 @@ Novel-junction fragments on the case events (`h7c_count.py`, cases pooled):
   - It costs 1.4–1.85x the wall time. That is on par with STAR 2-pass, still with 35% less RSS.
   - Use it for low-depth targeted junction quantification, where read counts per novel junction matter more than run time.
 - **Not built: the selective 1.05-pass.** Its ceiling is the gain above.
-- **Next lever for recall:** let known (annotated or learned) junctions accept 3–4 bp overhangs. STAR uses 3 bp for database junctions. This would address 19 of the 26 remaining H7b misses. It needs a guard against chance matches, such as an exact overhang and the learned penalty. It touches the rescue code, so coordinate it with the long-read work.
+- **Next lever for recall (done in Follow-up 2):** let known (annotated or learned) junctions accept 3–4 bp overhangs. STAR uses 3 bp for database junctions. This would address 19 of the 26 remaining H7b misses. It needs a guard against chance matches, such as an exact overhang and the learned penalty. It touches the rescue code, so coordinate it with the long-read work.
 - **Junction filtering when learning** (STAR `outSJfilter*` per motif, Portcullis, 2passtools): not changed here. Learning is not where the false junctions come from. Two-pass adds only 27, and the BAM-counted false junctions on the 5 samples are identical between arms. A stricter non-canonical rule, such as STAR's 30-bp overhang, would hit the variant-created TT-AG / CT-AG donors that H7b is about. Test it on its own.
+
+## Follow-up 1 — PE250 panic and `--out-qc` for reads > 192 bp (PULSAR v0.18.1, `main` `0c0b7a1`)
+
+- **Panic** (`aligner_verify.rs:115`, 8 of 16 H11 PE250 samples, CASE_01 among them):
+  - Trigger: one pair in 10M in CTRL_04, `CTRL_04:R9726234`. It was found with a diagnostic build that wrapped each pair in `catch_unwind`.
+  - Its first 192-bp tile is rescued onto an annotated junction with a 10-bp deletion already inside span 0. The splice-indel bridge assumes that span is ungapped, puts the junction at read position 197 of a 192-bp tile, and indexes past the 3-word error bitplane.
+  - On reads ≤ 191 bp the same mistake lands harmlessly on padding.
+  - Fix: `best_range_indel_split` rejects a range past the read's bitplanes. The guard cannot fire on reads ≤ 182 bp.
+  - A stricter fix (no bridge on any mate with an indel) changed ordinary 2x150 output and was dropped. The off-by-indel bridge position remains as a harmless `ponytail` note.
+  - Regression test: the minimised trigger, one 250-bp read on a 600-bp GRCh38 chr1 window with its GENCODE transcript.
+- **`--out-qc`:** QC now reads the mate's ASCII sequence when its packed read is empty (> 192 bp), and keeps 256 cycles. The pulsar-analyses chain therefore runs on 2x250.
+- **Checks:**
+  - H7b CASE_01 (2x150, 11.4M fragments) BAM records are byte-identical to v0.18.0 at 16 and at 7 threads (`3b22d856…`).
+  - All 16 H11 PE250 samples complete with QC on.
+
+H11 PE250 with v0.18.1. Per-sample metrics (n=16): annotated recall 0.9888 / 0.9871, precision 0.9964, split Pearson 0.9799, gene Pearson 0.9692.
+
+| | PULSAR v0.18.1 | STAR 2-pass | STAR 1-pass | HISAT2 | HISAT2 2-pass |
+|---|---|---|---|---|---|
+| mapping F1 CASE_01 / CTRL_01 | 0.9819 / 0.9810 | 0.9865 / 0.9860 | 0.9868 / 0.9864 | 0.9836 / 0.9830 | 0.9835 / 0.9829 |
+| exact junction F1 CASE_01 | 0.9880 | 0.9904 | 0.9917 | 0.9866 | 0.9867 |
+| novel-junction fragments (of 1292) | 1070 | 1108 | 1069 | 1116 | 1116 |
+| A5SS / A3SS / exon skip | 8 / 119 / 46 | 58 / 123 / 46 | 56 / 120 / 46 | 58 / 124 / 46 | 58 / 124 / 46 |
+| PE acceptor / donor / homozygous | 282 / 68 / 533 | 285 / 70 / 507 | 272 / 65 / 492 | 297 / 76 / 496 | 297 / 76 / 496 |
+| chimera | 14 | 19 | 18 | 19 | 19 |
+
+- **Event recall:** 6 of 12 case events are found by the H7c methods (A3SS, IR, DoG, 3 pseudoexons; the screen's 3 calls are all true). That compares with 0 of 11 when PE250 could not run.
+- **Where PULSAR still trails:** mapping F1 (−0.5 points vs STAR), A5SS (the known snap-to-annotated-donor defect) and chimeras.
+
+## Follow-up 2 — 3–4 bp overhangs on learned junctions (PULSAR `feat/known-junction-short-overhang` `64c655b`, off v0.18.1)
+
+- **Where the floor bites:** annotated junctions already take any overhang, because reads on annotated transcripts align through the spliced transcript windows. The 5-bp floor therefore applied only to *learned* junctions, the pseudoexon case.
+- **The change:** the known-site rescue (GTF + learned tables) now takes overhangs from 3 bp (STAR's `alignSJDBoverhangMin` idea), under three conditions:
+  - the overhang reaches the read end;
+  - it matches exactly;
+  - the unspliced read has ≥ 1 mismatch there, so an intronic tail that matches the exon by chance stays unspliced (tested).
+- **Learned penalty:** an exact short overhang on a learned junction pays one point less (0 canonical, 1 non-canonical). Without the discount it tied with the 1-point soft clip it replaces, and the clip won.
+- **Why ≥ 1 mismatch, not ≥ 2:** CASE_03:R8003915 / R9459871 end the exon in `AG` like the intron's acceptor `AG`. So 2 of the 4 overhang bases match the intron and only 1 mismatches.
+- **Files touched:** `aligner_rescue.rs` (only the known-site loops of `rescue_{right,left}_overhang`), `junction_learn.rs`, and `tests/it/short_overhang.rs`. `fix/sr-event-screen` also edits `rescue_{right,left}_overhang` (after the de novo calls) and the visibility of a few helpers in `aligner_rescue.rs`. The lines are adjacent but do not overlap.
+
+Iterations on the 4 H7b cases (one-pass; pseudoexon fragments of 348; v0.18.0: 313):
+
+| step | fragments |
+|---|---|
+| 3-bp floor + exact + ≥ 2 unspliced mismatches | 315 |
+| + learned short overhang pays penalty − 1 | 317 |
+| + ≥ 1 unspliced mismatch (final) | **319** (6 misses fixed, 0 lost) |
+
+The remaining 21 missed rows break down as follows:
+- 12 have 1–2 bp overhangs, which are out of reach; STAR misses most of these too.
+- 4 have 5–7 bp overhangs with mismatches or a one-end match.
+- 5 rows (4 fragments) have the mate placed elsewhere, including the one remaining 4-bp case.
+
+Full confirmation, compared with v0.18.0 one-pass (no two-pass):
+
+| | v0.18.0 | short overhang |
+|---|---|---|
+| **H7b** pseudoexon fragments /348 | 313 | **319** |
+| H7b annotated recall (median / min, 24) | 0.9845 / 0.9806 | 0.9845 / 0.9806 |
+| H7b junction precision | 0.9957 / 0.9951 | 0.9957 / 0.9951 |
+| H7b false junctions ≥ 3, 24 samples (all / nc) | 1391 / 556 | 1388 / 557 |
+| H7b split / gene Pearson | 0.9771 / 0.9577 | 0.9771 / 0.9577 |
+| H7b mapping F1 CASE_01 / CTRL_01 | 0.98696 / 0.98618 | 0.98699 / 0.98621 |
+| H7b deep-intronic screen | 4/4, precision 1.0 | 4/4, precision 1.0 |
+| **SE100** novel-junction fragments /229 | 182 | **189** |
+| SE100 annotated recall / precision (median) | 0.9608 / 0.9927 | 0.9608 / 0.9927 |
+| SE100 read junction recall CASE_01 | 0.9656 | 0.9659 |
+| **PE100u** novel-junction fragments /475 | 384 | **398** |
+| PE100u annotated recall / precision (median) | 0.9766 / 0.9938 | 0.9767 / 0.9939 |
+| PE100u read junction recall CASE_01 | 0.9685 | 0.9688 |
+| events found (SE100, PE100u) | unchanged | unchanged |
+
+Per-kind gains:
+- SE100: A3SS +1, PE acceptor +3, homozygous PE +3.
+- PE100u: A3SS +3, PE acceptor +4, homozygous PE +7.
+
+For reference, on the same reads:
+
+| | H7b /348 | SE100 /229 | PE100u /475 |
+|---|---|---|---|
+| PULSAR two-pass | 314 | 190 | 394 |
+| STAR 2-pass | 301 | 190 | 389 |
+| HISAT2 | 292 | 198 | 431 |
+
+**Verdict:** worth merging. The short-overhang rule gains more than two-pass (+6 vs +1 on H7b, +14 vs +10 on PE100u), costs no run time, and leaves false junctions and every global metric unchanged. Jobs: H7b `31153059` / `31153157`; H11 `31153062` / `31153064`.
 
 ## Literature context (provided by the coordinator; not re-checked here)
 
