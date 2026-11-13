@@ -40,6 +40,8 @@ pub enum EventKind {
     ReadthroughDog,
     /// Readthrough chimera into the next same-strand gene (`fraction`, `downstream_gene`).
     ReadthroughChimera,
+    /// NMD-triggering cassette exon (`exon` or `start`/`end`, `psi`, `nmd_escape`, `pos?`).
+    PoisonExon,
 }
 
 impl EventKind {
@@ -57,6 +59,7 @@ impl EventKind {
             Self::Monoallelic => "monoallelic",
             Self::ReadthroughDog => "readthrough_dog",
             Self::ReadthroughChimera => "readthrough_chimera",
+            Self::PoisonExon => "poison_exon",
         }
     }
 }
@@ -84,7 +87,7 @@ pub struct EventSpec {
     pub gene: Option<String>,
     /// Target transcript id.
     pub tx: Option<String>,
-    /// Cassette exon number (`exon_skip`).
+    /// Cassette exon number (`exon_skip`, `poison_exon`).
     pub exon: Option<usize>,
     /// Intron number (`intron_retention`, `alt_ss`).
     pub intron: Option<usize>,

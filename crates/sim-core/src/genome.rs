@@ -74,6 +74,8 @@ pub enum SpliceEventKind {
     CrypticPseudoexon,
     /// Unspliced downstream-of-gene (`DoG`) readthrough transcription past the TES.
     DownstreamOfGene,
+    /// Poison exon included (NMD target when it creates a PTC), `poison_exon` events.
+    PoisonExon,
     /// Spliced readthrough chimera joining two adjacent same-strand genes.
     ReadthroughChimera,
     /// Per-molecule splicing noise (shifted site or skipped exon), not a biological event.
@@ -97,6 +99,7 @@ impl SpliceEventKind {
             Self::MicroExon => "micro_exon",
             Self::CrypticPseudoexon => "cryptic_pseudoexon",
             Self::DownstreamOfGene => "dog",
+            Self::PoisonExon => "poison_exon",
             Self::ReadthroughChimera => "readthrough_chimera",
             Self::SplicingNoise => "splicing_noise",
             Self::PreMrna => "pre_mrna",

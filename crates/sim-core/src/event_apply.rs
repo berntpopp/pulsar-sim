@@ -14,6 +14,7 @@ use crate::events::{AltSite, DogTruth, EventKind, EventOutcome, EventSpec, Event
 use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{AllelicRegime, PhasedVariant};
 use crate::math::{f64_to_usize, sample_beta, sample_lognormal};
+use crate::poison_exon::poison_exon_event;
 use crate::pseudoexon_sites::{place_pseudoexon, pseudoexon_interval, snap_note};
 
 /// Map version-less gene ids (`ENSG00000075624`) to the annotation's versioned ids
@@ -64,12 +65,13 @@ pub fn apply_events(
             }
             EventKind::ReadthroughDog => dog_event(cfg, spec, reference, &mut out)?,
             EventKind::ReadthroughChimera => chimera_event(spec, reference, &mut out)?,
+            EventKind::PoisonExon => poison_exon_event(cfg, spec, reference, &mut out)?,
         }
     }
     Ok(out)
 }
 
-fn base_row(
+pub(crate) fn base_row(
     spec: &EventSpec,
     tx: &Transcript,
     feature: (usize, usize),
@@ -120,7 +122,7 @@ fn rng_for(cfg: &SimConfig, spec: &EventSpec) -> ChaCha8Rng {
     ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "event", &spec.id, 0))
 }
 
-fn alt_base(spec: &EventSpec) -> Result<Option<u8>, SimError> {
+pub(crate) fn alt_base(spec: &EventSpec) -> Result<Option<u8>, SimError> {
     match spec.alt.as_deref().map(str::as_bytes) {
         None => Ok(None),
         Some([b @ (b'A' | b'C' | b'G' | b'T')]) => Ok(Some(*b)),
@@ -128,7 +130,7 @@ fn alt_base(spec: &EventSpec) -> Result<Option<u8>, SimError> {
     }
 }
 
-fn chrom_seq<'a>(
+pub(crate) fn chrom_seq<'a>(
     reference: &'a ReferenceData,
     spec: &EventSpec,
     chrom: &str,
@@ -138,7 +140,7 @@ fn chrom_seq<'a>(
         .ok_or_else(|| bad(spec, format!("chromosome '{chrom}' missing from reference")))
 }
 
-fn causal_snv(
+pub(crate) fn causal_snv(
     spec: &EventSpec,
     chrom: &str,
     pos_0b: usize,
