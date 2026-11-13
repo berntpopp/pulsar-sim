@@ -142,6 +142,74 @@ Added arm `mle1_a{α}_m{m}`: identical to `mle` but μ and ρ from all reference
 largest |J − median| (leave-one-out for the strongest candidate). The Amendment 2 adoption rule is applied to the
 best of the `mle` and `mle1` settings. The moment arm is left as run.
 
+### Amendment 4 (2026-11-13, before any matched-budget, ablation or subsample number) — caller choice for the PULSAR CLI
+Question: which caller should PULSAR's CLI splice screen use? §2.1-2.7 compared callers at very different call
+volumes, and real-data RR / replication rise mechanically with strictness, so the comparison is redone at matched
+operating points, the Rust screen's simulated sensitivity loss is located by ablation, and cohort-size dependence is
+measured. Outputs under `$SCR/jcal/out3/`; code `scripts/cluster/h14_matched.py` + `scripts/cluster/h14_rust_ablate/`.
+
+**Callers (scores).** `bb` = moment BB p (`bb_a0.05_m3`), `mle1` = `p_mle1` (`mle1_a0.05_m3`), `rust` = PULSAR screen
+(`pulsar_core::splicing_cohort`, integration/v0.19 e9d5372, byte-identical to the 4ce17be arm) two-sided p. The Rust
+code is vendored into `h14_rust_ablate` with switches; with all switches at default it must reproduce `h14-rust-arm`'s
+calls exactly (checked on jcal and Geuvadis before any other number is read).
+
+**Common tested-cell universe U** (per cohort): the Python candidate cells — junction with `n_split >= 3` in some sample,
+`|J − median J| >= 0.1` (median over the reference samples), up-cells `n_split >= 3`, down-cells denominator `>= 10`.
+Every caller ranks U by its own p; a U cell a caller does not test or does not emit (Rust: denominator < 10, or
+p above the emission cut 0.1 simulated / 0.01 real) gets p = 1 and ranks last (ties broken by |ΔJ|, then input
+order). Rust cells are matched to U by (sample, chrom, min/max of the two sites); strands collapse to the smaller p.
+Rust is run on exactly the samples Python uses as its reference: simulated cohorts all samples; Geuvadis the 464
+primary runs; MAGE the 731 primary runs, plus two "swap" cohorts in which each of the 24 triplicated individuals'
+primary run is replaced by its 2nd (3rd) run, so every MAGE run has a Rust p from a cohort that contains it once
+(Python scores extra runs against the primary reference; the difference is one of 731 samples).
+
+**Simulated metrics** (jcal; holdout = H11 fix sets f_se100, f_pe100u, f2_se100 + H7c `align_v0180`; H7b): rank U
+globally per cohort; at matched **false calls per control F ∈ {1, 2, 5, 10, 20}** (largest p cut with mean false
+calls per control <= F; false = not truth-associated, as §1) report event recall (junction kinds, truth J >= 0.1, and J
+[0.10, 0.15)); holdout recall is summed over its cohorts, each at its own cut. AP over U (positives as §1). Primary
+simulated number: **pooled recall J >= 0.1 at F = 5** (jcal + holdout).
+
+**Real metrics** (Geuvadis 464 + MAGE 779, rare-variant tables of §2.2): budgets **top K per run, K ∈ {5, 10, 20, 50}**,
+and **matched total calls**: global top-T per study with T = the Rust default's and T = mle1's default call count in
+that study. Per budget: MH RR ±20 bp / ±2 bp / dbscSNV-high with 200-resample bootstrap CIs over individuals (seed
+14), plus the paired-bootstrap ratio RR(caller)/RR(mle1) on the same resamples; cross-study (93 individuals) and
+MAGE-replicate (24 individuals) replication vs the other-individual null; for global top-T, calls per run (median,
+p99) and flagged runs (> Q3 + 3 IQR). Primary real number: **RR ±20 bp at top 10 per run** and the cross-study
+replication excess (observed − null) at top 10.
+
+**Ablation (one switch at a time from the Rust default; all on U, same metrics):** `q0` / `q2` (confounder rank cap 0,
+2; default 4); `noloo` (μ and ρ from all cells except the junction's single most extreme cell, as mle1, instead of
+per-cell leave-target-out); `rhoM` (mle1's ρ: μ-fixed ML on a 48-point grid + parabola, no prior, ρ = coverage trend
+when < 3 kept cells have k > 0, logit shrinkage to the trend with weight S/(S+10), one ρ per junction; default:
+12-point grid with a log-normal prior at 0.01, estimated even when (nearly) all cells have k = 0); `cov3` (minimum
+denominator 3 instead of 10); `muP` (pooled μ = (Σk + 0.5)/(ΣN + 1) instead of the mean of per-sample J; only
+without a confounder basis); BH scope (global vs per sample; changes only default calls, not rankings). Reverse
+direction: `mle1R` = q0 + noloo + rhoM + cov3 + muP (the mle1 recipe inside the Rust code; must track Python mle1 —
+reported as a check) and `mle1R+basis` = the same with rank 4. **Verdict rule:** a single switch "explains the gap"
+if alone it recovers >= 50% of the mle1 − Rust difference in pooled simulated recall at F = 5, and its real top-10
+RR ±20 bp point estimate is >= 0.8x the Rust default's. If none does, the two best switches are combined and
+reported. Leading hypothesis from reading the code (not from data): the default ρ estimator fits ρ by ML on
+junctions where nearly every reference cell has k = 0; there the beta-binomial likelihood rises with ρ (more mass
+at zero) and only the prior holds it, so novel-junction outliers get an inflated ρ and weak p. Alternatives named
+in advance: confounder basis absorbing the outlier in small cohorts, per-cell LOO, min denominator 10, global BH.
+
+**Cohort size:** draws of n ∈ {24, 40, 100} primary runs per study (5 draws per n, seeds 14-18). Individuals are
+drawn from the 93 sequenced in both studies, the same set in both (n = 100: those 93 + 7 others per study), so
+cross-study replication is measurable. Each draw is called from scratch (all draw samples are the reference) by bb,
+mle1, Rust default and any candidate fix, at each caller's default operating point and at top 10 per run. Reported
+per n: calls per run (median, p99), flagged runs, pooled MH RR ±20 bp (bootstrap over individuals), cross-study
+replication vs null. Plus jcal with controls subsampled to 14 and 6 (all 10 cases kept; 24 / 16 samples) for
+recall at F = 5. **Calibration holds at n** if default calls per run (median) <= 2x the full-cohort value and RR ±20
+bp at top 10 per run has a CI lower bound > 1 with point estimate >= 0.5x the full-cohort value. Minimum cohort
+size = the smallest n at which it holds in both studies.
+
+**Recommendation rule:** candidates are Rust default, Rust + the switch(es) the verdict names, mle1, mle1R+basis.
+Choose the highest pooled simulated recall J >= 0.1 at F = 5 among candidates whose real top-10 RR ±20 bp is >= 0.8x
+the best candidate's and whose cross-study replication excess at top 10 is >= 0.8x the best; ties (within 2 events)
+go to the smaller change to the Rust code. The default threshold (BH scope and α) is then the one whose real
+default calls per run are closest to top 10 per run without exceeding the simulated F = 5 cut. Not re-tuned per
+dataset: one setting for all cohorts.
+
 ## 2. Results
 
 Run 2026-11-13 on bih-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
