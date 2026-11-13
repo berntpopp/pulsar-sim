@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sim_core::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
@@ -35,7 +36,7 @@ pub use sam_bam::{
     write_sam_file,
 };
 pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv};
-pub use writer::RunWriter;
+pub use writer::{RunWriter, prehash_inputs};
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,13 +162,26 @@ pub(crate) fn stream_sample_to_dir(
     plan: &RunPlan,
     standalone: bool,
 ) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
-    let mut writer = RunWriter::create(cfg, &plan.reference)?;
-    let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
-    let digests = writer.finish()?;
+    let (streamed, copied) = std::thread::scope(|s| {
+        // The reference copy does not depend on the reads: write it while they stream.
+        let copy =
+            standalone.then(|| s.spawn(|| write_reference_files(&cfg.out_dir, &plan.reference)));
+        let streamed = RunWriter::create(cfg, &plan.reference).and_then(|mut writer| {
+            let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
+            Ok((tally, writer.finish()?))
+        });
+        let copied = copy.map_or(Ok(()), |h| {
+            h.join().unwrap_or_else(|_| {
+                Err(SimError::InvalidInput(String::from(
+                    "reference writer thread panicked",
+                )))
+            })
+        });
+        (streamed, copied)
+    });
+    let (tally, digests) = streamed?;
+    copied?;
     let truth = finalize_truth(cfg, plan, &tally);
-    if standalone {
-        write_reference_files(&cfg.out_dir, &plan.reference)?;
-    }
     let de = standalone.then_some(plan.de_truth.as_slice());
     write_tables(cfg, &plan.variants, &truth, de)?;
     let manifest = write_sidecars(cfg, digests, tally.alignments)?;
@@ -198,6 +212,8 @@ pub(crate) fn write_reference_files(
     write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)
 }
 
+type TableJob<'a> = Box<dyn Fn() -> Result<(), SimError> + Send + Sync + 'a>;
+
 fn write_tables(
     cfg: &SimConfig,
     variants: &[PhasedVariant],
@@ -206,18 +222,20 @@ fn write_tables(
 ) -> Result<(), SimError> {
     let out_dir = &cfg.out_dir;
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-    write_vcf_file(out_dir.join("truth_variants.vcf"), &cfg.sample_id, variants)?;
-    write_editing_tsv(&out_dir.join("truth_editing.tsv"), &truth.editing_sites)?;
-    write_ase_tsv(&out_dir.join("truth_ase.tsv"), &truth.ase_truth)?;
-    write_asj_tsv(&out_dir.join("truth_asj.tsv"), &truth.asj_truth)?;
-    write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &truth.junction_truth)?;
-    write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &truth.outlier_truth)?;
-    write_events_tsv(&out_dir.join("truth_events.tsv"), &truth.event_truth)?;
-    write_dog_tsv(&out_dir.join("truth_dog.tsv"), &truth.dog_truth)?;
-    match de {
-        Some(rows) => write_de_tsv(&out_dir.join("truth_de.tsv"), rows),
-        None => Ok(()),
-    }
+    let p = |name: &str| out_dir.join(name);
+    // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
+    let jobs: [TableJob<'_>; 9] = [
+        Box::new(|| write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants)),
+        Box::new(|| write_editing_tsv(&p("truth_editing.tsv"), &truth.editing_sites)),
+        Box::new(|| write_ase_tsv(&p("truth_ase.tsv"), &truth.ase_truth)),
+        Box::new(|| write_asj_tsv(&p("truth_asj.tsv"), &truth.asj_truth)),
+        Box::new(|| write_junctions_tsv(&p("truth_junctions.tsv"), &truth.junction_truth)),
+        Box::new(|| write_outliers_tsv(&p("truth_outliers.tsv"), &truth.outlier_truth)),
+        Box::new(|| write_events_tsv(&p("truth_events.tsv"), &truth.event_truth)),
+        Box::new(|| write_dog_tsv(&p("truth_dog.tsv"), &truth.dog_truth)),
+        Box::new(|| de.map_or(Ok(()), |rows| write_de_tsv(&p("truth_de.tsv"), rows))),
+    ];
+    jobs.par_iter().try_for_each(|job| job())
 }
 
 fn write_sidecars(
