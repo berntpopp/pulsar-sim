@@ -14,7 +14,7 @@ SET=${1:?setup dir} MODE=${2:?mode} STRAND=${3:-reverse}
 SCR=$SCRATCH/users/$USER
 I=$SCR/competitor_bench/index
 T=${SLURM_CPUS_PER_TASK:-16}
-export PATH=$SCR/competitor_bench/env/bin:$PATH
+export PATH=${H7C_ENV:-$SCR/h7c/env}/bin:$PATH  # own env, same versions as H10
 s=$(awk -v i="${SLURM_ARRAY_TASK_ID:?array index}" 'NR == i + 1 {print $1}' "$SET/sim/cohort/samples.tsv")
 [[ $s == CTRL_01 || $s == CASE_* ]] || exit 0
 mkdir -p "$SET/cmp"

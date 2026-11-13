@@ -35,7 +35,7 @@ def main():
         print(f"| gene-count Pearson log1p | {med_min([c['genes']['pearson_log1p'] for c in cn])} |\n")
     alns = sorted(s.glob("*.alignment.json"))
     if alns:
-        print("| alignment | " + " | ".join(ALN) + " |\n|---" * (len(ALN) + 1) + "|")
+        print("| alignment | " + " | ".join(ALN) + " |\n" + "|---" * (len(ALN) + 1) + "|")
         for p in alns:
             a = load(p)
             print(f"| {p.name.replace('.alignment.json', '')} | " + " | ".join(f"{a.get(k, float('nan')):.4f}" for k in ALN) + " |")
@@ -57,7 +57,7 @@ def main():
         with open(cnt) as fh:
             r = list(csv.reader(fh, delimiter="\t"))
         tools = r[0][5:]
-        print("| kind (pooled novel-junction fragments) | truth | " + " | ".join(tools) + " |\n|---" * (len(tools) + 2) + "|")
+        print("| kind (pooled novel-junction fragments) | truth | " + " | ".join(tools) + " |\n" + "|---" * (len(tools) + 2) + "|")
         for x in r[1:]:
             if x[0] == "TOTAL":
                 t = int(x[4])

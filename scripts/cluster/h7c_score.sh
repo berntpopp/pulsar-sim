@@ -17,7 +17,7 @@ SCR=$SCRATCH/users/$USER
 SIM=${H7C_SIM:-$SCR/h7c/target_sim/release/pulsar-sim}
 ANALYSES=${H7C_ANALYSES:-$SCR/h7c/src/pulsar-analyses}  # master ca92ce6
 PY=$WORK/miniforge/envs/annotation/bin/python3
-export PATH=$SCR/competitor_bench/env/bin:$PATH  # samtools for h7c_count.py
+export PATH=${H7C_ENV:-$SCR/h7c/env}/bin:$PATH  # samtools for h7c_count.py (own env: STAR 2.7.11b, HISAT2 2.2.1, minimap2 2.31, samtools 1.23)
 D=$HOME/work/PULSAR/data/raw/h9_large
 A=$SET/align_$TAG S=$SET/scores_$TAG && mkdir -p "$S"
 samples=$(tail -n +2 "$SET/sim/cohort/samples.tsv" | cut -f1)
