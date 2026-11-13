@@ -8,7 +8,8 @@ use sim_core::{CohortDesign, SimConfig, extract_cigar_introns, plan_cohort, plan
 use crate::{read_sam_or_bam, simulate_cohort_to_dir};
 
 const DESIGN: &str = "samples = 4\ncases = 2\ndepth = 4000.0\nlatent_factors = 1\n\
-    expression_outlier_freq = 0.0\nsplicing_outlier_freq = 0.0\n\n\
+    expression_outlier_freq = 0.0\nsplicing_outlier_freq = 0.0\n\
+    dispersion_hv_frac = 0.0\ndispersion_scatter_sd = 0.5\n\n\
     [[sample_event]]\nsample = \"CASE_01\"\nid = \"PE1\"\nkind = \"pseudoexon\"\ngene = \"GENE5\"\n\
     haplotype = 1\npsi = 0.8\nnmd_escape = 0.3\n\n\
     [[sample_event]]\nsample = \"CASE_02\"\nid = \"PTC2\"\nkind = \"ptc_nmd\"\ngene = \"GENE3\"\n\

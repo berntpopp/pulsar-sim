@@ -16,8 +16,8 @@ use sim_core::{
 use sim_io::{
     io_err, load_cohort_design, load_config_file, load_events_file, load_external_reference,
     load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file, read_fastq_file,
-    read_primary_alignments, read_sam_or_bam, simulate_cohort_to_dir, simulate_to_dir,
-    write_profile_file, write_realism_outputs,
+    read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_to_dir,
+    simulate_to_dir, write_profile_file, write_realism_outputs,
 };
 use sim_score::{
     CallFormat, score_counts, score_from_paths, score_junction_counts, score_outliers,
@@ -69,7 +69,7 @@ fn usage_text() -> String {
          Usage:\n  \
            pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
-           pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
+           pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [--counts-only] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
            pulsar-sim score-outliers --truth <truth_*_outliers.tsv> --calls <tsv> [--format pulsar-fraser|outrider|generic] [--alpha <p>] [--out <json>]\n  \
@@ -239,6 +239,7 @@ fn parse_num<T: std::str::FromStr>(val: &str, flag: &str) -> Result<T, SimError>
 fn run_cohort(args: &[String]) -> Result<String, SimError> {
     let mut design = CohortDesign::default();
     let (mut samples, mut cases) = (None, None);
+    let counts_only = args.iter().any(|a| a == "--counts-only");
     let mut rest = Vec::new();
     let mut idx = 0usize;
     while idx < args.len() {
@@ -248,6 +249,10 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
             ("--design", Some(v)) => design = load_cohort_design(v)?,
             ("--samples", Some(v)) => samples = Some(parse_num(v, "--samples")?),
             ("--cases", Some(v)) => cases = Some(parse_num(v, "--cases")?),
+            ("--counts-only", _) => {
+                idx += 1;
+                continue;
+            }
             _ => {
                 rest.push(args[idx].clone());
                 idx += 1;
@@ -262,7 +267,11 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
     let cfg = parse_simulate_config(&rest)?;
     let mut plan = load_plan(&cfg)?;
     let cohort = plan_cohort(&cfg, &design, &plan.reference, load_tpm(&cfg)?.as_ref())?;
-    simulate_cohort_to_dir(&cfg, &mut plan, &cohort)?;
+    if counts_only {
+        simulate_cohort_counts_only(&cfg, &cohort)?;
+    } else {
+        simulate_cohort_to_dir(&cfg, &mut plan, &cohort)?;
+    }
     Ok(format!(
         "simulated cohort: {} samples ({} cases), {} expression + {} splicing outliers in {}",
         cohort.samples.len(),
