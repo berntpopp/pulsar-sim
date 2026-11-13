@@ -1,5 +1,6 @@
 //! `sim-core` — Pure, synchronous, zero-I/O RNA-seq simulation engine and invariant verifier.
 
+pub mod aligner_annotation;
 pub mod cigar;
 pub mod cohort;
 pub mod cohort_model;
@@ -19,6 +20,7 @@ pub mod library;
 pub mod long_read;
 pub mod math;
 pub mod molecules;
+mod poison_exon;
 pub mod profile;
 mod pseudoexon_sites;
 pub mod quality;
@@ -31,6 +33,7 @@ mod splice_noise;
 #[cfg(test)]
 mod event_tests;
 
+pub use aligner_annotation::{KnownSplicing, in_aligner_gtf, is_hidden};
 pub use cigar::{
     AlignmentMeta, CigarOp, ReadBaseStep, ReplayEdit, TruthAlignment, cigar_read_len,
     cigar_ref_span, compose_and_verify_alignment, extract_cigar_introns, format_cigar, parse_cigar,

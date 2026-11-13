@@ -79,7 +79,7 @@ pub fn simulate_cohort_to_dir(
 ) -> Result<(), SimError> {
     let root = cfg.out_dir.join("cohort");
     fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
-    write_reference_files(&root, &plan.reference)?;
+    write_reference_files(cfg, &root, &plan.reference)?;
     let n = cohort.samples.len();
     let mut real = Realised {
         counts: vec![vec![0; n]; cohort.genes.len()],

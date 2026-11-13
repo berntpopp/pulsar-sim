@@ -304,3 +304,27 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   sbatch --array=1-22 scripts/cluster/h14_fetch_1kgp.sh <out> <individuals.txt> <genes_merged.bed>
   python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
   ```
+
+## `H18` — Aligner Annotation That Is Not the Truth: Hidden Isoforms and Novelty Classes (pre-registered 2026-11-13, before any H18 run)
+
+- **Why:** until now every aligner got `transcripts.gtf`, the full simulated annotation including event isoforms (README Limits), so "novel" junction recall was only measurable with an external reduced GTF (H13b gap 5, SQANTI-SIM). `aligner_gtf_hide_fraction` (`--aligner-gtf-hide-fraction`) writes `aligner.gtf`: annotated isoforms minus a seeded fraction of multi-exon ones (Bernoulli per transcript id, so every cohort sample hides the same isoforms), never event-derived or unannotated isoforms. Truth: `truth_hidden_transcripts.tsv` and `truth_junction_novelty.tsv` (`annotated` / `novel_in_catalog` = both splice sites are sites of `aligner.gtf` introns / `novel_not_in_catalog`; coordinates, strand-agnostic). Default off: no new files, config TOML unchanged.
+- **Design:** `pulsar-sim` (`feat/aligner-gtf-poison`) `simulate`, GRCh38 + GENCODE v46, 2M pairs 2x150 (default `sr` model), `--aligner-gtf-hide-fraction 0.1`, seed 42. Every aligner gets only `aligner.gtf`: PULSAR `0c0b7a1` an index built on it, STAR 2.7.11b 2-pass with it as sjdb (`--sjdbOverhang 149`), HISAT2 2.2.1 a plain GRCh38 index plus its splice sites. Scored by `simbench_score.py` (H13 rules) against `aligner.gtf`, split by novelty class.
+- **Quantitative Gates:**
+  1. Default outputs byte-identical to `4a7bca7` (sha256 of every file of 4 synthetic runs: `simulate` sr / with events / `hifi`, `cohort` with a private event); with the option on, `--threads 1` and `--threads 4` byte-identical.
+  2. Realised hidden fraction of annotated multi-exon transcripts within 4 binomial SE of 0.1.
+  3. The scorer's classes (from `aligner.gtf` alone) equal `truth_junction_novelty.tsv` for 100% of truth junctions with reads.
+  4. At least 200 truth junctions with reads in each novel class (NIC, NNC), so per-class recall has SE <= 0.035.
+- **Reported, not gated:** novel read-junction recall, novel junction-set recall and false novel junctions per class and aligner (H13b gap 5 found STAR / HISAT2 ahead of PULSAR on recall, PULSAR ahead on false novel junctions).
+- **Verification Command (slurm-hpc):** `scripts/cluster/annot_bench.sh simA | normA | index <pulsar|star|hisat2> | align <a> | score <a>` (header of the script has the `sbatch` lines).
+
+## `H19` — Poison-Exon Event: Observed Ψ and Gene-Count Reduction on GRCh38 (pre-registered 2026-11-13, before any H19 run)
+
+- **Model:** `kind = "poison_exon"` splices the exon into every annotated isoform whose intron contains it, moving share `Ψ_h` of each onto an inclusion copy; a copy whose first in-frame stop (frame of the isoform's longest ATG ORF) is a new PTC > 55 nt upstream of its last exon junction survives NMD with `r` (`1` with `--nmd-inhibition`). Expected: observed Ψ = `Ψ r / (Ψ r + 1 − Ψ)`, gene molecules scale by `1 − Ψ (1 − r) m_h` (`m_h` = NMD-target share of the gene's isoform weight). Exons that create no NMD-eligible PTC in any isoform are rejected.
+- **Design:** preset `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, Ψ_H1 0.4, Ψ_H2 0.1, r 0.2) and a Ψ = 0 copy as baseline; GRCh38 + GENCODE v46, 4M pairs 2x150, SCN1A set to 2000 TPM on the H18 baseline draw, `--pre-mrna 0 --splice-noise 0` (pre-mRNA / noise molecules count toward the gene but not the event isoforms), seed 42. PULSAR `0c0b7a1` (full GENCODE v46 index) on both runs: `--out-fraser`, `--out-counts`.
+- **Quantitative Gates:**
+  1. Unit tests: Ψ / gene-scale arithmetic, PTC detection on both strands, rejection of in-frame / exonic exons, and a streamed two-gene run where observed share and gene-count ratio match the model (`cargo test`).
+  2. The preset applies (`nmd_targets >= 1`).
+  3. Observed share of SCN1A molecules from inclusion copies within the 99% binomial CI of `expected_obs_share`; per haplotype, Ψ among the target isoform families (copies / (copies + parents), `truth_reads.tsv`) within the 99% binomial CI of `psi_obs_h`.
+  4. Per haplotype, SCN1A molecules Ψ-run / baseline within the 99% CI (Poisson, log-ratio) of `gene_scale_h`.
+  5. PULSAR FRASER-style counts show the event: reads on each 20N junction within 10% of truth `read_count`, and 20N inclusion (mean of the two 20N junctions / (that + skip junction)) higher in the Ψ run than the baseline with non-overlapping 99% binomial CIs; PULSAR SCN1A gene-count ratio within the 99% CI of the truth ratio.
+- **Verification Command (slurm-hpc):** `scripts/cluster/annot_bench.sh simB 0|1`, `alignB 0|1`, then `python3 -I scripts/cluster/annot_poison_check.py $SCR/annot`.
