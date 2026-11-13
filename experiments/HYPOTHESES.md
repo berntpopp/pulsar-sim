@@ -304,3 +304,20 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   sbatch --array=1-22 scripts/cluster/h14_fetch_1kgp.sh <out> <individuals.txt> <genes_merged.bed>
   python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
   ```
+
+## `H17` — Gene Fusions: Chimeric Truth That Real Fusion Callers Recover (pre-registered 2026-11-13, before any H17 whole-genome run)
+
+- **Hypothesis:** `[[event]] kind = "fusion"` produces fusion reads whose per-segment truth records verify, whose panel coordinates match GENCODE v46, that established fusion callers detect like real fusions, and whose split-read / spanning-pair balance matches a real fusion-positive sample.
+- **Design:** GRCh38 + GENCODE v46 + HG002 phased VCF, seed 42. Panel A = the 16 two-gene fusions of the Seraseq Fusion RNA Mix v4 technical spreadsheet (MKT-00482; hg19 breakpoints lifted to GRCh38 with the UCSC chain) + BCR-ABL1 e14a2; panel B = 7 further known partner pairs with synthetic intra-exonic / intronic breakpoints (retained intronic sequence). `fraction = 0.5` of the carrier haplotype, haplotype alternating. Platforms: `sr` 2x150 (30 M pairs), `hifi` (2 M reads), `ont-cdna` (2 M reads). Callers (black boxes): STAR 2.7.11b chimeric mode + Arriba 2.5.1 (blacklist only, no known-fusion list), STAR-Fusion 1.15.1 (CTAT GRCh38 GENCODE v44 lib) for `sr`; CTAT-LR-Fusion for long reads; PULSAR v0.18.1 long-read split detector where its API exposes it. Scoring: `pulsar-sim score-fusions`, ±10 bp.
+- **Gates:**
+  1. *Truth integrity:* every whole-genome run completes (every segment of every fusion read passes the per-read invariant; a failure aborts the run), `samtools quickcheck` passes, truth scored against itself gives recall = precision = 1; default outputs byte-identical without fusion events (sha256 of all outputs, 5 configurations).
+  2. *Coordinates:* >= 15 of the 16 lifted Seraseq breakpoint pairs fall exactly on exon boundaries of a GENCODE v46 transcript of the named genes, and every coding fusion is computed `in-frame` from the GTF CDS.
+  3. *Detectability:* Arriba recall >= 0.8 on truth fusions with >= 3 junction reads (split + spanning) in `sr`; CTAT-LR-Fusion recall >= 0.8 on truth fusions with >= 3 split reads in `hifi`. Precision is reported, not gated (background ligation chimeras and caller false positives are not truth fusions).
+  4. *Realism:* the Arriba split-read / discordant-mate ratio of BCR-ABL1 on real K562 (SG-NEx `K562_Illumina_replicate4_run1`) and on a simulated K562-like sample (matched read length and insert size) agree within a factor of 2.
+- **Verification Command (bih-hpc):**
+  ```bash
+  python3 -I scripts/cluster/h17_panel.py <gencode.v46.gtf> <lifted.bed> > events.toml   # gate 2 table on stderr
+  sbatch scripts/cluster/h17_sim.sh <out> <mode> <reads> events.toml
+  sbatch scripts/cluster/h17_arriba.sh <sim_dir|real fastq pair> <out>
+  pulsar-sim score-fusions --truth <sim>/truth_fusions.tsv --calls <caller.tsv> --tolerance 10
+  ```
