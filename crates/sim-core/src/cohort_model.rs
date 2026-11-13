@@ -160,6 +160,11 @@ impl Default for CohortDesign {
     }
 }
 
+/// Largest confounder shift of one gene in one sample (natural log, 100-fold): the log-normal gene
+/// sensitivity has a tail (1 in ~10^5 genes x 30) that would otherwise give a single gene most of a
+/// library (a 16-sample H12 run drew a sample with ~45x its depth).
+pub const MAX_LATENT_SHIFT: f64 = 4.605_170_185_988_091;
+
 /// Count-model parameters fitted to real data (`scripts/fit_expression.py`).
 #[derive(Debug, Clone, Copy)]
 pub struct FittedParams {
@@ -379,7 +384,8 @@ impl CohortGene {
             .iter()
             .zip(&sample.latent)
             .map(|(w, h)| w * h)
-            .sum();
+            .sum::<f64>()
+            .clamp(-MAX_LATENT_SHIFT, MAX_LATENT_SHIFT);
         sample.library_size * self.q * (de + batch + latent).exp()
     }
 }
