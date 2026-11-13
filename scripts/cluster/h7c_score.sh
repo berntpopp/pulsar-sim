@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=h7c_score
 #SBATCH --partition=medium
-#SBATCH --cpus-per-task=8
+#SBATCH --cpus-per-task=4  # score-junction-counts needs up to ~20 GB per sample
 #SBATCH --mem=160G
 #SBATCH --time=12:00:00
 #SBATCH --output=%x.%j.log
@@ -47,7 +47,7 @@ if [[ $KIND == sr ]]; then
   [[ -s $O/outliers.tsv ]] || (cd "$ANALYSES" && "$PY" workflow/scripts/discover_deep_intronic.py --config "$O/config.yaml" \
     --align-dir "$A" --out-qc "$O/qc.tsv" --out-outliers "$O/outliers.tsv" --out-variants "$O/variants.tsv" \
     --out-report "$O/REPORT.md") >"$O/run.log" 2>&1 || echo "discover_deep_intronic.py failed (see $O/run.log)"
-  "$PY" -I "$HERE/h7c_events.py" "$SET" "$TAG" "$S/events" >/dev/null
+  "$PY" -I "$HERE/h7c_events.py" "$SET" "$TAG" "$S/events" >/dev/null || echo "h7c_events.py failed (missing sample outputs?)"
 fi
 "$PY" -I "$HERE/h7c_count.py" "$SET" "$A" >"$S/event_junction_reads.tsv"
 "$PY" -I "$HERE/h7c_summary.py" "$SET" "$TAG" >"$S/summary.md"
