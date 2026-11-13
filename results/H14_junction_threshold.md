@@ -210,6 +210,41 @@ go to the smaller change to the Rust code. The default threshold (BH scope and �
 default calls per run are closest to top 10 per run without exceeding the simulated F = 5 cut. Not re-tuned per
 dataset: one setting for all cohorts.
 
+**Amendment 4b (same day, after the coordinator relayed an adversarial design review, still before any number).**
+Folded in; where it conflicts with the text above, 4b governs.
+1. *Cohort-wide budgets:* besides top K per run, global top-T per study at T = r x (runs) for r ∈ {5, 10, 20} calls
+   per run, and T = Rust-default / mle1-default totals. Calls per run p99 and flagged runs are reported for every
+   cohort-wide budget and every default operating point. MAGE-replicate concordance is reported for Rust (swap cohorts).
+2. *Semi-synthetic injection (main sensitivity test):* real subsamples, N ∈ {24, 40, 100}: Geuvadis multi-lab, Geuvadis
+   single-lab (the largest lab; N ∈ {24, 40}), MAGE (random runs); 3 draws each (seeds 21-23). Into each draw, outliers
+   are injected by rewriting carriers' `fraser.tsv` rows (n_split; total_denom and jaccard recomputed for every row
+   sharing a modified site, `J = (n + 0.1) / (denom + 0.2)`): kinds **novel** (exon-skip junction joining the donor
+   of one observed intron to the acceptor of the next, absent in every sample of the draw; reads added), **up** and
+   **down** (reads moved between two observed junctions sharing a donor); target ΔJ ∈ {0.10, 0.15, 0.20, 0.30} measured
+   in the carrier against its own pre-injection J (novel: k >= 3); depth bins by the carrier's site denominator
+   [20, 60), [60, 200), [200, 2000); sites never reused within a draw. Per draw 72 single-carrier events, 24 with k = 2
+   and 24 with k = 3 carriers (same junction and reads in each carrier). Metrics: per-carrier recall (and all-carriers
+   recall for shared events) at matched cohort-wide call rates r ∈ {5, 10, 20} calls per run (global top-T over U of
+   the injected draw), by kind, ΔJ, depth, k; plus each caller's default-operating-point calls per run (median, p99).
+3. *Shared outliers / masking:* the k = 2-3 events test masking. Switch `mask` (for the mle1-style estimator in the Rust
+   code): drop the most extreme cell; then up to 2 more, one at a time, while the next most extreme cell has a
+   two-sided BB p < 1e-3 under μ, ρ (ML) fitted without the cells already dropped; μ and ρ exclude the masked cells
+   (and, with LOO, the target).
+4. *Confounder rank:* switch `qN` = N-adaptive cap `clamp(floor(N / 20) − 1, 0, 4)` (N 24 → 0, 40 → 1, 100+ → 4). Leakage
+   check: on the injected draws, Rust p with the basis fitted on the same draw before injection (`--basis-paths`) vs
+   after injection; leakage = injected cells whose p worsens > 10x with the post-injection basis.
+5. *Enrichment confounding:* RR ±20 bp additionally Mantel-Haenszel stratified by study x super-population x junction
+   depth decile (junction median denominator over the study). SpliceAI >= 0.5 as a proxy is not feasible at scale
+   (precomputed scores not openly redistributable; GeneFoundry lookups are single-variant) — not done. The 1000G
+   panel drops singletons (MAC >= 2); stated as a limitation.
+6. *Governing decision rule (pre-registered as relayed):* hybrid **H** = Rust default + `rhoM` + `mask` + `qN` (all else as
+   the Rust default). The PULSAR CLI switches from the Rust default to H if, on the injected real draws with N ∈ {24,
+   40} (pooled over studies, designs and draws, single and k = 2 events), the Rust default's per-carrier recall at the
+   matched cohort-wide rate r = 10 calls per run is more than 25% below mle1's (recall_Rust < 0.75 x recall_mle1),
+   **and** H keeps MAGE-draw p99 calls per run < 60 at its default operating point (BH FDR 0.1 global, |ΔJ| >= 0.1).
+   Otherwise the Rust default stays. The recommendation rule above is then only used to set H's or Rust's
+   threshold and to report; the minimum cohort size uses the calibration criterion above on the chosen caller.
+
 ## 2. Results
 
 Run 2026-11-13 on slurm-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
