@@ -5,7 +5,8 @@
 #SBATCH --mem=64G
 #SBATCH --time=24:00:00
 #SBATCH --output=%x.%j.log
-# H7c/H11: simulate one cohort (GRCh38 + GENCODE v46 + HG002, H7 NB design without case/control DE).
+# H7c/H11: simulate one cohort (GRCh38 + GENCODE v46 + HG002; GTEx-fitted NB count model (H12) without
+# case/control DE; H7c/H11 runs before H12 used latent_factors = 3, residuals = "t5", expression_outlier_z = 3).
 #
 #   sbatch h7c_sim.sh <setup_dir> <samples> <cases> <depth> <events.toml> [simulate flags...]
 set -euo pipefail
@@ -21,12 +22,9 @@ need_gb=$((N * DEPTH / 10000000 * 9 + 20))
 ((free_gb > need_gb + 1000)) || { echo "refusing: ${free_gb} GB free on $Q, need ${need_gb} + 1000 reserve" >&2; exit 4; }
 cat >"$SET/design.toml" <<EOF
 depth = $DEPTH
-latent_factors = 3
 batches = 2
-residuals = "t5"
 de_fraction = 0.0
 expression_outlier_freq = 1e-3
-expression_outlier_z = 3.0
 splicing_outlier_freq = 1e-3
 EOF
 cat "$EVENTS" >>"$SET/design.toml"

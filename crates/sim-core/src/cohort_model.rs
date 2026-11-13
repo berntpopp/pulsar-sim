@@ -1,10 +1,14 @@
 //! Cohort count model: per-sample expected molecules `lambda_gi` realised by the read sampler.
 //!
-//! `log mu_gi = log s_i + log q_g + x_i beta_g + gamma_{g,batch(i)} + W_g . h_i`
+//! `log mu_gi = log s_i + log q_g + x_i beta_g + gamma_{g,batch(i)} + delta_g female_i + c_g W_g . h_i`
 //! (`DESeq2` / `ComBat-seq` / RUV-style generative model, papers only). `lambda_gi ~ mu_gi Gamma(1/alpha_g,
-//! alpha_g)` with `alpha_g = (a0 + a1 / mu_g) exp(N(0, sd^2))`; the multinomial molecule draw of the
-//! streaming engine then supplies the Poisson layer, so realised counts are `NB(mu_gi, alpha_g)`.
-//! `residuals = "t5"` swaps the Gamma for a Student-t5 log-scale residual of equal variance.
+//! alpha_g)` with `alpha_g = (a0 + a1 / mu_g^p) exp(N(0, sd^2) + hv_shift Bernoulli(hv_frac))`; the
+//! multinomial molecule draw of the streaming engine then supplies the Poisson layer, so realised counts
+//! are `NB(mu_gi, alpha_g)`. Latent loadings `W_gk ~ N(0, (latent_sd decay^(k-1))^2)`, gene
+//! sensitivity `c_g ~ LogNormal(0, latent_gene_sdlog^2)` (confounders hit some genes much harder).
+//! Defaults are fitted to `GTEx` v8 EBV-transformed lymphocytes (`scripts/fit_expression.py`,
+//! `results/H12_expression_model.md`). `residuals = "t5"` (stress test only) swaps the Gamma for a
+//! Student-t5 log-scale residual of equal variance, redrawn (not clipped) outside `|t| <= 8`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -20,7 +24,9 @@ use crate::expression::{
     sample_de_log2_fc,
 };
 use crate::genome::ReferenceData;
-use crate::math::{f64_to_usize, sample_gamma, sample_normal, sample_std_normal, usize_to_f64};
+use crate::math::{
+    f64_to_usize, sample_gamma, sample_normal, sample_poisson, sample_std_normal, usize_to_f64,
+};
 
 pub use crate::cohort_outliers::ExpressionOutlier;
 
@@ -31,7 +37,8 @@ pub enum Residuals {
     /// Gamma (-> Negative Binomial after Poisson sampling).
     #[default]
     Nb,
-    /// Student-t (5 df) on the log scale, clamped at `|t| <= 8`, variance-matched to `alpha`.
+    /// Stress test: Student-t (5 df) on the log scale, truncated to `|t| <= 8` by redrawing,
+    /// variance-matched to `alpha`.
     T5,
 }
 
@@ -53,22 +60,37 @@ pub struct CohortDesign {
     pub batch_sd: f64,
     /// Number of latent confounders `q` (`h_i ~ N(0, I_q)`).
     pub latent_factors: usize,
-    /// SD of loadings `W_g`.
+    /// SD of the first factor's loadings `W_g1`.
     pub latent_sd: f64,
+    /// Ratio of successive factors' loading SDs (`W_gk` SD = `latent_sd * latent_decay^(k-1)`).
+    pub latent_decay: f64,
+    /// Log SD of the per-gene confounder sensitivity `c_g` (`0` = all genes alike).
+    pub latent_gene_sdlog: f64,
+    /// SD of per-gene female-vs-male shifts `delta_g` (natural log; sex drawn 50/50 per sample).
+    pub sex_sd: f64,
     /// Asymptotic dispersion `a0`.
     pub dispersion_a0: f64,
-    /// Extra-Poisson dispersion `a1` (`alpha = a0 + a1 / mu`).
+    /// Extra-Poisson dispersion `a1` (`alpha = a0 + a1 / mu^dispersion_power`).
     pub dispersion_a1: f64,
+    /// Exponent of the `1/mu` trend term (`1` = `DESeq2` parametric trend).
+    pub dispersion_power: f64,
     /// Gene-wise log-normal scatter SD around the dispersion trend.
     pub dispersion_scatter_sd: f64,
+    /// Fraction of hypervariable genes (dispersion multiplied by `exp(dispersion_hv_shift)`).
+    pub dispersion_hv_frac: f64,
+    /// Log-scale dispersion shift of hypervariable genes.
+    pub dispersion_hv_shift: f64,
     /// Fraction of genes that are DE between cases and controls (`FC = 1.5 + Exp(1)`).
     pub de_fraction: f64,
     /// Residual model.
     pub residuals: Residuals,
     /// Expression outlier frequency per `(gene, sample)`.
     pub expression_outlier_freq: f64,
-    /// Expression outlier `|z|` on the log2 normalised scale.
-    pub expression_outlier_z: f64,
+    /// Fraction of expression outliers with a modest fold change (`|log2 FC|` in `[0.5, 1)`); the
+    /// rest are strong (`|log2 FC|` in `[1, log2 expression_outlier_max_fc]`), log-uniform, either sign.
+    pub expression_outlier_modest_frac: f64,
+    /// Largest outlier fold change (`>= 2`; down-outliers mirror it, e.g. `10` -> `0.1x`).
+    pub expression_outlier_max_fc: f64,
     /// Splicing outlier frequency per `(gene, sample)` (genes with an alternative junction).
     pub splicing_outlier_freq: f64,
     /// Minimum `|Delta Psi|`.
@@ -111,18 +133,25 @@ impl Default for CohortDesign {
             samples: 10,
             cases: 0,
             depth: 1_000_000.0,
-            depth_sdlog: 0.25,
+            depth_sdlog: FIT.depth_sdlog,
             batches: 1,
-            batch_sd: 0.3,
-            latent_factors: 2,
-            latent_sd: 0.2,
-            dispersion_a0: 0.05,
-            dispersion_a1: 1.5,
-            dispersion_scatter_sd: 0.5,
+            batch_sd: FIT.batch_sd,
+            latent_factors: FIT.latent_factors,
+            latent_sd: FIT.latent_sd,
+            latent_decay: FIT.latent_decay,
+            latent_gene_sdlog: FIT.latent_gene_sdlog,
+            sex_sd: FIT.sex_sd,
+            dispersion_a0: FIT.dispersion_a0,
+            dispersion_a1: FIT.dispersion_a1,
+            dispersion_power: FIT.dispersion_power,
+            dispersion_scatter_sd: FIT.dispersion_scatter_sd,
+            dispersion_hv_frac: FIT.dispersion_hv_frac,
+            dispersion_hv_shift: FIT.dispersion_hv_shift,
             de_fraction: 0.05,
             residuals: Residuals::Nb,
             expression_outlier_freq: 1e-3,
-            expression_outlier_z: 3.0,
+            expression_outlier_modest_frac: 0.3,
+            expression_outlier_max_fc: 10.0,
             splicing_outlier_freq: 1e-3,
             splicing_delta_min: 0.2,
             splicing_delta_max: 0.8,
@@ -130,6 +159,55 @@ impl Default for CohortDesign {
         }
     }
 }
+
+/// Count-model parameters fitted to real data (`scripts/fit_expression.py`).
+#[derive(Debug, Clone, Copy)]
+pub struct FittedParams {
+    /// Library-size log SD.
+    pub depth_sdlog: f64,
+    /// Batch shift SD.
+    pub batch_sd: f64,
+    /// Latent factor count.
+    pub latent_factors: usize,
+    /// First-factor loading SD.
+    pub latent_sd: f64,
+    /// Loading SD decay per factor.
+    pub latent_decay: f64,
+    /// Gene confounder-sensitivity log SD.
+    pub latent_gene_sdlog: f64,
+    /// Sex shift SD.
+    pub sex_sd: f64,
+    /// Dispersion trend asymptote.
+    pub dispersion_a0: f64,
+    /// Dispersion trend `1/mu` coefficient.
+    pub dispersion_a1: f64,
+    /// Dispersion trend exponent.
+    pub dispersion_power: f64,
+    /// Log-normal dispersion scatter.
+    pub dispersion_scatter_sd: f64,
+    /// Hypervariable gene fraction.
+    pub dispersion_hv_frac: f64,
+    /// Hypervariable log shift.
+    pub dispersion_hv_shift: f64,
+}
+
+/// `GTEx` v8 "Cells - EBV-transformed lymphocytes", fit half (87 of 174 samples, seed 42), simulated
+/// method of moments (`scripts/fit_expression.py`). Batch effects are absorbed by the latent factors.
+pub const FIT: FittedParams = FittedParams {
+    depth_sdlog: 0.262,
+    batch_sd: 0.0,
+    latent_factors: 20,
+    latent_sd: 0.0906,
+    latent_decay: 0.777,
+    latent_gene_sdlog: 0.825,
+    sex_sd: 0.0,
+    dispersion_a0: 0.0233,
+    dispersion_a1: 2.06,
+    dispersion_power: 0.649,
+    dispersion_scatter_sd: 1.02,
+    dispersion_hv_frac: 0.0528,
+    dispersion_hv_shift: 4.29,
+};
 
 impl CohortDesign {
     /// Parse and validate a design from TOML.
@@ -162,6 +240,8 @@ impl CohortDesign {
             self.de_fraction,
             self.expression_outlier_freq,
             self.splicing_outlier_freq,
+            self.dispersion_hv_frac,
+            self.expression_outlier_modest_frac,
         ];
         if probs.iter().any(|p| !(0.0..=1.0).contains(p)) {
             return bad("fractions/frequencies must be in [0, 1]");
@@ -173,10 +253,19 @@ impl CohortDesign {
             self.dispersion_a0,
             self.dispersion_a1,
             self.dispersion_scatter_sd,
-            self.expression_outlier_z,
+            self.sex_sd,
+            self.latent_decay,
+            self.latent_gene_sdlog,
+            self.dispersion_power,
         ];
         if sds.iter().any(|v| !v.is_finite() || *v < 0.0) {
-            return bad("SDs, dispersion terms and z must be >= 0");
+            return bad("SDs, dispersion terms and latent_decay must be >= 0");
+        }
+        if self.expression_outlier_max_fc.is_nan()
+            || self.expression_outlier_max_fc < 2.0
+            || !self.dispersion_hv_shift.is_finite()
+        {
+            return bad("need expression_outlier_max_fc >= 2 and a finite dispersion_hv_shift");
         }
         if !(0.0 < self.splicing_delta_min && self.splicing_delta_min <= self.splicing_delta_max)
             || self.splicing_delta_max > 1.0
@@ -245,6 +334,8 @@ pub struct CohortSample {
     pub library_size: f64,
     /// Latent confounders `h_i`.
     pub latent: Vec<f64>,
+    /// Sex covariate (`delta_g` applies when `true`).
+    pub is_female: bool,
 }
 
 /// Per-gene cohort parameters (`truth_de.tsv`).
@@ -264,6 +355,8 @@ pub struct CohortGene {
     pub batch_effects: Vec<f64>,
     /// Latent loadings `W_g`.
     pub loadings: Vec<f64>,
+    /// Female-vs-male shift `delta_g` (natural log).
+    pub sex_effect: f64,
 }
 
 impl CohortGene {
@@ -275,7 +368,12 @@ impl CohortGene {
         } else {
             0.0
         };
-        let batch = self.batch_effects.get(sample.batch).copied().unwrap_or(0.0);
+        let batch = self.batch_effects.get(sample.batch).copied().unwrap_or(0.0)
+            + if sample.is_female {
+                self.sex_effect
+            } else {
+                0.0
+            };
         let latent: f64 = self
             .loadings
             .iter()
@@ -331,6 +429,19 @@ impl CohortPlan {
         }
     }
 
+    /// Counts-only realisation of sample `idx`: `K_g ~ Poisson(lambda_g)` (seeded per sample).
+    #[must_use]
+    pub fn poisson_counts(&self, cfg: &SimConfig, idx: usize) -> Vec<usize> {
+        let id = self.samples.get(idx).map_or("", |s| s.sample_id.as_str());
+        let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_counts_only", id, 0));
+        self.lambda
+            .get(idx)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|&l| sample_poisson(&mut rng, l))
+            .collect()
+    }
+
     /// Per-sample config: `sample_id`, `read_count = round(sum lambda)`, `out_dir = base/<sample_id>`.
     #[must_use]
     pub fn sample_config(&self, base: &SimConfig, idx: usize) -> SimConfig {
@@ -362,7 +473,8 @@ pub fn plan_cohort(
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
         .collect();
-    let expression_outliers = inject_expression_outliers(cfg, design, &samples, &mut lambda);
+    let expression_outliers =
+        inject_expression_outliers(cfg, design, &samples, &genes, &mut lambda);
     let splicing_outliers =
         plan_splicing_outliers(cfg, design, reference, (&genes, &base_tx_scale), &lambda);
     Ok(CohortPlan {
@@ -394,8 +506,15 @@ fn draw_genes(
                 ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_gene", gene_id, 0));
             let q = m / total;
             let mu = (design.depth * q).max(1e-9);
-            let scatter = sample_normal(&mut rng, 0.0, design.dispersion_scatter_sd).exp();
-            let dispersion = (design.dispersion_a0 + design.dispersion_a1 / mu) * scatter;
+            let hv = if rng.gen_bool(design.dispersion_hv_frac) {
+                design.dispersion_hv_shift
+            } else {
+                0.0
+            };
+            let scatter = (sample_normal(&mut rng, 0.0, design.dispersion_scatter_sd) + hv).exp();
+            let dispersion = (design.dispersion_a0
+                + design.dispersion_a1 / mu.powf(design.dispersion_power))
+                * scatter;
             let is_de = rng.gen_bool(design.de_fraction) && design.cases > 0;
             let log2_fc = if is_de {
                 sample_de_log2_fc(&mut rng)
@@ -409,9 +528,15 @@ fn draw_genes(
             } else {
                 Vec::new()
             };
+            let sensitivity = sample_normal(&mut rng, 0.0, design.latent_gene_sdlog).exp();
             let loadings = (0..design.latent_factors)
-                .map(|_| sample_normal(&mut rng, 0.0, design.latent_sd))
+                .scan(design.latent_sd * sensitivity, |sd, _| {
+                    let w = sample_normal(&mut rng, 0.0, *sd);
+                    *sd *= design.latent_decay;
+                    Some(w)
+                })
                 .collect();
+            let sex_effect = sample_normal(&mut rng, 0.0, design.sex_sd);
             CohortGene {
                 gene_id: gene_id.clone(),
                 baseline_tpm,
@@ -420,6 +545,7 @@ fn draw_genes(
                 log2_fc,
                 batch_effects,
                 loadings,
+                sex_effect,
             }
         })
         .collect()
@@ -439,12 +565,14 @@ fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
             let latent = (0..design.latent_factors)
                 .map(|_| sample_std_normal(&mut rng))
                 .collect();
+            let is_female = rng.gen_bool(0.5);
             CohortSample {
                 sample_id,
                 is_case,
                 batch: i % design.batches,
                 library_size,
                 latent,
+                is_female,
             }
         })
         .collect()
@@ -477,14 +605,23 @@ fn draw_lambda_row(
                 }
                 Residuals::T5 => {
                     let sigma = alpha.ln_1p().sqrt();
-                    let chi2 = 2.0 * sample_gamma(&mut rng, 2.5, 1.0);
-                    let t = (sample_std_normal(&mut rng) / (chi2 / 5.0).max(1e-12).sqrt())
-                        .clamp(-8.0, 8.0);
+                    let t = truncated_t5(&mut rng);
                     mu * (sigma * t * (3.0_f64 / 5.0).sqrt() - 0.5 * sigma * sigma).exp()
                 }
             }
         })
         .collect()
+}
+
+/// Student-t5 draw truncated to `|t| <= 8` by rejection (clipping would pile mass at the bound).
+pub(crate) fn truncated_t5<R: Rng + ?Sized>(rng: &mut R) -> f64 {
+    loop {
+        let chi2 = 2.0 * sample_gamma(rng, 2.5, 1.0);
+        let t = sample_std_normal(rng) / (chi2 / 5.0).max(1e-12).sqrt();
+        if t.abs() <= 8.0 {
+            return t;
+        }
+    }
 }
 
 /// Mean of a slice (`0` when empty).

@@ -136,3 +136,43 @@ sha256 = "86ba62598285c692571e0c0c35af82c0356d1313cc4d4a2bc45963664da686ff"
 bytes = 691876
 license = "CC0 / Public Archive (ENA ERP001942 Geuvadis) / MIT (nf-core/test-datasets)"
 citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531); nf-core/test-datasets rnasplice"
+
+# H12 expression-model fit (`scripts/fit_expression.py`, `scripts/cluster/h12_validate.sh`); bulk files
+# live on slurm-hpc only (`$SCR/deprec/data`). GTEx Portal open-access tier (gene read counts and public
+# annotations; no access restriction for these files).
+
+[[datasets]]
+id = "gtex_v8_gene_reads_lcl"
+description = "GTEx v8 RNA-SeQC gene read counts, Cells - EBV-transformed lymphocytes (174 samples, 56,200 genes, GENCODE v26)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-gex/v8/rna-seq/counts-by-tissue/gene_reads_2017-06-05_v8_cells_ebv-transformed_lymphocytes.gct.gz"
+sha256 = "35c51c808fd6710e156ab0ecd9c1b0f68f61329af8a0822d01bd9c8e0e468467"
+bytes = 9136302
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_gene_reads_fibroblasts"
+description = "GTEx v8 RNA-SeQC gene read counts, Cells - Cultured fibroblasts (504 samples); held-out tissue for H12"
+url = "https://storage.googleapis.com/adult-gtex/bulk-gex/v8/rna-seq/counts-by-tissue/gene_reads_2017-06-05_v8_cells_cultured_fibroblasts.gct.gz"
+sha256 = "4d2abe24ea23e7297932496ce087caafc396eb01135be5ef8755ef9dc8f2fb12"
+bytes = 23602793
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_sample_attributes"
+description = "GTEx v8 open-access sample attributes (SMGEBTCH expression batch)"
+url = "https://storage.googleapis.com/adult-gtex/annotations/v8/metadata-files/GTEx_Analysis_v8_Annotations_SampleAttributesDS.txt"
+sha256 = "74f6ab4c34ed2648d708a0ae6e6dff324f6c86ea723ae7d1c37d76f5221148f0"
+bytes = 11512258
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_subject_phenotypes"
+description = "GTEx v8 open-access subject phenotypes (SEX, AGE bracket)"
+url = "https://storage.googleapis.com/adult-gtex/annotations/v8/metadata-files/GTEx_Analysis_v8_Annotations_SubjectPhenotypesDS.txt"
+sha256 = "821bdaff39e7a9a1d166919b3c786724c2b79c2861aeb936a2537a0f59b066f7"
+bytes = 20271
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"

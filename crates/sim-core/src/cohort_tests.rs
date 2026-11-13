@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-use crate::cohort_model::{CohortDesign, CohortPlan, plan_cohort};
+use crate::cohort_model::{CohortDesign, CohortPlan, plan_cohort, truncated_t5};
+use crate::cohort_outliers::residual_sd_log2;
 use crate::config::SimConfig;
 use crate::engine::{RunPlan, plan_run};
 use crate::genome::{Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
-use crate::math::usize_to_f64;
+use crate::math::{sample_gamma, sample_poisson, usize_to_f64};
 use crate::molecules::sample_molecule;
 
 /// `n` two-exon single-isoform genes on one random chromosome.
@@ -61,6 +62,7 @@ fn quiet_design(samples: usize, depth: f64) -> CohortDesign {
         depth,
         latent_factors: 0,
         dispersion_scatter_sd: 0.0,
+        dispersion_hv_frac: 0.0,
         de_fraction: 0.0,
         expression_outlier_freq: 0.0,
         splicing_outlier_freq: 0.0,
@@ -141,38 +143,79 @@ fn realised_counts_follow_dispersion_trend() {
 }
 
 #[test]
-fn expression_outliers_are_extreme_in_realised_counts() {
+fn expression_outliers_carry_residual_z_and_are_extreme_in_realised_counts() {
     let design = CohortDesign {
-        expression_outlier_freq: 0.01,
-        expression_outlier_z: 4.0,
+        expression_outlier_freq: 0.02,
         ..quiet_design(16, 50_000.0)
     };
     let (cfg, mut plan, cohort) = setup(&design);
-    assert!(cohort.expression_outliers.len() >= 5);
-    let counts = realised_counts(&cfg, &mut plan, &cohort);
-    let lib_mean = cohort.samples.iter().map(|s| s.library_size).sum::<f64>()
-        / usize_to_f64(cohort.samples.len());
-    let norm = |i: usize, g: usize| {
-        (counts[i][g] / (cohort.samples[i].library_size / lib_mean) + 1.0).log2()
-    };
-    let mut extreme = 0usize;
+    assert!(cohort.expression_outliers.len() >= 10);
     for o in &cohort.expression_outliers {
-        let others: Vec<f64> = (0..cohort.samples.len())
-            .filter(|&i| i != o.sample_idx)
-            .map(|i| norm(i, o.gene_idx))
-            .collect();
-        let m = others.iter().sum::<f64>() / usize_to_f64(others.len());
-        let sd = (others.iter().map(|x| (x - m).powi(2)).sum::<f64>()
-            / usize_to_f64(others.len() - 1))
-        .sqrt()
-        .max(1e-6);
-        let z = (norm(o.sample_idx, o.gene_idx) - m) / sd;
-        extreme += usize::from(z * o.z.signum() > 2.0);
+        let g = &cohort.genes[o.gene_idx];
+        let mu = g.mean_for(&cohort.samples[o.sample_idx]);
+        let sd = residual_sd_log2(mu, g.dispersion);
+        let shift = (mu * o.log2_fc.exp2() + 1.0).log2() - (mu + 1.0).log2();
+        assert!((o.z_resid - shift / sd).abs() < 1e-9 && (o.mu - mu).abs() < 1e-9);
+        assert!((o.lambda_after / o.lambda_before - o.log2_fc.exp2()).abs() < 1e-9);
+        assert!((0.5..=10f64.log2() + 1e-9).contains(&o.log2_fc.abs()));
     }
-    let frac = usize_to_f64(extreme) / usize_to_f64(cohort.expression_outliers.len());
+    let counts = realised_counts(&cfg, &mut plan, &cohort);
+    let (mut strong, mut agree) = (0usize, 0usize);
+    for o in cohort
+        .expression_outliers
+        .iter()
+        .filter(|o| o.z_resid.abs() > 4.0)
+    {
+        let g = &cohort.genes[o.gene_idx];
+        let mu = g.mean_for(&cohort.samples[o.sample_idx]);
+        let realised = (counts[o.sample_idx][o.gene_idx] + 1.0).log2() - (mu + 1.0).log2();
+        let z = realised / residual_sd_log2(mu, g.dispersion);
+        strong += 1;
+        agree += usize::from(z * o.z_resid.signum() > 2.0);
+    }
+    assert!(strong >= 5, "only {strong} strong outliers");
     assert!(
-        frac >= 0.8,
-        "only {frac} of outliers extreme in realised counts"
+        usize_to_f64(agree) >= 0.8 * usize_to_f64(strong),
+        "{agree}/{strong} strong outliers extreme in realised counts"
+    );
+}
+
+#[test]
+fn residual_sd_log2_matches_nb_draws() {
+    let mut rng = ChaCha8Rng::seed_from_u64(11);
+    for (mu, alpha) in [(20.0, 0.05), (200.0, 0.02), (200.0, 0.3), (2000.0, 0.05)] {
+        let shape = 1.0 / alpha;
+        let x: Vec<f64> = (0..20_000)
+            .map(|_| {
+                let lam = sample_gamma(&mut rng, shape, mu / shape);
+                (usize_to_f64(sample_poisson(&mut rng, lam)) + 1.0).log2()
+            })
+            .collect();
+        let m = x.iter().sum::<f64>() / usize_to_f64(x.len());
+        let var = x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / usize_to_f64(x.len() - 1);
+        let ratio = var.sqrt() / residual_sd_log2(mu, alpha);
+        assert!(
+            (0.9..1.1).contains(&ratio),
+            "mu {mu} alpha {alpha}: SD ratio {ratio}"
+        );
+    }
+}
+
+#[test]
+fn t5_residual_is_truncated_by_redraw_not_clipped() {
+    let mut rng = ChaCha8Rng::seed_from_u64(5);
+    let t: Vec<f64> = (0..200_000).map(|_| truncated_t5(&mut rng)).collect();
+    let near_bound = t.iter().filter(|v| v.abs() > 7.9).count();
+    assert!(t.iter().all(|v| v.abs() <= 8.0));
+    // Clipping would put P(|t5| > 8) = 5e-4 (~100 draws) at the bound; the truncated density gives ~7.
+    assert!(
+        near_bound < 30,
+        "{near_bound} draws within 0.1 of the bound"
+    );
+    let var = t.iter().map(|v| v * v).sum::<f64>() / usize_to_f64(t.len());
+    assert!(
+        (1.5..1.75).contains(&var),
+        "truncated t5 variance {var} (untruncated 5/3)"
     );
 }
 

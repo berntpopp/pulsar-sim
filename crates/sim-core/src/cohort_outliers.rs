@@ -1,8 +1,11 @@
 //! OUTRIDER-style expression outliers and FRASER 2.0 / Intron-Jaccard splicing outliers, both realised
 //! in the per-sample expression plan (and therefore in the reads) before any molecule is drawn.
 //!
-//! Expression (Brechtmann et al. 2018 *AJHG* `10.1016/j.ajhg.2018.10.025`):
-//! `lambda' = 2^(log2(lambda + 1) +- z sd_g) - 1`, `sd_g` = SD of `log2(lambda / sf + 1)` across samples.
+//! Expression (Brechtmann et al. 2018 *AJHG* `10.1016/j.ajhg.2018.10.025`): a hit `(i, g)` scales
+//! `lambda_gi` by a fold change, log-uniform in `|log2 FC|` in `[0.5, 1)` (modest) or
+//! `[1, log2 max_fc]` (strong), either sign. Its `z` is defined on the noise left after confounders:
+//! `z = (log2(FC mu_gi + 1) - log2(mu_gi + 1)) / sd_gi`, `sd_gi` = SD of `log2(K + 1)` for
+//! `K ~ NB(mu_gi, alpha_g)` (delta method), `mu_gi` the confounder-adjusted mean.
 //! Splicing (Scheller et al. 2023 *AJHG* `10.1016/j.ajhg.2023.10.014`): the target junction's isoform
 //! share moves by `|Delta Psi| ~ U(min, max)`; competing isoforms absorb the change (gene total fixed).
 
@@ -25,10 +28,14 @@ pub struct ExpressionOutlier {
     pub sample_idx: usize,
     /// Gene index into `CohortPlan::genes`.
     pub gene_idx: usize,
-    /// Signed `z` (positive = over-expression).
-    pub z: f64,
-    /// Gene SD of `log2` normalised expression across the cohort.
-    pub sd_log2: f64,
+    /// Injected `log2` fold change on `lambda`.
+    pub log2_fc: f64,
+    /// Residual `z` (see module docs).
+    pub z_resid: f64,
+    /// NB residual SD of `log2(K + 1)` at `mu_gi`.
+    pub sd_resid_log2: f64,
+    /// Confounder-adjusted mean `mu_gi` (before the biological residual).
+    pub mu: f64,
     /// Expected molecules before injection.
     pub lambda_before: f64,
     /// Expected molecules after injection.
@@ -58,51 +65,55 @@ pub struct SplicingOutlier {
     pub tx_multipliers: Vec<(String, f64)>,
 }
 
+/// SD of `log2(K + 1)` for `K ~ NB(mu, alpha)` (delta method: `sqrt(mu + alpha mu^2) / ((mu + 1) ln 2)`).
+#[must_use]
+pub fn residual_sd_log2(mu: f64, alpha: f64) -> f64 {
+    (mu + alpha * mu * mu).max(0.0).sqrt() / ((mu + 1.0) * std::f64::consts::LN_2)
+}
+
+/// Draw a signed outlier `log2 FC` (see module docs).
+fn draw_log2_fc<R: Rng + ?Sized>(rng: &mut R, design: &CohortDesign) -> f64 {
+    let (lo, hi) = if rng.gen_bool(design.expression_outlier_modest_frac) {
+        (0.5, 1.0)
+    } else {
+        (1.0, design.expression_outlier_max_fc.log2().max(1.0 + 1e-9))
+    };
+    let l = rng.gen_range(lo..hi);
+    if rng.gen_bool(0.5) { l } else { -l }
+}
+
 /// Inject expression outliers into `lambda` in place.
 pub(crate) fn inject_expression_outliers(
     cfg: &SimConfig,
     design: &CohortDesign,
     samples: &[CohortSample],
+    genes: &[CohortGene],
     lambda: &mut [Vec<f64>],
 ) -> Vec<ExpressionOutlier> {
-    let n_genes = lambda.first().map_or(0, Vec::len);
-    let libs: Vec<f64> = samples.iter().map(|s| s.library_size).collect();
-    let lib_mean = mean(&libs).max(1e-12);
-    let stats: Vec<(f64, f64)> = (0..n_genes)
-        .map(|g| {
-            let raw: Vec<f64> = lambda.iter().map(|r| r[g]).collect();
-            let logs: Vec<f64> = raw
-                .iter()
-                .zip(&libs)
-                .map(|(l, s)| (l / (s / lib_mean) + 1.0).log2())
-                .collect();
-            let m = mean(&logs);
-            let var = mean(&logs.iter().map(|x| (x - m).powi(2)).collect::<Vec<_>>());
-            (mean(&raw), var.sqrt())
-        })
+    let cohort_mean: Vec<f64> = (0..genes.len())
+        .map(|g| mean(&lambda.iter().map(|r| r[g]).collect::<Vec<_>>()))
         .collect();
     let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "cohort_expr_outliers", "", 0));
     let mut out = Vec::new();
-    for (sample_idx, row) in lambda.iter_mut().enumerate() {
-        for (gene_idx, l) in row.iter_mut().enumerate() {
+    for (sample_idx, (row, sample)) in lambda.iter_mut().zip(samples).enumerate() {
+        for (gene_idx, (l, gene)) in row.iter_mut().zip(genes).enumerate() {
             let hit = rng.gen_range(0.0..1.0) < design.expression_outlier_freq;
-            let up = rng.gen_bool(0.5);
-            let (m, sd) = stats[gene_idx];
-            if !hit || sd <= 1e-9 || m < MIN_OUTLIER_MEAN {
+            let log2_fc = draw_log2_fc(&mut rng, design);
+            if !hit || cohort_mean[gene_idx] < MIN_OUTLIER_MEAN {
                 continue;
             }
-            let z = if up {
-                design.expression_outlier_z
-            } else {
-                -design.expression_outlier_z
-            };
+            let mu = gene.mean_for(sample);
+            let sd = residual_sd_log2(mu, gene.dispersion);
+            let shift = (mu * log2_fc.exp2() + 1.0).log2() - (mu + 1.0).log2();
             let before = *l;
-            *l = (((before + 1.0).log2() + z * sd).exp2() - 1.0).max(0.0);
+            *l = before * log2_fc.exp2();
             out.push(ExpressionOutlier {
                 sample_idx,
                 gene_idx,
-                z,
-                sd_log2: sd,
+                log2_fc,
+                z_resid: shift / sd.max(1e-12),
+                sd_resid_log2: sd,
+                mu,
                 lambda_before: before,
                 lambda_after: *l,
             });
