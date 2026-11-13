@@ -14,6 +14,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -49,11 +50,12 @@ def load_rare(rare_dir, dbscsnv):
     v["end0"] = v.start0 + v.ref.str.len()
     v["car"] = v.car.str.rstrip(",").str.split(",")
     snv = v[(v.ref.str.len() == 1) & (v.alt.str.len() == 1)]
-    reg = Path(f"{rare_dir}/snv_regions.tsv")
+    reg = Path(tempfile.mkstemp(suffix=".snv_regions.tsv")[1])  # per process: concurrent jobs share rare_dir
     snv[["chrom", "pos"]].drop_duplicates().to_csv(reg, sep="\t", header=False, index=False)
     q = subprocess.run([BCF, "query", "-R", str(reg), "-f",
                         "%CHROM\t%POS\t%REF\t%ALT\t%INFO/dbscSNV_ada_score\t%INFO/dbscSNV_rf_score\n", dbscsnv],
                        capture_output=True, text=True, check=True).stdout
+    reg.unlink()
     d = pd.DataFrame([r.split("\t") for r in q.splitlines()], columns=["chrom", "pos", "ref", "alt", "ada", "rf"])
     d["pos"] = d.pos.astype(int)
     hi = (pd.to_numeric(d.ada, errors="coerce") >= 0.6) | (pd.to_numeric(d.rf, errors="coerce") >= 0.6)
