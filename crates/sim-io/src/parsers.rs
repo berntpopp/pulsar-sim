@@ -220,7 +220,10 @@ fn extract_gtf_ids(attrs: &str) -> (String, String) {
 }
 
 /// Write transcripts to a GTF file.
-pub fn write_gtf_file(path: impl AsRef<Path>, transcripts: &[Transcript]) -> Result<(), SimError> {
+pub fn write_gtf_file<'a>(
+    path: impl AsRef<Path>,
+    transcripts: impl IntoIterator<Item = &'a Transcript>,
+) -> Result<(), SimError> {
     let mut out = String::from("#!gtf-version 2.2\n");
     for tx in transcripts {
         for (idx, exon) in tx.exons.iter().enumerate() {

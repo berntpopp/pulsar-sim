@@ -344,6 +344,8 @@ pub struct SimConfig {
     /// Spec-driven biological events (`[[event]]` tables), applied in order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub event: Vec<EventSpec>,
+    /// Write `aligner.gtf` without event isoforms and with this fraction of multi-exon isoforms hidden.
+    pub aligner_gtf_hide_fraction: Option<f64>,
 }
 
 impl Default for SimConfig {
@@ -404,6 +406,7 @@ impl Default for SimConfig {
             drna_chemistry: DrnaChemistry::Rna004,
             hifi_quality_bins: HifiQualityBins::RevioQ40,
             event: Vec::new(),
+            aligner_gtf_hide_fraction: None,
         }
     }
 }
@@ -573,6 +576,7 @@ impl SimConfig {
                 "read_len must be >= 30",
             )));
         }
+        let hide = self.aligner_gtf_hide_fraction.unwrap_or(0.0);
         for (name, rate) in [
             ("sub_rate", self.sub_rate),
             ("ins_rate", self.ins_rate),
@@ -586,6 +590,7 @@ impl SimConfig {
             ("antisense_rate", self.antisense_rate),
             ("internal_priming_rate", self.internal_priming_rate),
             ("kinnex_truncation_rate", self.kinnex_truncation_rate),
+            ("aligner_gtf_hide_fraction", hide),
         ] {
             if !(0.0..=1.0).contains(&rate) {
                 return Err(SimError::InvalidInput(format!(
