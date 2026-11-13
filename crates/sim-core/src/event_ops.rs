@@ -133,6 +133,22 @@ pub(crate) fn is_nmd_target(tx: &Transcript, pos: usize) -> bool {
     tx.exons.len() >= 2 && last_ej > off + NMD_EJC_DISTANCE_NT
 }
 
+/// Default PTC: one third into the spliced transcript, or, when that falls in the NMD-escaping
+/// tail (last exon or within [`NMD_EJC_DISTANCE_NT`] nt of the last junction, e.g. a long 3' UTR),
+/// the middle of the NMD-eligible part, so a defaulted `ptc_nmd` event always triggers NMD.
+pub(crate) fn default_ptc_pos(tx: &Transcript) -> Option<usize> {
+    let third = spliced_to_genomic(tx, tx.spliced_len().div_euclid(3))?;
+    if is_nmd_target(tx, third) {
+        return Some(third);
+    }
+    let last = match tx.strand {
+        Strand::Plus => tx.exons.last(),
+        Strand::Minus => tx.exons.first(),
+    }?;
+    let eligible = (tx.spliced_len() - last.len()).checked_sub(NMD_EJC_DISTANCE_NT + 1)?;
+    spliced_to_genomic(tx, eligible.div_euclid(2))
+}
+
 /// Exons sorted, non-empty, and separated by introns of at least [`MIN_INTRON_LEN`] bp.
 pub(crate) fn exons_valid(exons: &[Exon]) -> bool {
     exons.iter().all(|e| !e.is_empty())
@@ -260,5 +276,31 @@ mod tests {
         assert!(is_nmd_target(&p, spliced_to_genomic(&p, 144).unwrap()));
         assert!(!is_nmd_target(&p, spliced_to_genomic(&p, 145).unwrap()));
         assert!(!is_nmd_target(&p, 520), "last-exon PTC escapes NMD");
+    }
+
+    #[test]
+    fn default_ptc_avoids_the_nmd_escaping_tail() {
+        // Long last exon (3' UTR): one third of the spliced length lands in it and escapes NMD.
+        for strand in [Strand::Plus, Strand::Minus] {
+            let mut t = tx(strand);
+            let ex = |s, e| Exon {
+                start_0b: s,
+                end_0b: e,
+            };
+            t.exons = if strand == Strand::Plus {
+                vec![ex(100, 200), ex(300, 400), ex(500, 2_500)]
+            } else {
+                vec![ex(100, 2_100), ex(2_200, 2_300), ex(2_400, 2_500)]
+            };
+            assert!(!is_nmd_target(&t, spliced_to_genomic(&t, 733).unwrap()));
+            let pos = default_ptc_pos(&t).unwrap();
+            assert!(
+                is_nmd_target(&t, pos),
+                "{strand:?} default PTC must trigger NMD"
+            );
+        }
+        // Default already eligible: unchanged (one third of 260 = spliced 86).
+        let p = tx(Strand::Plus);
+        assert_eq!(default_ptc_pos(&p), spliced_to_genomic(&p, 86));
     }
 }

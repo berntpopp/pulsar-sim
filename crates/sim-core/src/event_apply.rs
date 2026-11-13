@@ -5,8 +5,8 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::event_ops::{
-    bad, downstream_gene, exon_genomic_idx, exons_valid, gene_span, genomic_to_spliced,
-    intron_left_idx, is_nmd_target, longest_tx, psi_mass, resolve_tx, spliced_to_genomic,
+    bad, default_ptc_pos, downstream_gene, exon_genomic_idx, exons_valid, gene_span,
+    genomic_to_spliced, intron_left_idx, is_nmd_target, longest_tx, psi_mass, resolve_tx,
     transition, tx_span,
 };
 use crate::events::{AltSite, DogTruth, EventKind, EventOutcome, EventSpec, EventTruth};
@@ -461,6 +461,24 @@ fn sqtl_event(
     Ok(())
 }
 
+/// 0-based PTC position: `pos` as given, else [`default_ptc_pos`]; it must be exonic in `target`.
+fn ptc_pos(spec: &EventSpec, target: &Transcript) -> Result<usize, SimError> {
+    let pos = match spec.pos {
+        Some(p) => p
+            .checked_sub(1)
+            .ok_or_else(|| bad(spec, "pos is 1-based"))?,
+        None => default_ptc_pos(target)
+            .ok_or_else(|| bad(spec, "no exonic position can trigger NMD; set `pos`"))?,
+    };
+    if genomic_to_spliced(target, pos).is_none() {
+        return Err(bad(
+            spec,
+            "PTC position must be exonic in the target transcript",
+        ));
+    }
+    Ok(pos)
+}
+
 fn ptc_event(
     cfg: &SimConfig,
     spec: &EventSpec,
@@ -468,18 +486,7 @@ fn ptc_event(
     out: &mut EventOutcome,
 ) -> Result<(), SimError> {
     let target = reference.transcripts[resolve_tx(reference, spec)?].clone();
-    let pos = match spec.pos {
-        Some(p) => p
-            .checked_sub(1)
-            .ok_or_else(|| bad(spec, "pos is 1-based"))?,
-        None => spliced_to_genomic(&target, target.spliced_len().div_euclid(3)).unwrap_or(0),
-    };
-    if genomic_to_spliced(&target, pos).is_none() {
-        return Err(bad(
-            spec,
-            "PTC position must be exonic in the target transcript",
-        ));
-    }
+    let pos = ptc_pos(spec, &target)?;
     let ref_b = chrom_seq(reference, spec, &target.chrom)?
         .get(pos)
         .copied()
