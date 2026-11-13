@@ -221,16 +221,18 @@ def main():
             res[f"{suffix}_caller"] = dict(calls=len(calls), fp=fp, precision=1 - fp / max(len(calls), 1))
 
     # ASE (cases with --vcf run).
-    ase_calls, ase_truth = set(), set()
+    ase_calls, ase_truth, ase_all_skewed = set(), set(), set()  # recall: skewed genes with >= 20 het reads
     for s in samples:
         p = align / f"{s}.vcf.genes.tsv"
         if p.exists():
             g = tsv(p)
             ase_calls |= {(s, x) for x in g.gene_id[g.ase_padj_fdr < 0.05]}
             ta = tsv(sim / s / "truth_ase.tsv")
-            ase_truth |= {(s, x) for x in ta.gene_id[ta.is_skewed.astype(str).str.lower() == "true"]}
+            skew = (ta.is_skewed.astype(str).str.lower() == "true") & (ta.h1_reads + ta.h2_reads >= 20)
+            ase_truth |= {(s, x) for x in ta.gene_id[skew]}
+            ase_all_skewed |= {(s, x) for x in ta.gene_id[ta.is_skewed.astype(str).str.lower() == "true"]}
     if ase_calls:
-        tp = len(ase_calls & (ase_truth | assoc))
+        tp = len(ase_calls & (ase_all_skewed | assoc))
         res["ase_caller"] = dict(calls=len(ase_calls), precision=tp / len(ase_calls),
                                  skewed_gene_recall=len(ase_calls & ase_truth) / max(len(ase_truth), 1))
 

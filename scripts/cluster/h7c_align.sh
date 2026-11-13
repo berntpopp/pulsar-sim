@@ -18,7 +18,7 @@ PULSAR=${H7C_PULSAR:?set H7C_PULSAR} TAG=${H7C_TAG:?set H7C_TAG}
 PIDX=${H7C_PIDX:-/data/cephfs-1/scratch/groups/scholl/users/$USER/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx}
 D=$HOME/work/PULSAR/data/raw/h9_large
 T=${SLURM_CPUS_PER_TASK:-16}
-SAMTOOLS=/data/cephfs-1/scratch/groups/scholl/users/$USER/competitor_bench/env/bin/samtools
+SAMTOOLS=${H7C_ENV:-/data/cephfs-1/scratch/groups/scholl/users/$USER/h7c/env}/bin/samtools
 s=$(awk -v i="${SLURM_ARRAY_TASK_ID:?array index}" 'NR == i + 1 {print $1}' "$SET/sim/cohort/samples.tsv")
 A=$SET/align_$TAG && mkdir -p "$A" && a=$A/$s
 [[ -s $a.qc.json ]] && exit 0
