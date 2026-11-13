@@ -343,16 +343,11 @@ fn build_core_cigar_and_edits(
             continue;
         };
         if let Some(p_ref) = prev_ref {
-            for g in (p_ref + 1)..curr_ref {
-                if is_in_intron(g, exons) {
-                    push_cigar_op(cigar, CigarOp::N(1));
-                    push_replay_intron(edits, 1);
-                } else {
-                    push_cigar_op(cigar, CigarOp::D(1));
-                    push_replay_deletion(edits, 1);
-                    *nm += 1;
-                }
-            }
+            push_ref_gap(
+                (p_ref + 1, curr_ref),
+                exons,
+                (&mut *cigar, &mut *edits, &mut *nm),
+            );
         }
         push_cigar_op(cigar, CigarOp::M(1));
         let is_sub = chrom_seq.get(curr_ref).copied() != Some(step.base);
@@ -361,6 +356,36 @@ fn build_core_cigar_and_edits(
         }
         push_replay_aligned(edits, step.base, is_sub);
         prev_ref = Some(curr_ref);
+    }
+}
+
+/// Skipped reference bases `[from, to)` between two aligned read bases: `N` inside an annotated
+/// intron, `D` elsewhere. Pushed one run per exon-boundary interval (intron membership is constant
+/// between consecutive exon starts / ends), equal to pushing each base on its own.
+fn push_ref_gap(
+    (from, to): (usize, usize),
+    exons: &[Exon],
+    acc: (&mut Vec<CigarOp>, &mut Vec<ReplayEdit>, &mut u32),
+) {
+    let (cigar, edits, nm) = acc;
+    let mut g = from;
+    while g < to {
+        let next = exons
+            .iter()
+            .flat_map(|e| [e.start_0b, e.end_0b])
+            .filter(|&b| b > g)
+            .min()
+            .map_or(to, |b| b.min(to));
+        let len = next - g;
+        if is_in_intron(g, exons) {
+            push_cigar_op(cigar, CigarOp::N(len));
+            push_replay_intron(edits, len);
+        } else {
+            push_cigar_op(cigar, CigarOp::D(len));
+            push_replay_deletion(edits, len);
+            *nm += u32::try_from(len).unwrap_or(u32::MAX);
+        }
+        g = next;
     }
 }
 
@@ -476,4 +501,50 @@ fn replay_and_check_edits(aln: &TruthAlignment, ref_slice: &[u8]) -> Result<(), 
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The original one-base-at-a-time gap loop (reference oracle for `push_ref_gap`).
+    fn gap_per_base(
+        from: usize,
+        to: usize,
+        exons: &[Exon],
+    ) -> (Vec<CigarOp>, Vec<ReplayEdit>, u32) {
+        let (mut cigar, mut edits, mut nm) = (Vec::new(), Vec::new(), 0);
+        for g in from..to {
+            if is_in_intron(g, exons) {
+                push_cigar_op(&mut cigar, CigarOp::N(1));
+                push_replay_intron(&mut edits, 1);
+            } else {
+                push_cigar_op(&mut cigar, CigarOp::D(1));
+                push_replay_deletion(&mut edits, 1);
+                nm += 1;
+            }
+        }
+        (cigar, edits, nm)
+    }
+
+    #[test]
+    fn run_length_gap_matches_per_base_loop() {
+        let ex = |s, e| Exon {
+            start_0b: s,
+            end_0b: e,
+        };
+        let exons = [ex(10, 20), ex(30, 40), ex(45, 46), ex(60, 70)];
+        for from in 0..75 {
+            for to in from..80 {
+                let (mut cigar, mut edits, mut nm) = (vec![CigarOp::M(3)], Vec::new(), 2);
+                push_ref_gap((from, to), &exons, (&mut cigar, &mut edits, &mut nm));
+                let (c, e, n) = gap_per_base(from, to, &exons);
+                let mut want = vec![CigarOp::M(3)];
+                for op in c {
+                    push_cigar_op(&mut want, op);
+                }
+                assert_eq!((cigar, edits, nm), (want, e, n + 2), "gap {from}..{to}");
+            }
+        }
+    }
 }
