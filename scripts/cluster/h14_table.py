@@ -32,7 +32,7 @@ def one(prefix):
 
 def pooled(prefixes):
     ev = pd.concat([pd.read_csv(f"{p}.events.tsv", sep="\t").assign(set=p.rsplit("/", 1)[-1]) for p in prefixes])
-    cols = [c for c in ev.columns if c.startswith(("floor_", "bb_"))]
+    cols = [c for c in ev.columns if c.startswith(("floor_", "bb_", "mle", "rust_"))]
     ev = ev[ev.kind.isin(JK)]
     print(f"\n#### Pooled junction-kind events ({len(ev)}) over {', '.join(sorted(set(ev.set)))}\n")
     groups = [("J>=0.1", ev.truth_j >= 0.1)] + [(f"J {b}", ev.jbin == b) for b in sorted(ev.jbin.unique())] + \
