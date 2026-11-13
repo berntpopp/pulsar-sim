@@ -245,6 +245,16 @@ Folded in; where it conflicts with the text above, 4b governs.
    Otherwise the Rust default stays. The recommendation rule above is then only used to set H's or Rust's
    threshold and to report; the minimum cohort size uses the calibration criterion above on the chosen caller.
 
+**Amendment 4c (exploratory, added after reading the confounder-basis diagnostics and one injected draw's
+summary, before any simulated-pooled, real matched-budget or calibration number).** The vendored screen logs every
+candidate basis eigenvalue: on jcal, Geuvadis-464 and MAGE-731 the confounder basis has **rank 0**, so the shipped
+Rust screen never adjusts for confounders. Top candidate: λ / Marchenko-Pastur edge 1.27 (jcal), 8.7 (Geuvadis),
+8.9 (MAGE), i.e. real data have structure far above noise, but λ / trace = 0.047 / 0.045 / 0.033 < the 0.15 gate.
+Added, labelled exploratory and outside every decision rule: switch `gate` (λ / trace acceptance; MP-edge and
+loading gates unchanged); variants `Hg` = H with gate 0 and `g0nl` = Rust default + gate 0 + noloo (no-LOO keeps
+the per-cell ρ refit affordable at 731 samples). Run on the full real cohorts and on the 24 injected draws (same
+seeds, so same draws and injections).
+
 ## 2. Results
 
 Run 2026-11-13 on bih-hpc. Code: pulsar-sim `bench/junction-calibration` (pre-registration 01862b5, harness
