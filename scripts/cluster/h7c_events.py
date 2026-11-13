@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""H7c/H11 event scoring: simple cohort callers on PULSAR outputs vs pulsar-sim truth.
+
+    python3 -I h7c_events.py <setup_dir> <tag> <out_prefix>
+
+Reads `<setup>/sim/` (truth) and `<setup>/align_<tag>/` + `<setup>/analyses_<tag>/outliers.tsv`.
+Writes `<out_prefix>.events.tsv` (one row per private case event) and `<out_prefix>.json`.
+Callers (pre-registered in experiments/HYPOTHESES.md, H7c):
+  junction  FRASER-style: per junction, intron Jaccard (`--out-fraser`, absent = 0) vs cohort median;
+            call |delta| >= 0.1, |z| >= 3 (SD = max(1.4826 MAD, 0.05)), up-calls need n_split >= 3.
+  ir / dog  log2((mean depth + 0.1) / (gene CPM + 0.1)) per intron / downstream region; call
+            delta >= 1, z >= 3 (SD = max(1.4826 MAD, 0.25)), carrier mean depth >= 1.
+  expr      log2(CPM + 1) of genes with median count >= 10, top 5 PCs removed, robust z,
+            two-sided normal p, per-sample BH FDR < 0.05; also run on truth counts (ceiling).
+  ase       PULSAR `--vcf` genes.tsv `ase_padj_fdr < 0.05` (cases only).
+  pe / es   pulsar-analyses `DeepIntronic_Pseudoexon` (+-10 bp) / `Aberrant_ExonSkip` (+-2 bp).
+"""
+import bisect
+import json
+import math
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+BINS = [0, 5, 10, 30, 100, 300]
+PRIMARY = {"PE_DONOR": "pe", "PE_ACCEPTOR": "pe", "PE_HOM": "pe", "EXON_SKIP": "junction",
+           "A5SS": "junction", "A3SS": "junction", "READTHROUGH_CHIMERA": "junction",
+           "INTRON_RETENTION": "ir", "READTHROUGH_DOG": "dog", "MONOALLELIC": "ase",
+           "ALLELIC_IMBALANCE": "ase", "PTC_NMD": "ase"}
+
+
+def tsv(path, **kw):
+    return pd.read_csv(path, sep="\t", comment=None, **kw)
+
+
+def label(event_id):
+    return event_id.rsplit("_", 1)[0]
+
+
+def robust_z(x, floor):
+    med = np.median(x, axis=1, keepdims=True)
+    sd = np.maximum(1.4826 * np.median(np.abs(x - med), axis=1, keepdims=True), floor)
+    return x - med, (x - med) / sd
+
+
+def gtf_models(gtf, want_tx):
+    """Gene spans per chrom and intron sets of the event parent transcripts."""
+    spans, exons = defaultdict(list), defaultdict(list)
+    gene_span = {}
+    with open(gtf) as fh:
+        for line in fh:
+            f = line.split("\t")
+            if len(f) < 9 or f[2] != "exon":
+                continue
+            g = f[8].split('gene_id "')[1].split('"')[0]
+            s, e = int(f[3]) - 1, int(f[4])
+            a, b = gene_span.get(g, (s, e))[0:2]
+            gene_span[g] = (min(a, s), max(b, e), f[0])
+            t = f[8].split('transcript_id "')[1].split('"')[0]
+            if t in want_tx:
+                exons[t].append((s, e))
+    for g, (s, e, c) in gene_span.items():
+        spans[c].append((s, e, g))
+    for c in spans:
+        spans[c].sort()
+    introns = {t: {(a[1], b[0]) for a, b in zip(sorted(x), sorted(x)[1:])} for t, x in exons.items()}
+    return spans, introns, gene_span
+
+
+def genes_at(spans, chrom, a, b):
+    rows = spans.get(chrom, [])
+    i = bisect.bisect_right(rows, (b, float("inf"), ""))
+    return {g for s, e, g in rows[max(0, i - 2000):i] if s <= a and e >= b}
+
+
+def private_events(sim):
+    ev = tsv(sim / "cohort/truth_sample_events.tsv")
+    out = []
+    for r in ev.itertuples():
+        te = tsv(sim / r.sample_id / "truth_events.tsv").set_index("event_id").loc[r.event_id]
+        out.append(dict(sample=r.sample_id, event_id=r.event_id, label=label(r.event_id), gene=r.gene_id,
+                        chrom=r.chrom, start=int(r.start_0b), end=int(r.end_0b), parent=te.tx_id,
+                        event_tx=str(te.event_tx_ids).split(","), mols=int(r.obs_mols_h1 + r.obs_mols_h2)))
+    return out
+
+
+def event_junctions(sim, events, introns):
+    by_sample = defaultdict(list)
+    for e in events:
+        by_sample[e["sample"]].append(e)
+    for s, evs in by_sample.items():
+        tj = tsv(sim / s / "truth_junctions.tsv")
+        for e in evs:
+            rows = tj[tj.tx_id.isin(e["event_tx"])]
+            parent = introns.get(e["parent"], set())
+            js = {}
+            for r in rows.itertuples():
+                key = (int(r.intron_start_0b), int(r.intron_end_0b))
+                chim = e["label"] == "READTHROUGH_CHIMERA" and str(r.is_annotated).lower() == "true"
+                if key not in parent and not chim:
+                    js[key] = js.get(key, 0) + int(r.read_count)
+            e["junctions"] = js
+
+
+def load_matrix(samples, path_of, cols, key_cols):
+    frames = []
+    for i, s in enumerate(samples):
+        p = path_of(s)
+        if p.exists():
+            d = tsv(p, usecols=key_cols + cols)
+            d["si"] = i
+            frames.append(d)
+    return pd.concat(frames, ignore_index=True)
+
+
+def junction_calls(align, samples):
+    df = load_matrix(samples, lambda s: align / f"{s}.fraser.tsv", ["n_split", "total_denom", "jaccard"],
+                     ["chrom", "donor_0b", "acceptor_0b"])
+    df["a"] = df[["donor_0b", "acceptor_0b"]].min(axis=1)
+    df["b"] = df[["donor_0b", "acceptor_0b"]].max(axis=1)
+    keep = df.groupby(["chrom", "a", "b"]).n_split.transform("max") >= 3
+    df = df[keep]
+    jac = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="jaccard", aggfunc="max")
+    nsp = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="n_split", aggfunc="max")
+    den = df.pivot_table(index=["chrom", "a", "b"], columns="si", values="total_denom", aggfunc="max")
+    jac = jac.reindex(columns=range(len(samples)))
+    x = jac.fillna(0).to_numpy()
+    n = nsp.reindex(index=jac.index, columns=jac.columns).fillna(0).to_numpy()
+    dn = den.reindex(index=jac.index, columns=jac.columns).fillna(0).to_numpy()
+    delta, z = robust_z(x, 0.05)
+    call = (np.abs(delta) >= 0.1) & (np.abs(z) >= 3) & np.where(delta > 0, n >= 3, dn >= 10)
+    r, c = np.nonzero(call)
+    return {(samples[j], *jac.index[i]) for i, j in zip(r, c)}
+
+
+def coverage_calls(align, samples, suffix, cpm):
+    df = load_matrix(samples, lambda s: align / f"{s}.{suffix}.tsv", ["mean_depth_all"],
+                     ["chrom", "start", "end", "gene_id"])
+    m = df.pivot_table(index=["chrom", "start", "end", "gene_id"], columns="si", values="mean_depth_all",
+                       aggfunc="max").reindex(columns=range(len(samples))).fillna(0)
+    m = m[(m >= 1).any(axis=1)]
+    g = cpm.reindex(m.index.get_level_values("gene_id")).fillna(0).to_numpy()  # per-sample gene CPM
+    v = np.log2((m.to_numpy() + 0.1) / (g + 0.1))
+    delta, z = robust_z(v, 0.25)
+    call = (delta >= 1) & (z >= 3) & (m.to_numpy() >= 1)
+    r, c = np.nonzero(call)
+    return {(samples[j], *m.index[i]) for i, j in zip(r, c)}
+
+
+def expr_calls(counts, samples):
+    """counts: genes x samples DataFrame (raw). Returns {(sample, gene): padj}."""
+    c = counts[counts.median(axis=1) >= 10]
+    x = np.log2(c.to_numpy() / c.to_numpy().sum(axis=0) * 1e6 + 1)
+    x = x - x.mean(axis=1, keepdims=True)
+    u, s, vt = np.linalg.svd(x, full_matrices=False)
+    res = x - (u[:, :5] * s[:5]) @ vt[:5]
+    _, z = robust_z(res, 1e-6)
+    p = np.vectorize(lambda v: math.erfc(abs(v) / math.sqrt(2)))(z)
+    out = {}
+    for j, sname in enumerate(samples):
+        order = np.argsort(p[:, j])
+        m = len(order)
+        adj = np.minimum.accumulate((p[order, j] * m / np.arange(1, m + 1))[::-1])[::-1]
+        for k in np.nonzero(adj < 0.05)[0]:
+            out[(sname, c.index[order[k]])] = adj[k]
+    return out
+
+
+def outlier_score(calls, truth, associated):
+    tp = sum(1 for k in calls if k in truth)
+    fp = sum(1 for k in calls if k not in truth and k not in associated)
+    return dict(calls=len(calls), tp=tp, fp=fp, precision=tp / max(tp + fp, 1),
+                recall=len(truth & set(calls)) / max(len(truth), 1), n_truth=len(truth))
+
+
+def main():
+    setup, tag, out = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+    sim, align = setup / "sim", setup / f"align_{tag}"
+    samples = list(tsv(sim / "cohort/samples.tsv").sample_id)
+    events = private_events(sim)
+    spans, introns, _ = gtf_models(sim / "cohort/transcripts.gtf", {e["parent"] for e in events})
+    event_junctions(sim, events, introns)
+    assoc = {(e["sample"], e["gene"]) for e in events}
+    res = {"tag": tag, "samples": len(samples)}
+
+    # Expression outliers: PULSAR counts and truth counts through the same caller.
+    truth_c = tsv(sim / "cohort/truth_counts.tsv").set_index("gene_id")[samples]
+    pul = {s: tsv(align / f"{s}.genes.tsv").set_index("gene_id") for s in samples}
+    pul_c = pd.DataFrame({s: pul[s].raw_fragments for s in samples}).reindex(truth_c.index).fillna(0)
+    eo = tsv(sim / "cohort/truth_expression_outliers.tsv")
+    for name, min_med in (("all", 0), ("median_ge_100", 100)):
+        t = {(r.sample_id, r.gene_id) for r in eo.itertuples() if r.cohort_median_count >= min_med}
+        for src, mat in (("pulsar", pul_c), ("truth_counts", truth_c)):
+            calls = expr_calls(mat, samples)
+            sc = outlier_score(calls, t, assoc)
+            if name == "median_ge_100":  # precision is not stratified
+                sc = {k: sc[k] for k in ("recall", "n_truth")}
+            res[f"expr_{src}_{name}"] = sc
+
+    # Splicing: junction caller vs cohort splicing outliers (gene level) and private events.
+    jcalls = junction_calls(align, samples)
+    so = tsv(sim / "cohort/truth_splicing_outliers.tsv")
+    so_truth = {(r.sample_id, r.gene_id) for r in so.itertuples()}
+    per_call = [{(s, g) for g in genes_at(spans, c, a, b)} for s, c, a, b in jcalls]
+    flat = set().union(*per_call)
+    jprec = [any(k in so_truth or k in assoc for k in ks) for ks in per_call]
+    res["junction_caller"] = dict(calls=len(jcalls), precision=sum(jprec) / max(len(jprec), 1),
+                                  cohort_outlier_gene_recall=len(so_truth & flat) / max(len(so_truth), 1),
+                                  n_cohort_outliers=len(so_truth))
+
+    cpm = pd.DataFrame({s: pul[s].cpm for s in samples})[samples]  # genes x samples
+    cov = {}
+    for suffix in ("ir", "dog"):
+        if all((align / f"{s}.{suffix}.tsv").exists() for s in samples):
+            calls = coverage_calls(align, samples, suffix, cpm)
+            cov[suffix] = calls
+            fp = sum(1 for s, c, a, b, g in calls if (s, g) not in assoc)
+            res[f"{suffix}_caller"] = dict(calls=len(calls), fp=fp, precision=1 - fp / max(len(calls), 1))
+
+    # ASE (cases with --vcf run).
+    ase_calls, ase_truth = set(), set()
+    for s in samples:
+        p = align / f"{s}.vcf.genes.tsv"
+        if p.exists():
+            g = tsv(p)
+            ase_calls |= {(s, x) for x in g.gene_id[g.ase_padj_fdr < 0.05]}
+            ta = tsv(sim / s / "truth_ase.tsv")
+            ase_truth |= {(s, x) for x in ta.gene_id[ta.is_skewed.astype(str).str.lower() == "true"]}
+    if ase_calls:
+        tp = len(ase_calls & (ase_truth | assoc))
+        res["ase_caller"] = dict(calls=len(ase_calls), precision=tp / len(ase_calls),
+                                 skewed_gene_recall=len(ase_calls & ase_truth) / max(len(ase_truth), 1))
+
+    di = setup / f"analyses_{tag}/outliers.tsv"
+    di = tsv(di) if di.exists() and di.stat().st_size else pd.DataFrame(columns=["event_class"])
+    pe_calls = di[di.event_class == "DeepIntronic_Pseudoexon"]
+    es_calls = di[di.event_class == "Aberrant_ExonSkip"]
+
+    rows = []
+    for e in events:
+        s, lab = e["sample"], e["label"]
+        js = e.get("junctions", {})
+        jhit = any((s, e["chrom"], a, b) in jcalls for a, b in js)
+        pe_hit = any(c.carrier_sample.split(",")[0].strip() == s and c.chrom == e["chrom"]
+                     and abs(int(c.pe_start_0b) - e["start"]) <= 10 and abs(int(c.pe_end_0b) - e["end"]) <= 10
+                     for c in pe_calls.itertuples())
+        es_hit = any(c.carrier_sample.split(",")[0].strip() == s and c.chrom == e["chrom"]
+                     and any(abs(int(c.donor_0b) - a) <= 2 and abs(int(c.acceptor_0b) - b) <= 2 for a, b in js)
+                     for c in es_calls.itertuples()) if lab == "EXON_SKIP" else None
+        ir_hit = any(x[0] == s and x[1] == e["chrom"] and min(x[3], e["end"]) - max(x[2], e["start"])
+                     >= 0.5 * (e["end"] - e["start"]) for x in cov.get("ir", ()))
+        dog_hit = any(x[0] == s and x[4] == e["gene"] for x in cov.get("dog", ()))
+        ase_hit = (s, e["gene"]) in ase_calls
+        ta = tsv(sim / s / "truth_ase.tsv").set_index("gene_id")
+        het_reads = int(ta.h1_reads.get(e["gene"], 0) + ta.h2_reads.get(e["gene"], 0))
+        method = PRIMARY[lab]
+        support = (min(js.values(), default=0) if method == "pe" else sum(js.values()) if method == "junction"
+                   else e["mols"] if method in ("ir", "dog") else het_reads)
+        hits = dict(pe=pe_hit, junction=jhit, ir=ir_hit, dog=dog_hit, ase=ase_hit)
+        rows.append(dict(sample=s, event_id=e["event_id"], kind=lab, gene=e["gene"], method=method,
+                         support=support, event_mols=e["mols"], novel_junction_reads=sum(js.values()),
+                         het_snp_reads=het_reads, detected=hits[method], junction_caller=jhit,
+                         pe_screen=pe_hit, exonskip_screen=es_hit, ir_caller=ir_hit, dog_caller=dog_hit,
+                         ase_caller=ase_hit))
+    ev = pd.DataFrame(rows)
+    ev.to_csv(f"{out}.events.tsv", sep="\t", index=False)
+    ev["bin"] = pd.cut(ev.support, BINS + [float("inf")], right=False, labels=[f">={b}" for b in BINS])
+    res["recall_by_kind"] = {k: dict(n=len(g), recall=float(g.detected.mean())) for k, g in ev.groupby("kind")}
+    res["recall_by_support"] = {str(k): dict(n=len(g), recall=float(g.detected.mean()) if len(g) else None)
+                                for k, g in ev.groupby("bin", observed=False)}
+    res["pe_screen_calls"] = len(pe_calls)
+    res["pe_screen_true_calls"] = int(sum(
+        any(c.carrier_sample.split(",")[0].strip() == e["sample"] and c.chrom == e["chrom"]
+            and abs(int(c.pe_start_0b) - e["start"]) <= 10 and abs(int(c.pe_end_0b) - e["end"]) <= 10
+            for e in events if e["label"].startswith("PE_")) for c in pe_calls.itertuples()))
+    Path(f"{out}.json").write_text(json.dumps(res, indent=2, default=float))
+    print(json.dumps(res, indent=2, default=float))
+
+
+if __name__ == "__main__":
+    main()

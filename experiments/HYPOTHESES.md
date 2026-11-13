@@ -220,3 +220,43 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   VARIANTS="base=<sha> c2=<sha> c3b=<sha> c3a=<sha> c1=<sha>" sbatch ... scripts/cluster/h4c_loo.sh  # LOO
   python3 -I scripts/cluster/h4c_loo_table.py <raw> results/raw > results/raw/H4c_loo_table.md
   ```
+
+## `H7c` — 100-Sample Rare-Disease Cohort: Every Event Kind Across the Expression Range (pre-registered 2026-11-13, before any H7c run)
+
+- **Why:** H7/H7b tested 4 donor-gain pseudoexons and PTCs in 24 samples. A diagnostic cohort sees many event kinds at every expression level, so we want to know which kinds the PULSAR + pulsar-analyses chain recovers, and from how many truth reads on.
+- **Design:** 100 samples (85 controls, 15 cases), stranded 2x150 (dUTP), 10M fragments, GRCh38 + GENCODE v46 + GIAB HG002, seed 42. H7 NB design (3 latent factors, 2 batches, t5 residuals, 1e-3 expression outliers at |z| = 3, 1e-3 splicing outliers) with `de_fraction = 0` (no case/control DE, so case groups do not look like outliers).
+  - **Private case events** (`h7c_pick_events.py <gtf> <H7b truth_de.tsv> GRCh38.fa 15 47 3-10,10-30,30-100,100-300,300-600,600-inf`): 12 kinds x 6 baseline-TPM bins = 72 events, each in its own protein-coding gene (Ensembl canonical, autosomal), dealt round robin to the 15 cases. Kinds: donor-gain pseudoexon (het, psi 0.5, NMD escape 0.3), acceptor-gain pseudoexon (canonical donor on the reference, acceptor created by one SNV), homozygous pseudoexon (psi 0.5 on both haplotypes; variant on both, fixed in `dc687cd`), exon skip (middle exon, psi_H1 0.6), intron retention (300 bp - 3 kb intron, psi_H1 0.5), A5SS / A3SS (site moved 4-40 bp onto a canonical motif, psi_H1 0.6), PTC with incomplete NMD (H2, escape 0.3), monoallelic (H2 silenced), allelic imbalance (H1 AAF 0.8), DoG readthrough (fraction 0.2, 10 kb decay, no gene within 30 kb downstream), readthrough chimera (fraction 0.1 into the nearest same-strand multi-exon gene within 100 kb). Expression outliers come from the cohort model (injected in every sample).
+  - **PULSAR** (`main` `bb780c0`, built in scratch) run as pulsar-analyses does (no VCF, `--primary-only --low-mem`, the H7 index), adding `--out-ir --out-dog`; cases are run a second time with `--vcf HG002` for ASE (an oracle genotype, reported as such). pulsar-analyses `master` `ca92ce6`, H7 config.
+  - **Callers** (`h7c_events.py`; fixed here): (a) pseudoexons: `DeepIntronic_Pseudoexon` in the carrier, both ends within 10 bp; (b) FRASER-style junction caller on `--out-fraser` intron Jaccard: junctions with >= 3 split reads in some sample, absent = 0, call |delta| >= 0.1 and |z| >= 3 vs the cohort median (SD = max(1.4826 MAD, 0.05)), up-calls need >= 3 split reads, down-calls a denominator >= 10; an event is found if one of its novel junctions is called in the carrier; (c) IR / DoG: log2((mean depth + 0.1) / (gene CPM + 0.1)) per `--out-ir` intron / `--out-dog` region, call delta >= 1 and z >= 3 (SD floor 0.25) with carrier depth >= 1; (d) ASE: `ase_padj_fdr < 0.05` on the event gene in the `--vcf` run; (e) expression outliers: log2(CPM + 1) of genes with median count >= 10, top 5 principal components removed, robust z, two-sided normal p, per-sample BH FDR < 0.05. The same expression caller is run on the truth counts as a ceiling.
+  - **Primary method per kind:** pseudoexons (a); exon skip, A5SS, A3SS, chimera (b); IR and DoG (c); monoallelic, allelic imbalance, PTC (d). pulsar-analyses `Aberrant_ExonSkip` (+-2 bp on the skip junction) is reported, not gated.
+  - **Truth support per event:** pseudoexon = truth reads on its weaker novel junction; other junction kinds = truth reads on its novel junctions; IR / DoG = event molecules; ASE kinds = truth reads over heterozygous SNPs of the gene (`truth_ase.tsv`). **Observable** = support >= 5 (pseudoexon; the screen needs 3 split reads), >= 10 (junction kinds), >= 50 molecules (IR / DoG), >= 20 het-SNP reads (ASE).
+- **Quantitative Gates:**
+  1. Per-sample annotated-junction recall >= 0.95 and split-count Pearson(log1p) >= 0.95, median and minimum over 100 samples (H7).
+  2. Gene-count Pearson(log1p) median >= 0.95 (H7/H7b observed 0.953-0.958).
+  3. Pseudoexons (3 subtypes pooled): screen recall >= 0.75 over observable events and precision >= 0.5 (H7). Per subtype reported.
+  4. Junction-level events (exon skip, A5SS, A3SS, chimera pooled): junction-caller recall >= 0.8 over observable events (H7b: PULSAR junction recall 0.985 and >= 0.67 of created-junction reads, so >= 10-read junctions should be callable); each of these kinds with >= 3 observable events >= 0.6 (small n). Junction-caller precision (calls on a gene with a truth splicing outlier or private event in that sample) >= 0.5.
+  5. IR and DoG (exploratory, no prior PULSAR data): recall >= 0.5 each over observable events.
+  6. ASE: monoallelic recall >= 0.8, allelic imbalance and PTC recall >= 0.5 each over observable events; ASE call precision against `truth_ase.tsv` skewed genes (or private events) >= 0.8.
+  7. Expression outliers: PULSAR-count recall (all injected) >= truth-count recall - 0.05 and precision >= truth-count precision - 0.05 (the caller's own ceiling).
+  8. Created-junction reads (H10 gate 3, H7b table) on all 15 cases: PULSAR pooled read recall on pseudoexon junctions >= best of STAR 2-pass / HISAT2 (H10 commands and indexes). Other kinds reported.
+  Recall as a function of truth support (bins 0, 5, 10, 30, 100, 300) is reported, not gated.
+- **Verification Command (slurm-hpc):**
+  ```bash
+  python3 -I scripts/cluster/h7c_pick_events.py gencode.v46.gtf <h7b>/sim/cohort/truth_de.tsv GRCh38.fa 15 47 3-10,10-30,30-100,100-300,300-600,600-inf > $R/events_h7c.toml
+  H7C_PULSAR=<bb780c0 build> H7C_TAG=main_bb780c0 scripts/cluster/h7c_submit.sh h7c
+  # re-score another PULSAR build on the same reads:
+  H7C_NO_SIM=1 H7C_NO_CMP=1 H7C_PULSAR=<bin> H7C_TAG=<label> scripts/cluster/h7c_submit.sh h7c
+  ```
+
+## `H11` — Other Library Types: SE 1x100, Unstranded 2x100, 2x250, ONT dRNA (RNA004, RNA002), ONT cDNA, HiFi (pre-registered 2026-11-13, before any H11 run)
+
+- **Design:** one 16-sample cohort (12 controls, 4 cases) per library type, H7c design and seed 42; 10M fragments (short) or 1M reads (long). Cases carry the 12 H7c kinds once each, genes with baseline TPM 100-600 (`h7c_pick_events.py ... 4 48 100-600`), 3 per case. Simulator flags: `--single --read-len 100`; `--strandedness unstranded --read-len 100`; `--read-len 250 --frag-mean 500 --frag-sd 80`; `--mode ont-drna` (RNA004), `--mode ont-drna --drna-chemistry rna002`, `--mode ont-cdna`, `--mode hifi`. PULSAR as in H7c (short reads: all count tracks; long reads: `--preset <mode> --long`, BAM only, because PULSAR emits count tracks only for `--pair/--single`), for CTRL_01 and the cases. Comparators on CTRL_01 and the cases: STAR 2-pass + HISAT2 (short), minimap2 with the H10 presets (long).
+- **Quantitative Gates:**
+  1. Short-read types: per-sample annotated-junction recall >= 0.95 and split Pearson >= 0.95 (median of 16); PULSAR `mapping_f1` >= best of STAR / HISAT2 - 0.01 on CTRL_01 and CASE_01 (H10 gates 1 and 7).
+  2. Long-read types: PULSAR `mapping_f1` >= minimap2 - 0.02 on CTRL_01 and CASE_01 (H10 gate 2). Junction F1 reported.
+  3. Short-read types: events found by their H7c primary method, pooled over the observable events of the 3 types, recall >= 0.75. Long reads: pooled novel-junction read recall of PULSAR vs minimap2 reported (no PULSAR caller exists for long reads).
+- **Verification Command (slurm-hpc):**
+  ```bash
+  python3 -I scripts/cluster/h7c_pick_events.py gencode.v46.gtf <h7b>/sim/cohort/truth_de.tsv GRCh38.fa 4 48 100-600 > $R/events_h11.toml
+  H7C_PULSAR=<bb780c0 build> H7C_TAG=main_bb780c0 scripts/cluster/h7c_submit.sh h11_se100 h11_pe100u h11_pe250 h11_ont_drna h11_ont_drna002 h11_ont_cdna h11_hifi
+  ```
