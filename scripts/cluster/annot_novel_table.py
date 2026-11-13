@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""H15: novel-junction table by novelty class and source, stdlib only.
+"""H18: novel-junction table by novelty class and source, stdlib only.
 
     annot_novel_table.py <simA dir> <scores dir> <aligner>=<bam> ...   -> JSON on stdout
     annot_novel_table.py selftest

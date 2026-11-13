@@ -305,7 +305,7 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
   ```
 
-## `H15` — Aligner Annotation That Is Not the Truth: Hidden Isoforms and Novelty Classes (pre-registered 2026-11-13, before any H15 run)
+## `H18` — Aligner Annotation That Is Not the Truth: Hidden Isoforms and Novelty Classes (pre-registered 2026-11-13, before any H18 run)
 
 - **Why:** until now every aligner got `transcripts.gtf`, the full simulated annotation including event isoforms (README Limits), so "novel" junction recall was only measurable with an external reduced GTF (H13b gap 5, SQANTI-SIM). `aligner_gtf_hide_fraction` (`--aligner-gtf-hide-fraction`) writes `aligner.gtf`: annotated isoforms minus a seeded fraction of multi-exon ones (Bernoulli per transcript id, so every cohort sample hides the same isoforms), never event-derived or unannotated isoforms. Truth: `truth_hidden_transcripts.tsv` and `truth_junction_novelty.tsv` (`annotated` / `novel_in_catalog` = both splice sites are sites of `aligner.gtf` introns / `novel_not_in_catalog`; coordinates, strand-agnostic). Default off: no new files, config TOML unchanged.
 - **Design:** `pulsar-sim` (`feat/aligner-gtf-poison`) `simulate`, GRCh38 + GENCODE v46, 2M pairs 2x150 (default `sr` model), `--aligner-gtf-hide-fraction 0.1`, seed 42. Every aligner gets only `aligner.gtf`: PULSAR `0c0b7a1` an index built on it, STAR 2.7.11b 2-pass with it as sjdb (`--sjdbOverhang 149`), HISAT2 2.2.1 a plain GRCh38 index plus its splice sites. Scored by `simbench_score.py` (H13 rules) against `aligner.gtf`, split by novelty class.
@@ -317,10 +317,10 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
 - **Reported, not gated:** novel read-junction recall, novel junction-set recall and false novel junctions per class and aligner (H13b gap 5 found STAR / HISAT2 ahead of PULSAR on recall, PULSAR ahead on false novel junctions).
 - **Verification Command (slurm-hpc):** `scripts/cluster/annot_bench.sh simA | normA | index <pulsar|star|hisat2> | align <a> | score <a>` (header of the script has the `sbatch` lines).
 
-## `H16` — Poison-Exon Event: Observed Ψ and Gene-Count Reduction on GRCh38 (pre-registered 2026-11-13, before any H16 run)
+## `H19` — Poison-Exon Event: Observed Ψ and Gene-Count Reduction on GRCh38 (pre-registered 2026-11-13, before any H19 run)
 
 - **Model:** `kind = "poison_exon"` splices the exon into every annotated isoform whose intron contains it, moving share `Ψ_h` of each onto an inclusion copy; a copy whose first in-frame stop (frame of the isoform's longest ATG ORF) is a new PTC > 55 nt upstream of its last exon junction survives NMD with `r` (`1` with `--nmd-inhibition`). Expected: observed Ψ = `Ψ r / (Ψ r + 1 − Ψ)`, gene molecules scale by `1 − Ψ (1 − r) m_h` (`m_h` = NMD-target share of the gene's isoform weight). Exons that create no NMD-eligible PTC in any isoform are rejected.
-- **Design:** preset `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, Ψ_H1 0.4, Ψ_H2 0.1, r 0.2) and a Ψ = 0 copy as baseline; GRCh38 + GENCODE v46, 4M pairs 2x150, SCN1A set to 2000 TPM on the H15 baseline draw, `--pre-mrna 0 --splice-noise 0` (pre-mRNA / noise molecules count toward the gene but not the event isoforms), seed 42. PULSAR `0c0b7a1` (full GENCODE v46 index) on both runs: `--out-fraser`, `--out-counts`.
+- **Design:** preset `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, Ψ_H1 0.4, Ψ_H2 0.1, r 0.2) and a Ψ = 0 copy as baseline; GRCh38 + GENCODE v46, 4M pairs 2x150, SCN1A set to 2000 TPM on the H18 baseline draw, `--pre-mrna 0 --splice-noise 0` (pre-mRNA / noise molecules count toward the gene but not the event isoforms), seed 42. PULSAR `0c0b7a1` (full GENCODE v46 index) on both runs: `--out-fraser`, `--out-counts`.
 - **Quantitative Gates:**
   1. Unit tests: Ψ / gene-scale arithmetic, PTC detection on both strands, rejection of in-frame / exonic exons, and a streamed two-gene run where observed share and gene-count ratio match the model (`cargo test`).
   2. The preset applies (`nmd_targets >= 1`).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""H16: check the SCN1A poison-exon run (simB1) against the model and the psi = 0 baseline (simB0), stdlib only.
+"""H19: check the SCN1A poison-exon run (simB1) against the model and the psi = 0 baseline (simB0), stdlib only.
 
-    annot_poison_check.py <annot root>    -> JSON on stdout (gates 2-5 of experiments/HYPOTHESES.md H16)
+    annot_poison_check.py <annot root>    -> JSON on stdout (gates 2-5 of experiments/HYPOTHESES.md H19)
     annot_poison_check.py selftest
 
 Inputs under the root: simB{0,1}/truth_events.tsv, truth_reads.tsv, truth_junctions.tsv and

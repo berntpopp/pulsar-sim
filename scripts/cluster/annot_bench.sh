@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# H15 (aligner.gtf hides annotated isoforms) and H16 (SCN1A poison exon) on GRCh38 + GENCODE v46, slurm-hpc.
+# H18 (aligner.gtf hides annotated isoforms) and H19 (SCN1A poison exon) on GRCh38 + GENCODE v46, slurm-hpc.
 #
 #   A=$SCR/annot; S=$A/src/scripts/cluster
 #   sbatch -p short -c 16 --mem 32G $S/annot_bench.sh simA                  # 2M pairs, hide 0.1 -> simA/
@@ -9,7 +9,7 @@
 #   sbatch -p short -c 2 --mem 8G $S/annot_bench.sh score <pulsar|star|hisat2>     # -> scoresA/<a>.json
 #   sbatch -p short -c 16 --mem 32G $S/annot_bench.sh simB <0|1>            # 0: psi = 0 baseline, 1: preset
 #   sbatch -p short -c 16 --mem 64G $S/annot_bench.sh alignB <0|1>          # PULSAR FRASER counts + gene counts
-#   python3 -I $S/annot_poison_check.py $A                                  # H16 table
+#   python3 -I $S/annot_poison_check.py $A                                  # H19 table
 #
 # Every aligner gets only simA/aligner.gtf: PULSAR an index built on it, STAR a 2-pass genome with it as
 # sjdb, HISAT2 a plain genome index plus its splice sites (as H13b gap 5). Seed 42 throughout.
