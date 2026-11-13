@@ -1,3 +1,4 @@
+// loc-allow: vendored ablation copy of PULSAR splicing_cohort.rs; kept line-for-line comparable with the original
 //! H14 ablation copy of PULSAR integration/v0.19 e9d5372 `pulsar-core/src/splicing_cohort.rs` (vendored, same
 //! licence/owner); switches in `Ablate` (defaults reproduce the original). Not used by PULSAR.
 #![allow(dead_code, clippy::all)]
