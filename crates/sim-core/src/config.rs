@@ -335,6 +335,8 @@ pub struct SimConfig {
     pub internal_priming_rate: f64,
     /// `hifi` Kinnex/MAS-seq truncated-array rate (segment loses its 3' end and poly(A)).
     pub kinnex_truncation_rate: f64,
+    /// Splicing-noise scale (`splice_noise`): `1.0` = the platform rate fitted on real data, `0` = off.
+    pub splice_noise: f64,
     /// `ont-drna` chemistry (`rna002` | `rna004`); selects error rates and the quality profile.
     pub drna_chemistry: DrnaChemistry,
     /// `hifi` Revio quality binning (`revio-q40` | `revio-q50`); selects the quality profile.
@@ -398,6 +400,7 @@ impl Default for SimConfig {
             antisense_rate: 0.01,
             internal_priming_rate: 0.0,
             kinnex_truncation_rate: 0.0,
+            splice_noise: 0.0,
             drna_chemistry: DrnaChemistry::Rna004,
             hifi_quality_bins: HifiQualityBins::RevioQ40,
             event: Vec::new(),
@@ -411,12 +414,20 @@ impl SimConfig {
     pub fn for_mode(mode: ReadMode) -> Self {
         let mut cfg = Self {
             read_mode: mode,
+            splice_noise: crate::splice_noise::DEFAULT_SPLICE_NOISE,
             ..Self::default()
         };
         cfg.strandedness = match mode {
             ReadMode::Sr => Strandedness::Reverse,
             ReadMode::OntCdna => Strandedness::Unstranded,
             ReadMode::OntDrna | ReadMode::Hifi => Strandedness::Forward,
+        };
+        // Nascent pre-mRNA share fitted on the H13 training runs' intronic read share (Geuvadis 3.1%, SG-NEx
+        // cDNA 4.0%; `simbench_premrna_fit.sh`); RNA004 and HiFi fits were rejected on held-out runs.
+        cfg.pre_mrna_fraction = match mode {
+            ReadMode::Sr => 0.0472,
+            ReadMode::OntCdna => 0.0654,
+            ReadMode::OntDrna | ReadMode::Hifi => 0.0,
         };
         match mode {
             ReadMode::Sr => {}
@@ -502,6 +513,9 @@ impl SimConfig {
             | ScenarioPreset::LongNagnagRare => Self::for_mode(ReadMode::OntDrna),
             _ => Self::for_mode(ReadMode::Sr),
         };
+        // Adversarial presets are controlled cases: no background splicing noise or nascent RNA.
+        cfg.splice_noise = 0.0;
+        cfg.pre_mrna_fraction = 0.0;
         cfg.scenario = Some(preset);
         cfg.sample_id = format!("SIM_{}", preset.as_str().replace('-', "_"));
         apply_scenario_overrides(&mut cfg, preset);

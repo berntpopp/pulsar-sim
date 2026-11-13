@@ -260,16 +260,15 @@ fn learn_length_stats(mapped: &[&TruthAlignment]) -> (usize, f64, f64, f64, f64)
     seq_lens.sort_unstable();
     let read_len = seq_lens[seq_lens.len().div_euclid(2)].max(30);
 
-    let tlens: Vec<f64> = mapped
+    // Unspliced R1 records only, robust log-normal: on RNA-seq genome alignments TLEN spans every intron
+    // between the mates, so a plain mean is dominated by intron lengths (it hit the 1000 bp clamp, H13).
+    let mut tlens: Vec<f64> = mapped
         .iter()
         .filter(|a| a.tlen > 0 && a.flag & 0x40 != 0)
+        .filter(|a| !a.cigar.iter().any(|op| matches!(op, CigarOp::N(_))))
         .map(|a| f64::from(a.tlen))
         .collect();
-    let (frag_mean, frag_sd) = if tlens.len() >= 2 {
-        mean_and_sd(&tlens)
-    } else {
-        (320.0, 35.0)
-    };
+    let (frag_mean, frag_sd) = lognormal_from_quartiles(&mut tlens).unwrap_or((320.0, 35.0));
 
     let log_aligned: Vec<f64> = mapped
         .iter()
@@ -395,6 +394,23 @@ fn learn_expression_stats(mapped: &[&TruthAlignment]) -> (f64, f64, f64) {
     (log_mu.max(1.0), log_sd.clamp(0.1, 2.5), disp)
 }
 
+/// Mean and SD of the log-normal matched to the median and lower quartile of `vals` (>= 4 values): the
+/// lower half ignores an upper tail of up to 50% (mates with an annotated intron between them).
+fn lognormal_from_quartiles(vals: &mut [f64]) -> Option<(f64, f64)> {
+    if vals.len() < 4 {
+        return None;
+    }
+    vals.sort_unstable_by(f64::total_cmp);
+    let q = |quarter: usize| vals[((vals.len() - 1) * quarter).div_euclid(4)];
+    let (q25, q50) = (q(1), q(2));
+    if q25 <= 0.0 || q50 <= 0.0 {
+        return None;
+    }
+    let sigma = (q50 / q25).ln() / 0.6745;
+    let mean = q50 * (sigma * sigma / 2.0).exp();
+    Some((mean, mean * ((sigma * sigma).exp() - 1.0).sqrt()))
+}
+
 fn mean_and_sd(vals: &[f64]) -> (f64, f64) {
     if vals.is_empty() {
         return (0.0, 1.0);
@@ -406,4 +422,20 @@ fn mean_and_sd(vals: &[f64]) -> (f64, f64) {
     }
     let var = vals.iter().map(|v| (*v - mean).powi(2)).sum::<f64>() / (n - 1.0);
     (mean, var.sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lognormal_from_quartiles;
+
+    #[test]
+    fn fragment_length_ignores_an_intron_tail() {
+        // 300 pairs around 170 bp plus 100 pairs whose TLEN spans a 20 kb intron: the mean must stay near 185.
+        let mut v: Vec<f64> = (0..300).map(|i| 120.0 + f64::from(i % 100)).collect();
+        v.extend((0..100).map(|_| 20_000.0));
+        let (mean, sd) = lognormal_from_quartiles(&mut v).expect("enough values");
+        assert!((150.0..300.0).contains(&mean), "mean {mean}");
+        assert!(sd < 300.0, "sd {sd}");
+        assert!(lognormal_from_quartiles(&mut [1.0, 2.0]).is_none());
+    }
 }

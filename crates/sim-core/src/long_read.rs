@@ -1,4 +1,5 @@
-//! Long-read span selection: 3'-anchored reads with platform-specific 5' truncation, ONT cDNA
+//! Long-read span selection: empirical 5'/3' end loss where fitted (`read_ends`), else 3'-anchored
+//! reads with platform-specific 5' truncation; ONT cDNA
 //! oligo-dT internal priming at A-rich stretches, and Kinnex/MAS-seq truncated arrays.
 
 use rand::Rng;
@@ -7,6 +8,7 @@ use crate::config::{ReadMode, SimConfig};
 use crate::genome::Strand;
 use crate::haplotype::TxBase;
 use crate::math::{f64_to_usize, sample_beta, sample_drna_truncation_fraction, usize_to_f64};
+use crate::read_ends::{end_table, sample_end_loss};
 use crate::read_gen::ReadArtifact;
 
 /// Internal-priming window (`>= 6` consecutive A or `> 60%` A in 20 nt, transcript sense).
@@ -109,14 +111,26 @@ pub(crate) fn select_long_read_span<R: Rng + ?Sized>(
             f64_to_usize(usize_to_f64(len) * rng.gen_range(0.2..0.8)).max(MIN_LONG_READ.min(len));
         artifact = ReadArtifact::KinnexTruncated;
     }
-    let trunc = sample_truncation(rng, cfg.read_mode);
-    let keep =
-        f64_to_usize((1.0 - trunc) * usize_to_f64(avail)).clamp(MIN_LONG_READ.min(avail), avail);
-    let uncovered = 1.0 - usize_to_f64(keep) / usize_to_f64(len.max(1));
+    // Transcript-sense read window [s5, e3): empirical joint end loss where fitted, else 3'-anchored.
+    let (s5, e3) = if let Some(table) = end_table(cfg) {
+        let (l5, mut l3) = sample_end_loss(rng, table, len);
+        if artifact == ReadArtifact::InternalPriming {
+            l3 = 0.0; // the priming site is the read's 3' end
+        }
+        let e3 = avail.min(len - f64_to_usize(l3 * usize_to_f64(len)).min(len));
+        let s5 = f64_to_usize(l5 * usize_to_f64(len)).min(e3.saturating_sub(MIN_LONG_READ.min(e3)));
+        (s5, e3)
+    } else {
+        let trunc = sample_truncation(rng, cfg.read_mode);
+        let keep = f64_to_usize((1.0 - trunc) * usize_to_f64(avail))
+            .clamp(MIN_LONG_READ.min(avail), avail);
+        (avail - keep, avail)
+    };
+    let uncovered = 1.0 - usize_to_f64(e3 - s5) / usize_to_f64(len.max(1));
     let trunc_permille = u16::try_from(f64_to_usize((uncovered * 1000.0).round())).unwrap_or(0);
     let (start, end) = match strand {
-        Strand::Plus => (avail - keep, avail),
-        Strand::Minus => (len - avail, len - avail + keep),
+        Strand::Plus => (s5, e3),
+        Strand::Minus => (len - e3, len - s5),
     };
     LongSpan {
         start,
@@ -180,15 +194,32 @@ mod tests {
     }
 
     #[test]
-    fn long_reads_are_three_prime_anchored() {
+    fn rna002_reads_are_three_prime_anchored() {
         let tr = trace_of(&b"ACGT".repeat(500));
         let mut rng = ChaCha8Rng::seed_from_u64(9);
+        let mut cfg = SimConfig::for_mode(ReadMode::OntDrna);
+        cfg.set_drna_chemistry(crate::config::DrnaChemistry::Rna002);
+        let p = select_long_read_span(&mut rng, &cfg, &tr, Strand::Plus);
+        assert_eq!(p.end, tr.len());
+        let m = select_long_read_span(&mut rng, &cfg, &tr, Strand::Minus);
+        assert_eq!(m.start, 0);
+    }
+
+    #[test]
+    fn fitted_platforms_lose_both_ends_and_mirror_on_minus() {
+        let tr = trace_of(&b"ACGT".repeat(500));
         for mode in [ReadMode::OntDrna, ReadMode::OntCdna, ReadMode::Hifi] {
             let cfg = SimConfig::for_mode(mode);
-            let p = select_long_read_span(&mut rng, &cfg, &tr, Strand::Plus);
-            assert_eq!(p.end, tr.len());
-            let m = select_long_read_span(&mut rng, &cfg, &tr, Strand::Minus);
-            assert_eq!(m.start, 0);
+            let (mut rp, mut rm) = (ChaCha8Rng::seed_from_u64(5), ChaCha8Rng::seed_from_u64(5));
+            let mut full3 = 0;
+            for _ in 0..400 {
+                let p = select_long_read_span(&mut rp, &cfg, &tr, Strand::Plus);
+                let m = select_long_read_span(&mut rm, &cfg, &tr, Strand::Minus);
+                assert!(p.end - p.start >= MIN_LONG_READ && p.end <= tr.len());
+                assert_eq!((m.start, m.end), (tr.len() - p.end, tr.len() - p.start));
+                full3 += usize::from(p.end == tr.len());
+            }
+            assert!(full3 < 400, "{mode:?}: no read lost its 3' end");
         }
     }
 }

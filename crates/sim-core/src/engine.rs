@@ -7,7 +7,9 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use crate::cigar::extract_cigar_introns;
-use crate::cohort::{build_de_truth, build_junction_and_asj_tables, build_tx_sampling_cdf};
+use crate::cohort::{
+    append_noise_junctions, build_de_truth, build_junction_and_asj_tables, build_tx_sampling_cdf,
+};
 use crate::config::{ReadMode, SimConfig, SimError, derive_rng_seed};
 use crate::event_apply::apply_events;
 use crate::events::{
@@ -21,9 +23,11 @@ use crate::haplotype::{
     synthesize_phased_variants,
 };
 use crate::library::sequence_molecule;
+use crate::math::usize_to_f64;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
 use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_one, prepare_transcripts};
 use crate::sites::SiteIndex;
+use crate::splice_noise::noisy_tx;
 
 /// Molecules simulated per ordered parallel chunk (bounds peak memory independent of `read_count`).
 pub const CHUNK_MOLECULES: usize = 1 << 15;
@@ -54,6 +58,23 @@ impl RunPlan {
         self.chrom_idx
             .get(name)
             .map(|&i| self.reference.chroms[i].seq.as_slice())
+    }
+
+    /// Expected molecules of transcript `idx` in this run (`read_count x` its sampling probability).
+    pub(crate) fn expected_molecules(&self, cfg: &SimConfig, idx: usize) -> f64 {
+        let hi = self.cdf.get(idx).copied().unwrap_or(0.0);
+        let lo = idx
+            .checked_sub(1)
+            .and_then(|i| self.cdf.get(i))
+            .copied()
+            .unwrap_or(0.0);
+        let total = self
+            .cdf
+            .last()
+            .copied()
+            .unwrap_or(1.0)
+            .max(f64::MIN_POSITIVE);
+        (hi - lo) / total * usize_to_f64(cfg.read_count)
     }
 
     pub(crate) fn trace(&self, p_tx: &PreparedTx, hap: Haplotype) -> Vec<TxBase> {
@@ -248,6 +269,8 @@ pub struct RunTally {
     gene_hap: HashMap<String, (usize, usize)>,
     tx_hap: HashMap<String, (usize, usize)>,
     junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
+    /// Junctions seen in splicing-noise molecules -> `(gene_id, tx_id, strand)`.
+    noise_jx: HashMap<(String, usize, usize), (String, String, crate::genome::Strand)>,
 }
 
 impl RunTally {
@@ -263,6 +286,26 @@ impl RunTally {
         self.junction_hap
             .get(&(String::from(chrom), start_0b, end_0b))
             .map_or(0, |&(h1, h2)| h1 + h2)
+    }
+
+    /// Remember the junctions of a splicing-noise molecule for its `truth_junctions.tsv` rows.
+    fn record_noise(&mut self, mol: &MoleculeResult) {
+        if mol.row.event_kind != crate::genome::SpliceEventKind::SplicingNoise {
+            return;
+        }
+        for aln in &mol.alns {
+            for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
+                self.noise_jx
+                    .entry((aln.chrom.clone(), s, e))
+                    .or_insert_with(|| {
+                        (
+                            mol.row.gene_id.clone(),
+                            mol.row.tx_id.clone(),
+                            mol.row.strand,
+                        )
+                    });
+            }
+        }
     }
 
     fn absorb(&mut self, chunk: &[MoleculeResult]) {
@@ -282,6 +325,7 @@ impl RunTally {
                 hap_slot(&mut self.tx_hap, &mol.row.tx_id),
                 mol.row.haplotype,
             );
+            self.record_noise(mol);
             for aln in &mol.alns {
                 self.alignments += 1;
                 for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
@@ -381,6 +425,15 @@ fn simulate_molecule_once(
     } else if mol.is_pre_mrna {
         pre_ptx = build_pre_mrna_window(cfg, base_ptx, mol, chrom_seq.len());
         (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
+    } else if let Some(noisy) = noisy_tx(
+        rng,
+        cfg,
+        plan.expected_molecules(cfg, mol.tx_idx),
+        base_ptx,
+        chrom_seq,
+    ) {
+        pre_ptx = noisy;
+        (&pre_ptx, plan.trace(&pre_ptx, mol.haplotype))
     } else {
         (base_ptx, plan.trace(base_ptx, mol.haplotype))
     };
@@ -448,8 +501,14 @@ pub fn finalize_truth(_cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> Run
             g.h2_reads = h2;
         }
     }
-    let (junction_truth, asj_rows) =
+    let (mut junction_truth, asj_rows) =
         build_junction_and_asj_tables(&plan.reference, &tally.junction_hap);
+    append_noise_junctions(
+        &plan.reference,
+        &mut junction_truth,
+        &tally.noise_jx,
+        &tally.junction_hap,
+    );
     let (event_truth, dog_truth) = finalize_events(&plan.events, &tally.tx_hap, &tally.gene_hap);
     RunTruth {
         event_truth,

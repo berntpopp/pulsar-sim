@@ -76,6 +76,10 @@ pub enum SpliceEventKind {
     DownstreamOfGene,
     /// Spliced readthrough chimera joining two adjacent same-strand genes.
     ReadthroughChimera,
+    /// Per-molecule splicing noise (shifted site or skipped exon), not a biological event.
+    SplicingNoise,
+    /// Unspliced nascent pre-mRNA molecule (gene-body window), background, not an event.
+    PreMrna,
 }
 
 impl SpliceEventKind {
@@ -94,6 +98,8 @@ impl SpliceEventKind {
             Self::CrypticPseudoexon => "cryptic_pseudoexon",
             Self::DownstreamOfGene => "dog",
             Self::ReadthroughChimera => "readthrough_chimera",
+            Self::SplicingNoise => "splicing_noise",
+            Self::PreMrna => "pre_mrna",
         }
     }
 }
