@@ -31,7 +31,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H11 / H11b | other library types; short-read event-screen misses | [H11 expression](results/H11_expr_calibration.md), [H11b](results/H11b_sr_event_screen.md) |
 | H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
-| H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
+| H14 | junction-outlier caller: beta-binomial benchmark caller; matched-budget comparison and Rust screen ablation for the PULSAR CLI (keep the shipped screen, N ≥ 100) | [H14](results/H14_junction_threshold.md) |
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 
