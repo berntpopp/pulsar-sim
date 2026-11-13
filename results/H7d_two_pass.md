@@ -119,6 +119,12 @@ Novel-junction fragments on the case events (`h7c_count.py`, cases pooled):
 - **Next lever for recall:** let known (annotated or learned) junctions accept 3–4 bp overhangs. STAR uses 3 bp for database junctions. This would address 19 of the 26 remaining H7b misses. It needs a guard against chance matches, such as an exact overhang and the learned penalty. It touches the rescue code, so coordinate it with the long-read work.
 - **Junction filtering when learning** (STAR `outSJfilter*` per motif, Portcullis, 2passtools): not changed here. Learning is not where the false junctions come from. Two-pass adds only 27, and the BAM-counted false junctions on the 5 samples are identical between arms. A stricter non-canonical rule, such as STAR's 30-bp overhang, would hit the variant-created TT-AG / CT-AG donors that H7b is about. Test it on its own.
 
+## Literature context (provided by the coordinator; not re-checked here)
+
+- **Veeneman et al. 2016, Bioinformatics (btv642):** two-pass gains come almost entirely from short-overhang reads. This fits the data here: the one oracle-fixed fragment and most remaining misses are short overhangs.
+- **HISAT, Kim et al. 2015 (PMID 25751142):** reuses splice sites found earlier in the same run instead of a second pass, the same idea as PULSAR v0.18.0. The HISAT2 2-pass arm above gains 1 fragment.
+- **lh3's 2025 blog on minimap2 `splice:sr`:** 2-pass doubled runtime (2983 s vs 1554 s) for no measurable gain once annotation is used. That was a global metric; here novel-junction recall gains a little (+1 to +10 fragments), and global metrics do not move.
+
 ## Design notes (not implemented)
 
 - **Cohort mode (DROP/GTEx-style multi-sample 2-pass):** pass 1 per sample writes its learned table (`--junctions-out`). A merge keeps junctions seen in ≥N samples, and pass 2 reads the union (`--junctions-in`), with a hash of the table in `@PG`.
