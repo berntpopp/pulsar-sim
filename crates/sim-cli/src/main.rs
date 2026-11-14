@@ -8,10 +8,10 @@ use std::process::ExitCode;
 
 use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
-    CohortDesign, DrnaChemistry, HifiQualityBins, ObservedDistributions, ReadMode, RunPlan,
-    ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable, build_synthetic_reference,
-    compare_distributions, format_cigar, learn_profile_from_alignments, plan_cohort_with_qtl,
-    plan_run, simulate_run,
+    CohortDesign, DrnaChemistry, HifiQualityBins, LibPrep, ObservedDistributions, ReadMode,
+    RunPlan, ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable,
+    build_synthetic_reference, compare_distributions, format_cigar, learn_profile_from_alignments,
+    plan_cohort_with_qtl, plan_run, simulate_run,
 };
 use sim_io::{
     io_err, load_cohort_design, load_cohort_genotypes, load_config_file, load_events_file,
@@ -70,7 +70,7 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50] [--aligner-gtf-hide-fraction <f64>]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50] [--aligner-gtf-hide-fraction <f64>] [--libprep <libprep.toml>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [--counts-only] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
@@ -191,6 +191,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
                 cfg.kinnex_truncation_rate = parse_num(val, "--kinnex-truncation-rate")?;
             }
             "--splice-noise" => cfg.splice_noise = parse_num(val, "--splice-noise")?,
+            "--libprep" => cfg.libprep = load_libprep_file(val)?,
             "--aligner-gtf-hide-fraction" => {
                 cfg.aligner_gtf_hide_fraction =
                     Some(parse_num(val, "--aligner-gtf-hide-fraction")?);
@@ -204,6 +205,12 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
         idx += 2;
     }
     Ok(())
+}
+
+fn load_libprep_file(path: &str) -> Result<LibPrep, SimError> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| SimError::InvalidInput(format!("--libprep {path}: {e}")))?;
+    LibPrep::from_toml_str(&raw)
 }
 
 fn run_matched(args: &[String]) -> Result<String, SimError> {

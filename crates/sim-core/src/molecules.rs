@@ -24,8 +24,10 @@ pub struct SampledMolecule {
     pub haplotype: Haplotype,
     /// True if this molecule is unspliced nascent pre-mRNA spanning introns (`CAMPAREE`).
     pub is_pre_mrna: bool,
-    /// True if this fragment is a PCR duplicate of the preceding molecule (`BEERS2`/`TKSM`).
+    /// True if this fragment is a PCR duplicate of read `origin_idx` (`BEERS2`/`TKSM`).
     pub is_pcr_duplicate: bool,
+    /// Read index whose biological molecule and fragment this read copies (`mol_idx` if original).
+    pub origin_idx: usize,
     /// True if this molecule underwent in-vitro cDNA ligation chimerism (`Badread`/`TKSM`).
     pub is_chimera: bool,
     /// Optional partner transcript index for chimeric molecules.
@@ -57,25 +59,21 @@ pub fn gc_survival_multiplier(gc_frac: f64, gc_bias_strength: f64) -> f64 {
     (-gc_bias_strength * dev * dev).exp().clamp(0.05, 1.0)
 }
 
-/// Draw molecule `mol_idx` (a pure function of `(seed, sample_id, mol_idx)` and the sampling table).
-///
-/// A PCR duplicate re-emits the biological molecule drawn at `mol_idx - 1`.
+/// Draw read `idx.0`, a copy of read `idx.1`'s biological molecule (a pure function of
+/// `(seed, sample_id, idx)` and the sampling table); `idx.1 != idx.0` marks a PCR duplicate
+/// (origins come from [`crate::libprep::PcrFamilies::origins`]).
 #[must_use]
 pub fn sample_molecule(
     cfg: &SimConfig,
     cdf: &[f64],
     prepared: &[PreparedTx],
-    mol_idx: usize,
+    idx: (usize, usize),
 ) -> SampledMolecule {
-    let mut rng = mol_rng(cfg, mol_idx);
-    let is_dup = cfg.pcr_dup_rate > 0.0 && mol_idx > 0 && rng.gen_bool(cfg.pcr_dup_rate);
-    let mut mol = if is_dup {
-        draw_biological(cfg, cdf, prepared, mol_idx - 1)
-    } else {
-        draw_biological(cfg, cdf, prepared, mol_idx)
-    };
+    let (mol_idx, origin_idx) = idx;
+    let mut mol = draw_biological(cfg, cdf, prepared, origin_idx);
     mol.mol_idx = mol_idx;
-    mol.is_pcr_duplicate = is_dup;
+    mol.origin_idx = origin_idx;
+    mol.is_pcr_duplicate = origin_idx != mol_idx;
     mol
 }
 
@@ -118,6 +116,7 @@ fn draw_biological(
         haplotype,
         is_pre_mrna,
         is_pcr_duplicate: false,
+        origin_idx: mol_idx,
         is_chimera,
         chimera_partner_tx_idx,
         rel_start_permille,

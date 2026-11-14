@@ -4,7 +4,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use sim_core::{DogTruth, EventSpec, EventTruth, FusionTruth, SimError, parse_events_toml};
+use sim_core::libprep::{read_umi, sr_qname};
+use sim_core::{
+    DogTruth, EventSpec, EventTruth, FusionTruth, PcrFamilies, SimConfig, SimError,
+    parse_events_toml,
+};
 
 use crate::io_err;
 use crate::parsers::read_text_file;
@@ -12,6 +16,33 @@ use crate::parsers::read_text_file;
 /// Load an events TOML file (`[[event]]` array).
 pub fn load_events_file(path: impl AsRef<Path>) -> Result<Vec<EventSpec>, SimError> {
     parse_events_toml(&read_text_file(path)?)
+}
+
+/// Write `truth_umi.tsv` (`sr` with `umi_len > 0`): per read its name, its family (the original
+/// read it was amplified from), the family's true UMI and the UMI as read.
+pub fn write_umi_tsv(path: &Path, cfg: &SimConfig) -> Result<(), SimError> {
+    use std::io::Write as _;
+    let file = fs::File::create(path).map_err(|e| io_err(path, e))?;
+    let mut out = std::io::BufWriter::new(file);
+    let fam = PcrFamilies::new(cfg);
+    let mut text = String::from("qname\tfamily\tumi_true\tumi_read\n");
+    for start in (0..cfg.read_count).step_by(1 << 16) {
+        let end = (start + (1 << 16)).min(cfg.read_count);
+        for (idx, origin) in (start..end).zip(fam.origins(cfg, start..end)) {
+            if let Some((truth, read)) = read_umi(cfg, origin, idx) {
+                let q = sr_qname(cfg, idx, Some(&read));
+                let _ = writeln!(
+                    text,
+                    "{q}\t{}\t{truth}\t{read}",
+                    sr_qname(cfg, origin, None)
+                );
+            }
+        }
+        out.write_all(text.as_bytes())
+            .map_err(|e| io_err(path, e))?;
+        text.clear();
+    }
+    out.flush().map_err(|e| io_err(path, e))
 }
 
 fn opt(v: Option<f64>) -> String {

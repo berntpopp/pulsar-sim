@@ -7,6 +7,7 @@ use crate::cigar::{ReadBaseStep, TruthAlignment, cigar_ref_span, compose_and_ver
 use crate::config::{ReadMode, ScenarioPreset, SimConfig, SimError};
 use crate::genome::Strand;
 use crate::haplotype::{RnaEditingSite, TxBase};
+use crate::libprep::UmiLocation;
 use crate::long_read::select_long_read_span;
 use crate::math::{f64_to_usize, sample_lognormal};
 use crate::molecules::{SampledMolecule, append_chimera_soft_clip, to_fastq_record};
@@ -146,14 +147,52 @@ pub(crate) fn sequence_short<R: Rng + ?Sized, T: TraceView + ?Sized>(
     ctx: (&SampledMolecule, &T, &[RnaEditingSite]),
 ) -> Result<MoleculeResult, SimError> {
     let (mol, trace, editing_sites) = ctx;
+    let frag = draw_fragment(rng, cfg, p_tx, mol, trace);
+    let ctx = (mol, trace, editing_sites, frag);
+    if mol.is_pcr_duplicate {
+        // Same fragment as the original (its stream drew it), own sequencing errors.
+        let mut own = crate::libprep::dup_seq_rng(cfg, mol.mol_idx);
+        return sequence_fragment(&mut own, cfg, p_tx, chrom_seq, ctx);
+    }
+    sequence_fragment(rng, cfg, p_tx, chrom_seq, ctx)
+}
+
+/// Fragment `(start, end)` on the trace and whether R1 reads sense: a molecule-level draw that a
+/// PCR duplicate shares with its original.
+type Fragment = (usize, usize, bool);
+
+fn draw_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    p_tx: &PreparedTx,
+    mol: &SampledMolecule,
+    trace: &T,
+) -> Fragment {
     let trace_len = trace.trace_len();
-    let qname = format!("{}:R{:06}", cfg.sample_id, mol.mol_idx + 1);
-    let rlen = cfg.read_len.min(trace_len.div_euclid(2).max(30));
-    let frag_len = sample_fragment_len(rng, cfg, mol).clamp(MIN_INSERT.min(trace_len), trace_len);
+    let frag_len = draw_frag_len(rng, cfg, trace_len);
     let start_max = trace_len.saturating_sub(frag_len);
     let frag_start = (start_max * usize::from(mol.rel_start_permille)).div_euclid(1000);
-    let frag_end = (frag_start + frag_len).min(trace_len);
     let r1_sense = cfg.strandedness.read1_is_sense(rng, cfg.antisense_rate);
+    if !cfg.libprep.biases_fragments() {
+        return (frag_start, (frag_start + frag_len).min(trace_len), r1_sense);
+    }
+    let r1_left = (p_tx.tx.strand == Strand::Plus) == r1_sense;
+    let (start, len) =
+        crate::libprep::resample_fragment(rng, cfg, trace, (frag_start, frag_len), r1_left);
+    (start, (start + len).min(trace_len), r1_sense)
+}
+
+fn sequence_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    p_tx: &PreparedTx,
+    chrom_seq: &[u8],
+    ctx: (&SampledMolecule, &T, &[RnaEditingSite], Fragment),
+) -> Result<MoleculeResult, SimError> {
+    let (mol, trace, editing_sites, (frag_start, frag_end, r1_sense)) = ctx;
+    let umi = crate::libprep::read_umi(cfg, mol.origin_idx, mol.mol_idx);
+    let qname = crate::libprep::sr_qname(cfg, mol.mol_idx, umi.as_ref().map(|u| u.1.as_str()));
+    let rlen = cfg.read_len.min(trace.trace_len().div_euclid(2).max(30));
     let r1_left = (p_tx.tx.strand == Strand::Plus) == r1_sense;
     let ins = rlen.min(frag_end - frag_start);
     let artifact = if cfg.strandedness == Strandedness::Reverse && r1_sense {
@@ -176,8 +215,13 @@ pub(crate) fn sequence_short<R: Rng + ?Sized, T: TraceView + ?Sized>(
     } else {
         (read(!r1_left, false, &mut ed_hits), None)
     };
-    let (alns, r1_fq, r2_fq) =
+    let (alns, mut r1_fq, mut r2_fq) =
         emit_short_records(&qname, mates, chrom_seq, p_tx, (mol, cfg, r1_left))?;
+    if let Some((_, read)) = umi.filter(|_| cfg.libprep.umi_location == UmiLocation::Comment) {
+        for fq in std::iter::once(&mut r1_fq).chain(r2_fq.as_mut()) {
+            fq.name = format!("{} RX:Z:{read}", fq.name);
+        }
+    }
     let edited_cnt = ed_hits.iter().filter(|(_, e)| *e).count();
     let row = build_pair_truth_row(
         &qname,
@@ -259,18 +303,16 @@ fn emit_short_records(
     Ok((vec![aln], fq, None))
 }
 
-/// Log-normal insert length with arithmetic `frag_len_mean` / `frag_len_sd` (PCR duplicates reuse the mean).
-fn sample_fragment_len<R: Rng + ?Sized>(
+/// Log-normal insert length with arithmetic `frag_len_mean` / `frag_len_sd`, clamped to the trace.
+pub(crate) fn draw_frag_len<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
-    mol: &SampledMolecule,
+    trace_len: usize,
 ) -> usize {
-    if mol.is_pcr_duplicate {
-        return f64_to_usize(cfg.frag_len_mean);
-    }
     let m = cfg.frag_len_mean.max(1.0);
     let sigma2 = (1.0 + (cfg.frag_len_sd / m).powi(2)).ln();
     f64_to_usize(sample_lognormal(rng, m.ln() - 0.5 * sigma2, sigma2.sqrt()))
+        .clamp(MIN_INSERT.min(trace_len), trace_len)
 }
 
 /// Soft-clip the `TruSeq` adapter (then poly-G on 2-colour chemistry, random bases otherwise) after
