@@ -17,19 +17,22 @@ pub fn perturb_shift_junction(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
     out
 }
 
-/// Perturbation 2: drop an indel (`I` or `D`) from a read (`H3`).
+/// Perturbation 2: drop the indels (`I`/`D`) of the first read that has any (`H3`).
 #[must_use]
 pub fn perturb_drop_indel(alns: &[TruthAlignment]) -> Vec<TruthAlignment> {
     let mut out = alns.to_vec();
-    for a in &mut out {
-        if let Some(pos) = a
-            .cigar
+    // Every indel of that read: a surviving same-length indel on the read could still match the
+    // dropped one along a shifted diagonal (`same_indel_event`).
+    if let Some(a) = out.iter_mut().find(|a| {
+        a.cigar
             .iter()
-            .position(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
-        {
-            a.cigar[pos] = CigarOp::M(a.cigar[pos].len());
-            a.nm = a.nm.saturating_add(1);
-            break;
+            .any(|op| matches!(op, CigarOp::I(_) | CigarOp::D(_)))
+    }) {
+        for op in &mut a.cigar {
+            if matches!(op, CigarOp::I(_) | CigarOp::D(_)) {
+                *op = CigarOp::M(op.len());
+                a.nm = a.nm.saturating_add(1);
+            }
         }
     }
     out
@@ -71,6 +74,7 @@ pub fn perturb_editing_false_snp(
             h1_alt: true,
             h2_alt: false,
             phase_set: 1,
+            event_id: None,
         });
     }
     out
@@ -102,13 +106,13 @@ mod tests {
     #[test]
     fn self_score_is_exact_h3() {
         let b = make_test_bundle();
-        let r = score_bundle(&b, &b.alignments, &b.variants);
+        let r = score_bundle(&b, &b.alignments, Some(&b.variants));
         assert!((r.mapping_f1 - 1.0).abs() < 1e-9 && (r.base_cigar_accuracy - 1.0).abs() < 1e-9);
         assert!(r.edit_diff.abs() < 1e-9 && (r.junction_f1_0bp - 1.0).abs() < 1e-9);
-        assert!((r.snp_f1 - 1.0).abs() < 1e-9 && (r.indel_f1 - 1.0).abs() < 1e-9);
-        assert!(r.editing_fpr.abs() < 1e-9 && r.mec_switch_error.abs() < 1e-9);
+        assert_eq!((r.snp_f1, r.indel_f1), (Some(1.0), Some(1.0)));
+        assert!((r.cigar_indel_recall - 1.0).abs() < 1e-9);
+        assert!(r.editing_fpr == Some(0.0) && r.mec_switch_error.abs() < 1e-9);
         assert!((r.ase_spearman_r - 1.0).abs() < 1e-9 && (r.asj_f1 - 1.0).abs() < 1e-9);
-        assert!((r.cohort_outlier_auprc - 1.0).abs() < 1e-9);
 
         let mut untagged = b.alignments.clone();
         for a in &mut untagged {
@@ -116,32 +120,41 @@ mod tests {
             a.hp = 1;
             a.ps = 1;
         }
-        let u = score_bundle(&b, &untagged, &b.variants);
+        let u = score_bundle(&b, &untagged, Some(&b.variants));
         assert!(u.ase_spearman_r > 0.75 && u.asj_f1 > 0.75 && u.mec_switch_error < 0.05);
     }
 
     #[test]
     fn all_five_perturbations_degrade_target_metrics_h3() {
         let b = make_test_bundle();
-        let p_junc = score_bundle(&b, &perturb_shift_junction(&b.alignments), &b.variants);
-        assert!(p_junc.junction_f1_0bp < 1.0 && (p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
+        let p_junc = score_bundle(
+            &b,
+            &perturb_shift_junction(&b.alignments),
+            Some(&b.variants),
+        );
+        // One read's +4 bp shift is a single-read junction: filtered from the set F1 (min support 2),
+        // penalised by the per-read junction metrics.
+        assert!(p_junc.read_junction_recall_0bp < 1.0 && p_junc.read_junction_precision_0bp < 1.0);
+        assert!((p_junc.junction_f1_10bp - 1.0).abs() < 1e-9);
 
-        let p_indel = score_bundle(&b, &perturb_drop_indel(&b.alignments), &b.variants);
+        let p_indel = score_bundle(&b, &perturb_drop_indel(&b.alignments), Some(&b.variants));
         assert!(
-            p_indel.base_cigar_accuracy < 1.0 && p_indel.indel_f1 < 1.0 && p_indel.edit_diff > 0.0
+            p_indel.base_cigar_accuracy < 1.0
+                && p_indel.cigar_indel_recall < 1.0
+                && p_indel.edit_diff > 0.0
         );
 
-        let p_mate = score_bundle(&b, &perturb_unmap_mate(&b.alignments), &b.variants);
+        let p_mate = score_bundle(&b, &perturb_unmap_mate(&b.alignments), Some(&b.variants));
         assert!(p_mate.mapping_f1 < 1.0);
 
-        let p_hp = score_bundle(&b, &perturb_swap_hp(&b.alignments), &b.variants);
+        let p_hp = score_bundle(&b, &perturb_swap_hp(&b.alignments), Some(&b.variants));
         assert!(p_hp.mec_switch_error > 0.0);
 
         let p_ed = score_bundle(
             &b,
             &b.alignments,
-            &perturb_editing_false_snp(&b.variants, &b.editing_sites),
+            Some(&perturb_editing_false_snp(&b.variants, &b.editing_sites)),
         );
-        assert!(p_ed.editing_fpr > 0.0 && p_ed.snp_f1 < 1.0);
+        assert!(p_ed.editing_fpr > Some(0.0) && p_ed.snp_f1 < Some(1.0));
     }
 }

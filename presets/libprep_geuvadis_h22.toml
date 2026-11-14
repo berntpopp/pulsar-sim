@@ -1,0 +1,185 @@
+# H20 library-prep preset for Geuvadis-like TruSeq 2x75 unstranded libraries (`--libprep presets/libprep_geuvadis.toml`).
+# Fitted on 4 Geuvadis individuals only (HG00285, HG00380, HG00180, NA12399; H16 PULSAR BAMs, first 6M pairs):
+# start weights and GC curve = train composition / curve, then 2 iterative-proportional-fitting steps (sim seeds
+# 201, 202); PCR cycles / efficiency are protocol values, library size interpolated from a 6M-pair grid (seed 301)
+# to the train duplicate fraction 0.122. Held-out evaluation: results/H20_library_prep.md (preset at 4a3640e).
+# H20b (results/H20b_dup_tail.md): per-molecule Beta PCR efficiency (mean 0.5, concentration 20) and library
+# size from the offline tail fit on the same train runs (check sim seed 401: duplicate fraction 0.131 vs 0.122);
+# start_bias_sample_sd = SD of the fitted per-run start-bias exponents (train only).
+start_bias_r1 = [
+    [0.42227, 1.72847, 1.32965, 0.57994],
+    [0.74536, 0.90623, 1.04953, 1.31725],
+    [0.95423, 1.03717, 1.06822, 0.94739],
+    [1.22520, 0.90939, 1.15375, 0.71487],
+    [1.25690, 0.77170, 1.14993, 0.82153],
+    [1.41985, 0.87524, 0.87754, 0.82689],
+    [0.57205, 0.96445, 0.72001, 1.74566],
+    [0.83495, 1.26994, 0.86571, 1.03682],
+    [0.78832, 1.08903, 0.95049, 1.17774],
+    [1.49271, 0.76294, 0.93986, 0.80418],
+    [0.94365, 1.22671, 1.11947, 0.72764],
+    [0.77741, 1.15145, 1.00347, 1.07928],
+]
+start_bias_r2 = [
+    [0.40709, 1.76898, 1.31199, 0.57341],
+    [0.73847, 0.92239, 1.06819, 1.29235],
+    [0.94056, 1.05924, 1.08482, 0.92467],
+    [1.20465, 0.94032, 1.16447, 0.69580],
+    [1.24597, 0.77773, 1.15742, 0.81964],
+    [1.40867, 0.88960, 0.88153, 0.81909],
+    [0.57336, 0.96366, 0.73256, 1.73336],
+    [0.83527, 1.27302, 0.86429, 1.03477],
+    [0.78710, 1.09124, 0.95593, 1.17164],
+    [1.48321, 0.77004, 0.94277, 0.80338],
+    [0.94350, 1.23285, 1.11706, 0.72488],
+    [0.77918, 1.15089, 1.00809, 1.07318],
+]
+frag_gc_curve = [1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 0.88899, 0.86984, 0.96829, 0.98766, 0.98363, 0.94394, 0.92268, 0.88088, 0.64082, 0.56752, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283]
+pcr_cycles = 15
+pcr_efficiency = 0.5
+pcr_library_size = 135780000
+pcr_efficiency_concentration = 20.0
+start_bias_sample_sd = 0.049
+# H22 (results/H22_rrna_loci.md): pcr_library_size 62870000 -> 135780000 by the pre-registered correction (check sim 602:
+# duplicate fraction 0.186 vs train 0.122; PCR 0.118 from the truth BAM). Loci (h22_loci.py fit; train runs only, top-20 bins ['chr21:82', 'chrM:0', 'chr6:735', 'chr7:55', 'chrX:129', 'chr1:6', 'chr12:65', 'chr9:1330', 'chr14:1058', 'chr15:447', 'chr6:332', 'chr9:193', 'chr2:888', 'chr19:494', 'chr12:561', 'chr1:1539', 'chr15:825', 'chr13:453', 'chr5:408', 'chr17:83']): contamination = rRNA-gene bins, excess over the baseline sim; theta from train (pairs, fragments), PCR fraction 0.1124 removed.
+loci_share_sdlog = 0.5334
+
+[[loci]]
+chrom = "chr21"
+start = 8209000
+end = 8219000
+share = 0.057721
+theta = 80852.03
+
+[[loci]]
+chrom = "chr21"
+start = 8254000
+end = 8256000
+share = 0.000188
+theta = 0.0
+
+[[loci]]
+chrom = "chr21"
+start = 8260000
+end = 8261000
+share = 0.0006941
+theta = 0.0
+
+[[loci]]
+chrom = "chrM"
+start = 0
+end = 17000
+share = 0.0348656
+theta = 306982.94
+
+[[loci]]
+chrom = "chr6"
+start = 73500000
+end = 73600000
+share = 0.0
+theta = 37213.17
+
+[[loci]]
+chrom = "chr7"
+start = 5500000
+end = 5600000
+share = 0.0
+theta = 42082.26
+
+[[loci]]
+chrom = "chrX"
+start = 12900000
+end = 13000000
+share = 0.0
+theta = 8680.08
+
+[[loci]]
+chrom = "chr1"
+start = 600000
+end = 700000
+share = 0.0
+theta = 18893.71
+
+[[loci]]
+chrom = "chr12"
+start = 6500000
+end = 6600000
+share = 0.0
+theta = 47688.62
+
+[[loci]]
+chrom = "chr9"
+start = 133000000
+end = 133100000
+share = 0.0
+theta = 17563.97
+
+[[loci]]
+chrom = "chr15"
+start = 44700000
+end = 44800000
+share = 0.0
+theta = 16910.28
+
+[[loci]]
+chrom = "chr6"
+start = 33200000
+end = 33300000
+share = 0.0
+theta = 11081.21
+
+[[loci]]
+chrom = "chr9"
+start = 19300000
+end = 19400000
+share = 0.0
+theta = 15656.27
+
+[[loci]]
+chrom = "chr19"
+start = 49400000
+end = 49500000
+share = 0.0
+theta = 32056.96
+
+[[loci]]
+chrom = "chr12"
+start = 56100000
+end = 56200000
+share = 0.0
+theta = 25063.2
+
+[[loci]]
+chrom = "chr1"
+start = 153900000
+end = 154000000
+share = 0.0
+theta = 9971.19
+
+[[loci]]
+chrom = "chr15"
+start = 82500000
+end = 82600000
+share = 0.0
+theta = 5278.13
+
+[[loci]]
+chrom = "chr13"
+start = 45300000
+end = 45400000
+share = 0.0
+theta = 20635.63
+
+[[loci]]
+chrom = "chr5"
+start = 40800000
+end = 40900000
+share = 0.0
+theta = 4503.76
+
+[[loci]]
+chrom = "chr17"
+start = 8300000
+end = 8400000
+share = 0.0
+theta = 7504.12

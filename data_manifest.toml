@@ -27,3 +27,449 @@ sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 bytes = 0
 license = "CC0-1.0 (NIST Public Domain)"
 citation = "Wagner et al., Cell Genomics 2022 (doi:10.1016/j.xgen.2022.100219)"
+
+# Platform fits (v0.2): only the first 200k reads of each run are streamed
+# (`scripts/cluster/fit_platforms.sh`: `curl | samtools fastq -T '*' | head | gzip -n`);
+# sha256/bytes are of the derived subset FASTQ.gz, the url is the full source run.
+
+[[datasets]]
+id = "ont_open_data_hg002_rna004_polya1_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: HG002 poly(A) direct RNA, SQK-RNA004, Dorado HAC basecalls; first 200k reads (rna004.fq.gz). Fits the ont-drna rna004 quality/error/length model."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/HG002/RNA004/HG002_RNA004_PolyA_1/HG002_RNA004_PolyA_1.bam"
+sha256 = "7ea4eade0ae1383a37c4a263d853b705c2c194cbfbd2478fe354cb6ec18a9de3"
+bytes = 378736113
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_hg002_flnc_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, HG002 (DATA-Revio-HG002-1/2-FLNC/flnc.bam); first 200k FLNC reads (kinnex_flnc.fq.gz). Fits the hifi quality/error/length model."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-HG002-1/2-FLNC/flnc.bam"
+sha256 = "c8c130dffcec6d402a103730229808b010c49c10684e19f11364bcf395baf6d9"
+bytes = 306124457
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA HG002 Revio dataset (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_hg002_sreads_subset200k"
+description = "Same run, segmented S-reads before primer/poly(A) removal (1-Sreads/segmented.bam); first 200k reads (kinnex_sreads.fq.gz). Measures residual array artifacts (supplementary alignments, internal poly(A))."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-HG002-1/1-Sreads/segmented.bam"
+sha256 = "5245576183bf1c454e3e4cbaa6bc9bb9e46d979525c4b6aafeea6c5636958fd2"
+bytes = 304945896
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA HG002 Revio dataset (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+# H4b out-of-sample validation (`scripts/cluster/h4_validate.sh`): first 200k reads of each run,
+# streamed and never stored in full; sha256/bytes are of the derived subset FASTQ.gz. `source_md5`
+# is the md5 the archive publishes for the FULL file, where one exists.
+
+[[datasets]]
+id = "ont_open_data_hg002_rna004_polya2_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: HG002 poly(A) direct RNA, SQK-RNA004, Dorado HAC, second flow cell (technical replicate of the fit run); first 200k reads."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/HG002/RNA004/HG002_RNA004_PolyA_2/HG002_RNA004_PolyA_2.bam"
+sha256 = "5a17581fad5f4bf651924a416ccb19392fe47e0cf7e35f7f31bd16b03193669e"
+bytes = 371260860
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "ont_open_data_uhrr_rna004_polya1_subset200k"
+description = "ONT open data UHRR_HG002_2026.06: Universal Human Reference RNA (different sample), SQK-RNA004, Dorado HAC; first 200k reads."
+url = "https://ont-open-data.s3.amazonaws.com/UHRR_HG002_2026.06/basecalls/dRNA/HAC/UHRR/RNA004/UHRR_RNA004_PolyA_1/UHRR_RNA004_PolyA_1.bam"
+sha256 = "013f243dd7295c51825dc9f1c23b8293ebdba0db568c1c523ef41a99c8ef9811"
+bytes = 348589827
+license = "CC-BY-4.0 (ONT Open Data)"
+citation = "Oxford Nanopore Technologies, UHRR/HG002 RNA004 open dataset UHRR_HG002_2026.06 (https://registry.opendata.aws/ont-open-data/)"
+
+[[datasets]]
+id = "ena_err13726215_hek293t_rna004_subset200k"
+description = "ENA ERR13726215 (PRJEB76145, University Medical Center Mainz): HEK293T poly(A) direct RNA, RNA004, PromethION, sample RNA004_polyA_dRNA_HEK293T_SampleC; first 200k reads. Other lab and cell line."
+url = "https://ftp.sra.ebi.ac.uk/vol1/fastq/ERR137/015/ERR13726215/ERR13726215.fastq.gz"
+source_md5 = "60acc7f9fc38f78d3cd269fe9d7e7a1c"
+sha256 = "9a03221cbad507db79939d3a8028b95e10fe0afece6761f73cc99393acc10e63"
+bytes = 152735346
+license = "INSDC public data (no use restrictions; ENA/INSDC data policy)"
+citation = "ENA study PRJEB76145, 'Selective RNA modification in situ by circular gRNAs in designer organelles' (University Medical Center Mainz)"
+
+[[datasets]]
+id = "sra_srr30786403_vcap_rna004_subset200k"
+description = "SRA SRR30786403 (PRJNA1164773, GSM8534853): VCaP poly(A) direct RNA, SQK-RNA004, default basecalling, PromethION; first 200k reads. Other lab and cell line."
+url = "https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR307/003/SRR30786403/SRR30786403_1.fastq.gz"
+source_md5 = "87878631e4c423a8829360dfd31dbf2c"
+sha256 = "3d55ebd7d5a9e7b488c3a3e8b5e56cdac7b715230857ce6ac902ab054b204019"
+bytes = 216258251
+license = "INSDC public data (no use restrictions; ENA/INSDC data policy)"
+citation = "SRA study PRJNA1164773, 'A Genomic Language Model for Chimera Artifact Detection in Nanopore Direct RNA Sequencing'"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_scri_heart_control_flnc_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, Seattle Children's Research Institute Sample3 heart control (2-FLNC/flnc.bam); first 200k FLNC reads. Other lab and tissue."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-SCRI-Sample3-Heart-Control/2-FLNC/flnc.bam"
+sha256 = "3680ad6477835a98a2bd74269dadbe0718404360a0dbe980b5edabb0bf524058"
+bytes = 262149537
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_kinnex_flrna_revio_uhrr_flnc1_subset200k"
+description = "PacBio Kinnex full-length RNA, Revio, UHRR (2-FLNC/flnc-1.bam); first 200k FLNC reads. Other sample."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-Revio-UHRR/2-FLNC/flnc-1.bam"
+sha256 = "6d858816abcc00f727a24c0f899ff43655dd71e5db3f46a36a4f7e7ea0b7fecb"
+bytes = 237185110
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "pacbio_isoseq_sequel2_uhrr_flnc1_subset200k"
+description = "PacBio Kinnex/Iso-Seq full-length RNA, Sequel II, UHRR (DATA-SQ2-UHRR/2-FLNC/flnc-1.bam); first 200k FLNC reads. Other instrument (unbinned CCS qualities)."
+url = "https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/DATA-SQ2-UHRR/2-FLNC/flnc-1.bam"
+sha256 = "198bbbc2507bd8e6703034040b64cb16b51690f5bf4816eae5a848582643ead5"
+bytes = 326285930
+license = "PacBio public dataset (released for unrestricted research use; no SPDX licence stated)"
+citation = "Pacific Biosciences, Kinnex full-length RNA datasets (https://downloads.pacbcloud.com/public/dataset/Kinnex-full-length-RNA/)"
+
+[[datasets]]
+id = "geuvadis_chrx_subsets_err188428_err188454_err204916"
+description = "Geuvadis HiSeq 2000 2x75 chrX read subsets (nf-core/test-datasets rnasplice), ERR188428 (HG00099), ERR188454 (NA19207), ERR204916 (NA19225); re-aligned with STAR together with the sr fit sample ERR188383. sha256 of R1/R2: 86ba6259.../0564b771..., 28b68dd6.../a429376c..., c18212cc.../4d095061... (full values in results/H4b_out_of_sample.md)."
+url = "https://raw.githubusercontent.com/nf-core/test-datasets/rnasplice/chrX_subset/testdata/"
+sha256 = "86ba62598285c692571e0c0c35af82c0356d1313cc4d4a2bc45963664da686ff"
+bytes = 691876
+license = "CC0 / Public Archive (ENA ERP001942 Geuvadis) / MIT (nf-core/test-datasets)"
+citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531); nf-core/test-datasets rnasplice"
+
+# H12 expression-model fit (`scripts/fit_expression.py`, `scripts/cluster/h12_validate.sh`); bulk files
+# live on bih-hpc only (`$SCR/deprec/data`). GTEx Portal open-access tier (gene read counts and public
+# annotations; no access restriction for these files).
+
+[[datasets]]
+id = "gtex_v8_gene_reads_lcl"
+description = "GTEx v8 RNA-SeQC gene read counts, Cells - EBV-transformed lymphocytes (174 samples, 56,200 genes, GENCODE v26)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-gex/v8/rna-seq/counts-by-tissue/gene_reads_2017-06-05_v8_cells_ebv-transformed_lymphocytes.gct.gz"
+sha256 = "35c51c808fd6710e156ab0ecd9c1b0f68f61329af8a0822d01bd9c8e0e468467"
+bytes = 9136302
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_gene_reads_fibroblasts"
+description = "GTEx v8 RNA-SeQC gene read counts, Cells - Cultured fibroblasts (504 samples); held-out tissue for H12"
+url = "https://storage.googleapis.com/adult-gtex/bulk-gex/v8/rna-seq/counts-by-tissue/gene_reads_2017-06-05_v8_cells_cultured_fibroblasts.gct.gz"
+sha256 = "4d2abe24ea23e7297932496ce087caafc396eb01135be5ef8755ef9dc8f2fb12"
+bytes = 23602793
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_sample_attributes"
+description = "GTEx v8 open-access sample attributes (SMGEBTCH expression batch)"
+url = "https://storage.googleapis.com/adult-gtex/annotations/v8/metadata-files/GTEx_Analysis_v8_Annotations_SampleAttributesDS.txt"
+sha256 = "74f6ab4c34ed2648d708a0ae6e6dff324f6c86ea723ae7d1c37d76f5221148f0"
+bytes = 11512258
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+[[datasets]]
+id = "gtex_v8_subject_phenotypes"
+description = "GTEx v8 open-access subject phenotypes (SEX, AGE bracket)"
+url = "https://storage.googleapis.com/adult-gtex/annotations/v8/metadata-files/GTEx_Analysis_v8_Annotations_SubjectPhenotypesDS.txt"
+sha256 = "821bdaff39e7a9a1d166919b3c786724c2b79c2861aeb936a2537a0f59b066f7"
+bytes = 20271
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+# H14 (scripts/cluster/h14_fetch_1kgp.sh): 1000 Genomes 30x NYGC phased panel, chr1-22; MD5 checked against the EBI
+# 20220804_manifest.txt. Only rare (INFO/AF < 0.001) SNV/indel carriers in gene bodies are extracted for H14.
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr1"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr1; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr1.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "c15bb52b8ee1fe0835d11634631e2fe1b259b5ed7bb5615536641919596e7819"
+bytes = 2390515911
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr2"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr2; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr2.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "9c82055d2a5dde853ea379fa1c2ccbb467639abd6fcd8b96b3a138d05e39cab7"
+bytes = 2506332497
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr3"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr3; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr3.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "624cb7ac0c5117b6041921d3da7401da1b5b08828276459dde7a8326844238a5"
+bytes = 2097106049
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr4"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr4; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr4.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "fbe81919abe7926eb7373e279cb7af61b4aea97e8be4f5b318cf2876636675f7"
+bytes = 2086491071
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr5"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr5; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr5.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "b8f2c4544bf3aea8e95646da34ab15f70ffa63346258c064ab9ffe2d8857d171"
+bytes = 1899165551
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr6"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr6; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr6.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "8b761f32e24e82b6187c66101a47d75e15801552f4b7ef23a18e17ec51dd1cc2"
+bytes = 1878333223
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr7"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr7; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr7.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "bfaf20414a76c87520ce197a4eee8c2337713f5c5ffacc71a7a2bf5a8e185af5"
+bytes = 1751799644
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr8"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr8; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr8.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "9469031c040de1f774ecc65e5fc131085aeed7d2540b839ef44e57f66c4db29f"
+bytes = 1617138777
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr9"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr9; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr9.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "ea3b97faf0f82be27adf146e92fba95616f12b5970dba4fff6d0606832409d1f"
+bytes = 1320051150
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr10"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr10; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr10.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "a8f71fc684ad36a1aca61d96c5b3d411029f578c73dc60a40dd1c4c30955a645"
+bytes = 1493904721
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr11"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr11; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr11.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "2b007f3b59e7d096632cefb9518eab12444e410279a75691779496ae37d3e499"
+bytes = 1444152921
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr12"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr12; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr12.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "1211d02bb26e876d6ec21b9fd13cfc0975eba4562b6d4c5ae33a87a330799597"
+bytes = 1418304697
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr13"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr13; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr13.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "0ea9353951c3b3cc8edf28386b6050afbf8ecbc48c78d373992434a53a85e95d"
+bytes = 1073594120
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr14"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr14; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr14.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "877eed07dc2d988dd883daf6476108cdac18b219f8f47150f0db2c2a01d9051e"
+bytes = 966241761
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr15"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr15; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr15.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "724edc6ee7d7a832a9b7ed224505f665e2d4c06232b51a7d6b6bae65a236ed6e"
+bytes = 885687136
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr16"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr16; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr16.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "d8ee737d7ab9cbfc85a50b29e6ff08e3756780bffdd82b1d70fe9223cc65757b"
+bytes = 961378545
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr17"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr17; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr17.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "51d25cabdce17a60db619e994197eb9e9d3dda1528ad5b55723d177c7a991fe4"
+bytes = 861943967
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr18"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr18; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr18.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "337c1b1711f52fb5865bf607957ca3be297651dc3f72332e2e5c8b07d83d26d7"
+bytes = 834387264
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr19"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr19; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr19.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "ae75ed16f47a26e8d6058c47eab4ea9a3ea3785b0d619e21a46889cbcbbc61aa"
+bytes = 717737562
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr20"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr20; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr20.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "9e936fdf434a4aa4ff1d37c0d386a13a43a7211d4f09fb5da811ed6eb5125626"
+bytes = 687320087
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr21"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr21; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr21.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "a925c112a1085faf01332bef0707b7f0304079fbd974a82de402d248037ea48b"
+bytes = 427136458
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "1kgp_nygc_30x_phased_panel_chr22"
+description = "1000 Genomes 30x NYGC high-coverage phased SNV/INDEL/SV panel (3,202 samples), chr22; H14 rare-variant enrichment"
+url = "http://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz"
+sha256 = "91aeaf0d1e805cf4223c5cbf12e22afc28db1709054c42bd668337219f8fddcc"
+bytes = 445701977
+license = "1000 Genomes / IGSR open data (no restrictions on use; Fort Lauderdale)"
+citation = "Byrska-Bishop et al., Cell 2022 (doi:10.1016/j.cell.2022.08.004)"
+
+[[datasets]]
+id = "geuvadis_e_geuv_1_sdrf"
+description = "Geuvadis E-GEUV-1 SDRF (run -> sequencing lab 'Performer'); H14 calls per sample by lab"
+url = "https://www.ebi.ac.uk/biostudies/files/E-GEUV-1/E-GEUV-1.sdrf.txt"
+sha256 = "7d3a28e06a1fc815ef79533dded53fcbc96c9cc785acfe0fd06452a6b3bb0fff"
+bytes = 423201
+license = "EMBL-EBI BioStudies / ArrayExpress public metadata"
+citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531)"
+
+# H16 (scripts/cluster/h16_prep.py): GTEx v8 single-tissue cis-QTLs; only the Cells - EBV-transformed lymphocytes
+# eGenes (log2_aFC, Mohammadi et al. 2017) and sGenes tables are extracted (bulk on bih-hpc `$SCR/geno/data`).
+# Genotypes: the 1000G 30x panel above (chr1-22), subset to the 80 H16 individuals. Real reads: Geuvadis ERP001942
+# (first 6M pairs per run, streamed, not kept).
+
+[[datasets]]
+id = "gtex_v8_eqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-eQTL tar (eGenes with log2_aFC per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.egenes.txt.gz (sha256 c7517c0a1a3f64fc858639866a76fce31349c6751eaca5c4f2fc62478acc3307, 2,473,814 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_eQTL.tar"
+sha256 = "c61ac336daf86a92f1596ee59de7dd5e60d451a507a6d7a15d8b030a0266ac5d"
+bytes = 1562828800
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776); aFC: Mohammadi et al., Genome Res 2017 (doi:10.1101/gr.216747.116)"
+
+[[datasets]]
+id = "gtex_v8_sqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-sQTL tar (leafcutter sGenes per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.sgenes.txt.gz (sha256 a4a1b5d6d76340735fdad9a754f75cc9b82d1979b44546f0e25574054c55b354, 1,341,321 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_sQTL.tar"
+sha256 = "52644af9de3156c83cdc3b3553900256d44bdce5b50e4803c55dd0dd37d2296a"
+bytes = 569169920
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+# H20 library prep (results/H20_library_prep.md): no new download. Reuses 8 of the H16 PULSAR alignments of the
+# Geuvadis ERP001942 runs above (first 6M pairs; train HG00285/ERR188083, HG00380/ERR188314, HG00180/ERR188146,
+# NA12399/ERR188350; held-out NA20758/ERR188276, HG00315/ERR188023, HG00123/ERR188035, NA19117/ERR188365),
+# copied to bih-hpc $SCR/libprep/real.
+# H21 (scripts/cluster/h21_prep.py): reuses gtex_v8_eqtl_single_tissue (LCL eGenes: slope, slope_se,
+# pval_nominal_threshold for eqtl_winners_curse) and Geuvadis ERP001942 (first 6M pairs of 80 further runs, streamed,
+# not kept); presets/technical_geuvadis_lcl.tsv is derived from those 80 runs.
+
+# H17 gene fusions (results/H17_fusions.md); files on bih-hpc under $SCR/fusion/dl.
+
+[[datasets]]
+id = "seraseq_fusion_rna_mix_v4_technical_spreadsheet"
+description = "SeraCare Seraseq Fusion RNA Mix v4 technical spreadsheet MKT-00482 Rev 1 (fusion partners, exons, GRCh37 5' last / 3' first breakpoint bases); only the published coordinates are used (h17_panel.py)"
+url = "https://cdn.shopify.com/s/files/1/0377/2163/6908/files/mkt-00482_seraseq-fusion-rna-v4_technical-spreadsheet.pdf"
+sha256 = "26f96f668b87ea511812b24d2d1d90a26e03d85cd857f8362b8c9a3cbd7c0d02"
+bytes = 99231
+license = "SeraCare product literature (public; factual coordinates only)"
+citation = "SeraCare Life Sciences, Seraseq Fusion RNA Mix v4 (0710-0497), MKT-00482 Rev 1, 2019"
+
+[[datasets]]
+id = "ucsc_hg19_to_hg38_chain"
+description = "UCSC liftOver chain hg19 -> hg38 (CrossMap lift of the Seraseq breakpoints)"
+url = "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/hg19ToHg38.over.chain.gz"
+sha256 = "5c0598e500ceb5a78c73086929e8ef993aec309bcafb595139b53d440b125a1d"
+bytes = 227698
+license = "UCSC Genome Browser downloads: free for all uses"
+citation = "Kent et al., Genome Res 2002 (doi:10.1101/gr.229102)"
+
+[[datasets]]
+id = "sgnex_k562_illumina_replicate4_run1_r1"
+description = "SG-NEx K562 (BCR-ABL1 e14a2 positive) Illumina 2x151 RNA-seq, R1 (H17 realism: Arriba split / discordant ratio)"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_illumina/fastq/SGNex_K562_Illumina_replicate4_run1/SGNex_K562_Illumina_replicate4_run1_R1.fastq.gz"
+sha256 = "350d674a1dad66c1f95b1009fc324747367b896e695e68068de3ac65065219c3"
+bytes = 4603971288
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "sgnex_k562_illumina_replicate4_run1_r2"
+description = "SG-NEx K562 Illumina 2x151 RNA-seq, R2"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_illumina/fastq/SGNex_K562_Illumina_replicate4_run1/SGNex_K562_Illumina_replicate4_run1_R2.fastq.gz"
+sha256 = "4d743b7e9e617b4dfb531072e6759e677b3a31b56f2afe088ba583cb678cf09c"
+bytes = 5074387151
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "sgnex_k562_directcdna_replicate1_run2"
+description = "SG-NEx K562 ONT direct cDNA reads (H17: long-read BCR-ABL1 support, CTAT-LR-Fusion)"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_ont/fastq/SGNex_K562_directcDNA_replicate1_run2/SGNex_K562_directcDNA_replicate1_run2.fastq.gz"
+sha256 = "87c9f1daef03284a243cc8ce99b08c9a05c89c8f16795ee909d04c5661df80ef"
+bytes = 3240890058
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "ctat_grch38_gencode_v44_plug_n_play"
+description = "Trinity CTAT genome lib GRCh38 GENCODE v44 (Oct 2023) plug-n-play, for STAR-Fusion 1.15.1 and CTAT-LR-Fusion (black-box callers)"
+url = "https://data.broadinstitute.org/Trinity/CTAT_RESOURCE_LIB/GRCh38_gencode_v44_CTAT_lib_Oct292023.plug-n-play.tar.gz"
+sha256 = "8ff8b4c50af27e271664ce5dacaf83d35749d8906d0ab8222df158d74171f895"
+bytes = 38827012032
+license = "Trinity CTAT resource (BSD-3-Clause tools; GENCODE open annotation)"
+citation = "Haas et al., Genome Biol 2019 (doi:10.1186/s13059-019-1842-9)"

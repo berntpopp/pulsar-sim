@@ -1,29 +1,48 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
+mod aligner_gtf;
+pub mod bam;
+#[cfg(test)]
+mod cohort_geno_tests;
+pub mod cohort_io;
+#[cfg(test)]
+mod cohort_private_tests;
+pub mod genotypes;
 pub mod parsers;
 pub mod sam_bam;
+pub mod truth_events;
+pub mod writer;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sim_core::{
-    AllelicRegime, AsjTruth, CohortRunOutput, DifferentialGeneTruth, EditingEnzyme,
-    EmpiricalProfile, GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite,
-    SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand, TruthAlignment,
-    TruthReadRow, hex_encode,
+    AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
+    GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, ReferenceData, RnaEditingSite,
+    RunPlan, RunTally, RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind,
+    SpliceOutlierTruth, Strand, TruthAlignment, finalize_truth, stream_run,
 };
 
+pub use cohort_io::{
+    load_cohort_design, load_cohort_technical, parse_tpm_table, simulate_cohort_counts_only,
+    simulate_cohort_to_dir,
+};
+pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_file, parse_vcf_str, write_fasta_file, write_fastq_file, write_gtf_file,
-    write_vcf_file,
+    parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file,
+    write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
-    parse_sam_str, read_sam_or_bam, render_sam_string, write_bam_file, write_sam_file,
+    parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
+    write_sam_file,
 };
+pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv, write_fusions};
+pub use writer::{RunWriter, prehash_inputs};
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +61,12 @@ pub struct ProvenanceManifest {
     pub scenario: Option<String>,
     /// Hex-encoded SHA-256 digest of the canonical TOML configuration.
     pub config_sha256: String,
-    /// Hex-encoded SHA-256 digest of `truth.sam`.
-    pub truth_sam_sha256: String,
+    /// Hex-encoded SHA-256 digest of every streamed output file (`file_name -> sha256`).
+    pub output_sha256: BTreeMap<String, String>,
+    /// SHA-256 of each input file by config field (`fasta_path`, `gtf_path`, ...): the config hash
+    /// only covers paths, so a changed file behind the same path must still change provenance.
+    #[serde(default)]
+    pub input_sha256: BTreeMap<String, String>,
     /// Total simulated RNA molecules.
     pub read_count: usize,
     /// Total emitted SAM alignment records.
@@ -69,6 +92,17 @@ pub struct LoadedTruthBundle {
     pub outlier_truth: Vec<SpliceOutlierTruth>,
     /// Differential gene expression and NMD truth (`truth_de.tsv`).
     pub de_truth: Vec<DifferentialGeneTruth>,
+}
+
+/// Truth alignments of a simulation directory: `truth.bam` (always written), else `truth.sam`.
+#[must_use]
+pub fn truth_alignment_path(dir: &Path) -> std::path::PathBuf {
+    let bam = dir.join("truth.bam");
+    if bam.exists() {
+        bam
+    } else {
+        dir.join("truth.sam")
+    }
 }
 
 /// Convert a `std::io::Error` + path into `SimError::Io`.
@@ -104,148 +138,159 @@ pub fn write_profile_file(
     fs::write(path.as_ref(), text).map_err(|e| io_err(path, e))
 }
 
-/// Write all simulation outputs (`R1.fq`, `R2.fq`, `truth.sam`, `truth.bam`, truth TSVs/VCF, and sidecars).
+/// Write all outputs of an in-memory run (reads via the streaming encoders, then truth tables).
 pub fn write_simulation_outputs(
     cfg: &SimConfig,
     run: &SimRunOutput,
 ) -> Result<ProvenanceManifest, SimError> {
-    let out_dir = &cfg.out_dir;
-    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-
-    write_fasta_file(out_dir.join("reference.fa"), &run.reference.chroms)?;
-    write_gtf_file(out_dir.join("transcripts.gtf"), &run.reference.transcripts)?;
-    write_fastq_file(out_dir.join("R1.fq"), &run.r1_fastq)?;
-    if !run.r2_fastq.is_empty() {
-        write_fastq_file(out_dir.join("R2.fq"), &run.r2_fastq)?;
-    }
-
-    let sam_text = render_sam_string(
-        &cfg.sample_id,
-        cfg.read_mode,
-        &run.reference.chroms,
-        &run.alignments,
-    );
-    let sam_path = out_dir.join("truth.sam");
-    fs::write(&sam_path, &sam_text).map_err(|e| io_err(&sam_path, e))?;
-    write_bam_file(
-        out_dir.join("truth.bam"),
-        &cfg.sample_id,
-        cfg.read_mode,
-        &run.reference.chroms,
-        &run.alignments,
+    let mut writer = RunWriter::create(cfg, &run.reference)?;
+    writer.write_parts(
+        &run.r1_fastq.iter().collect::<Vec<_>>(),
+        &run.r2_fastq.iter().collect::<Vec<_>>(),
+        &run.alignments.iter().collect::<Vec<_>>(),
+        &run.truth_reads.iter().collect::<Vec<_>>(),
     )?;
-
-    write_vcf_file(
-        out_dir.join("truth_variants.vcf"),
-        &cfg.sample_id,
-        &run.variants,
-    )?;
-    write_truth_reads_tsv(&out_dir.join("truth_reads.tsv"), &run.truth_reads)?;
-    write_editing_tsv(&out_dir.join("truth_editing.tsv"), &run.editing_sites)?;
-    write_ase_tsv(&out_dir.join("truth_ase.tsv"), &run.ase_truth)?;
-    write_asj_tsv(&out_dir.join("truth_asj.tsv"), &run.asj_truth)?;
-    write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &run.junction_truth)?;
-    write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &run.outlier_truth)?;
-    write_de_tsv(&out_dir.join("truth_de.tsv"), &run.de_truth)?;
-
-    write_sidecars(cfg, out_dir, &sam_text, run.alignments.len())
+    let digests = writer.finish()?;
+    write_truth_tables(cfg, run)?;
+    write_sidecars(cfg, digests, run.alignments.len())
 }
 
-/// Write a complete Case-vs-Control cohort (`CTRL_*`, `CASE_*`, `truth_de.tsv`, `cohort_counts.tsv`).
-pub fn write_cohort_outputs(
-    out_dir: impl AsRef<Path>,
-    cohort: &CohortRunOutput,
-) -> Result<(), SimError> {
-    let root = out_dir.as_ref();
-    fs::create_dir_all(root).map_err(|e| io_err(root, e))?;
-    write_de_tsv(&root.join("truth_de.tsv"), &cohort.de_truth)?;
+/// Stream a run straight to disk: bounded memory regardless of `read_count`.
+pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
+    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true)?;
+    Ok(manifest)
+}
 
-    let mut counts_tsv =
-        String::from("sample_id\tgroup\tgene_id\ttotal_reads\th1_reads\th2_reads\n");
-    for sample in cohort.controls.iter().chain(cohort.cases.iter()) {
-        let mut s_cfg = sample.sample_cfg.clone();
-        s_cfg.out_dir = root.join(&sample.sample_id);
-        write_simulation_outputs(&s_cfg, &sample.output)?;
-        let grp = if sample.is_case { "CASE" } else { "CTRL" };
-        for g in &sample.output.ase_truth {
-            let _ = writeln!(
-                counts_tsv,
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                sample.sample_id,
-                grp,
-                g.gene_id,
-                g.h1_reads + g.h2_reads,
-                g.h1_reads,
-                g.h2_reads
-            );
-        }
-    }
-    let c_path = root.join("cohort_counts.tsv");
-    fs::write(&c_path, counts_tsv).map_err(|e| io_err(&c_path, e))
+/// Stream one sample to `cfg.out_dir`; returns the manifest, the streamed truth tally, and the
+/// finalised event truth rows.
+pub(crate) fn stream_sample_to_dir(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    standalone: bool,
+) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
+    let (streamed, copied) = std::thread::scope(|s| {
+        // The reference copy does not depend on the reads: write it while they stream.
+        let copy = standalone
+            .then(|| s.spawn(|| write_reference_files(cfg, &cfg.out_dir, &plan.reference)));
+        let streamed = RunWriter::create(cfg, &plan.reference).and_then(|mut writer| {
+            let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
+            Ok((tally, writer.finish()?))
+        });
+        let copied = copy.map_or(Ok(()), |h| {
+            h.join().unwrap_or_else(|_| {
+                Err(SimError::InvalidInput(String::from(
+                    "reference writer thread panicked",
+                )))
+            })
+        });
+        (streamed, copied)
+    });
+    let (tally, digests) = streamed?;
+    copied?;
+    let truth = finalize_truth(cfg, plan, &tally);
+    let de = standalone.then_some(plan.de_truth.as_slice());
+    write_tables(cfg, &plan.variants, &truth, de)?;
+    aligner_gtf::write_junction_novelty(cfg, &plan.reference.transcripts, &truth.junction_truth)?;
+    let manifest = write_sidecars(cfg, digests, tally.alignments)?;
+    Ok((manifest, tally, truth.event_truth))
+}
+
+/// Write reference, annotation, and all non-read truth tables for a run.
+pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), SimError> {
+    write_reference_files(cfg, &cfg.out_dir, &run.reference)?;
+    let truth = RunTruth {
+        event_truth: run.event_truth.clone(),
+        dog_truth: run.dog_truth.clone(),
+        fusion_truth: run.fusion_truth.clone(),
+        editing_sites: run.editing_sites.clone(),
+        ase_truth: run.ase_truth.clone(),
+        asj_truth: run.asj_truth.clone(),
+        junction_truth: run.junction_truth.clone(),
+        outlier_truth: run.outlier_truth.clone(),
+    };
+    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))?;
+    aligner_gtf::write_junction_novelty(cfg, &run.reference.transcripts, &truth.junction_truth)
+}
+
+pub(crate) fn write_reference_files(
+    cfg: &SimConfig,
+    out_dir: &Path,
+    reference: &ReferenceData,
+) -> Result<(), SimError> {
+    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
+    write_fasta_file(out_dir.join("reference.fa"), &reference.chroms)?;
+    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)?;
+    aligner_gtf::write_aligner_annotation(cfg, out_dir, &reference.transcripts)
+}
+
+type TableJob<'a> = Box<dyn Fn() -> Result<(), SimError> + Send + Sync + 'a>;
+
+fn write_tables(
+    cfg: &SimConfig,
+    variants: &[PhasedVariant],
+    truth: &RunTruth,
+    de: Option<&[DifferentialGeneTruth]>,
+) -> Result<(), SimError> {
+    let out_dir = &cfg.out_dir;
+    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
+    let p = |name: &str| out_dir.join(name);
+    // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
+    let jobs: [TableJob<'_>; 11] = [
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants, fusions)
+        }),
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            if fusions.is_empty() {
+                Ok(())
+            } else {
+                write_fusions(out_dir, fusions)
+            }
+        }),
+        Box::new(|| write_editing_tsv(&p("truth_editing.tsv"), &truth.editing_sites)),
+        Box::new(|| write_ase_tsv(&p("truth_ase.tsv"), &truth.ase_truth)),
+        Box::new(|| write_asj_tsv(&p("truth_asj.tsv"), &truth.asj_truth)),
+        Box::new(|| write_junctions_tsv(&p("truth_junctions.tsv"), &truth.junction_truth)),
+        Box::new(|| write_outliers_tsv(&p("truth_outliers.tsv"), &truth.outlier_truth)),
+        Box::new(|| write_events_tsv(&p("truth_events.tsv"), &truth.event_truth)),
+        Box::new(|| write_dog_tsv(&p("truth_dog.tsv"), &truth.dog_truth)),
+        Box::new(|| de.map_or(Ok(()), |rows| write_de_tsv(&p("truth_de.tsv"), rows))),
+        Box::new(|| match cfg.libprep.umi_len {
+            0 => Ok(()),
+            _ => truth_events::write_umi_tsv(&p("truth_umi.tsv"), cfg),
+        }),
+    ];
+    jobs.par_iter().try_for_each(|job| job())
 }
 
 fn write_sidecars(
     cfg: &SimConfig,
-    out_dir: &Path,
-    sam_text: &str,
+    output_sha256: BTreeMap<String, String>,
     alignment_count: usize,
 ) -> Result<ProvenanceManifest, SimError> {
+    let out_dir = &cfg.out_dir;
     let toml_str = cfg.to_toml_string()?;
-    let config_sha256 = cfg.config_sha256()?;
-    let sam_sha256 = hex_encode(&Sha256::digest(sam_text.as_bytes()));
     let manifest = ProvenanceManifest {
         tool: String::from("pulsar-sim"),
-        version: String::from("0.1.0"),
+        version: String::from(env!("CARGO_PKG_VERSION")),
         seed: cfg.seed,
         sample_id: cfg.sample_id.clone(),
         read_mode: String::from(cfg.read_mode.as_str()),
         scenario: cfg.scenario.map(|s| String::from(s.as_str())),
-        config_sha256,
-        truth_sam_sha256: sam_sha256,
+        config_sha256: cfg.config_sha256()?,
+        output_sha256,
+        input_sha256: writer::input_sha256(cfg)?,
         read_count: cfg.read_count,
         alignment_count,
     };
     let prov_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| SimError::Serialization(e.to_string()))?;
-
     let cfg_p = out_dir.join("truth.config.toml");
     let prov_p = out_dir.join("truth.prov.json");
     fs::write(&cfg_p, &toml_str).map_err(|e| io_err(&cfg_p, e))?;
     fs::write(&prov_p, &prov_json).map_err(|e| io_err(&prov_p, e))?;
     Ok(manifest)
-}
-
-fn write_truth_reads_tsv(path: &Path, rows: &[TruthReadRow]) -> Result<(), SimError> {
-    let mut out = String::from(
-        "qname\tsample_id\tgene_id\ttx_id\tchrom\tstrand\thaplotype\tphase_set\tr1_pos_0b\tr1_cigar\tr1_nm\tr2_pos_0b\tr2_cigar\tr2_nm\tevent_kind\tedited_loci_count\ttrunc_permille\n",
-    );
-    for r in rows {
-        let r2_pos = r
-            .r2_pos_0b
-            .map_or_else(|| String::from("*"), |p| p.to_string());
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            r.qname,
-            r.sample_id,
-            r.gene_id,
-            r.tx_id,
-            r.chrom,
-            r.strand.as_char(),
-            r.haplotype,
-            r.phase_set,
-            r.r1_pos_0b,
-            r.r1_cigar,
-            r.r1_nm,
-            r2_pos,
-            r.r2_cigar,
-            r.r2_nm,
-            r.event_kind.as_str(),
-            r.edited_loci_count,
-            r.trunc_permille
-        );
-    }
-    fs::write(path, out).map_err(|e| io_err(path, e))
 }
 
 fn write_editing_tsv(path: &Path, sites: &[RnaEditingSite]) -> Result<(), SimError> {
@@ -391,7 +436,7 @@ fn write_outliers_tsv(path: &Path, rows: &[SpliceOutlierTruth]) -> Result<(), Si
 /// Load a `LoadedTruthBundle` from a simulation directory on disk.
 pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundle, SimError> {
     let dir = truth_dir.as_ref();
-    let alignments = read_sam_or_bam(dir.join("truth.sam"))?;
+    let alignments = read_sam_or_bam(truth_alignment_path(dir))?;
     let variants = parse_vcf_file(dir.join("truth_variants.vcf"))?;
     let editing_sites = read_editing_tsv(&dir.join("truth_editing.tsv"))?;
     let gene_ase_rows = read_ase_tsv(&dir.join("truth_ase.tsv"))?;
@@ -581,7 +626,7 @@ fn read_outliers_tsv(path: &Path) -> Result<Vec<SpliceOutlierTruth>, SimError> {
     Ok(out)
 }
 
-/// Write the Slice 7 realism JSON and Markdown report files.
+/// Write the `H4` realism JSON and Markdown report files.
 pub fn write_realism_outputs(
     report: &RealismReport,
     json_path: impl AsRef<Path>,
@@ -606,29 +651,36 @@ fn render_realism_markdown(report: &RealismReport, git_sha: &str) -> String {
     let verdict = if report.all_passed { "PASS" } else { "FAIL" };
     let _ = writeln!(
         out,
-        "# `pulsar-sim` Realism Evaluation Report (`H4`)\n\n- **Gate Verdict:** `{verdict}`\n- **Seed:** `{}`\n- **Git SHA:** `{git_sha}`\n- **Command:** `cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md`\n",
-        report.seed
+        "# `pulsar-sim` Realism Report (`H4`, mode `{}`)\n\n- **Gate Verdict:** `{verdict}`\n- **Real:** `{}`\n- **Simulated:** `{}`\n- **Git SHA:** `{git_sha}`\n",
+        report.mode.as_str(),
+        report.real_source,
+        report.sim_source
     );
-    out.push_str("## 1. Continuous Distributions (`D_KS <= 0.10`, `W_1 / IQR <= 0.10`)\n\n");
-    out.push_str("| Metric | Reference Dataset | N | Sim Median | Ref Median | `D_KS` | `W_1 / IQR` | Gate |\n|---|---|---:|---:|---:|---:|---:|---|\n");
+    out.push_str("| Metric | N real | N sim | Real median | Sim median | `D_KS` | `W_1 / IQR` | Gate |\n|---|---:|---:|---:|---:|---:|---:|---|\n");
     for r in &report.continuous {
         let g = if r.passed { "PASS" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "| `{}` | {} | {} | {:.3} | {:.3} | {:.4} | {:.4} | `{g}` |",
-            r.id, r.reference_dataset, r.n_sim, r.sim_median, r.ref_median, r.d_ks, r.w1_iqr
+            "| `{}` | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | `{g}` |",
+            r.id, r.n_real, r.n_sim, r.ref_median, r.sim_median, r.d_ks, r.w1_iqr
         );
     }
-    out.push_str("\n## 2. Discrete Distributions (`JSD <= 0.02 bits`)\n\n");
-    out.push_str("| Metric | Reference Dataset | Categories | `JSD (bits)` | Gate |\n|---|---|---|---:|---|\n");
+    out.push_str("\n| Metric | Categories | Real probs | Sim probs | `JSD (bits)` | Gate |\n|---|---|---|---|---:|---|\n");
+    let fmt = |v: &[f64]| {
+        v.iter()
+            .map(|x| format!("{x:.4}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     for d in &report.discrete {
         let g = if d.passed { "PASS" } else { "FAIL" };
         let _ = writeln!(
             out,
-            "| `{}` | {} | `{}` | {:.5} | `{g}` |",
+            "| `{}` | `{}` | {} | {} | {:.5} | `{g}` |",
             d.id,
-            d.reference_dataset,
             d.categories.join(", "),
+            fmt(&d.ref_probs),
+            fmt(&d.sim_probs),
             d.jsd_bits
         );
     }
@@ -636,27 +688,5 @@ fn render_realism_markdown(report: &RealismReport, git_sha: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sim_core::simulate_run;
-
-    #[test]
-    fn roundtrip_simulation_io_and_bam() {
-        let cfg = SimConfig {
-            read_count: 16,
-            out_dir: std::env::temp_dir().join("pulsar_sim_io_test"),
-            ..SimConfig::default()
-        };
-        let run = simulate_run(&cfg, None, None).expect("sim");
-        let prov = write_simulation_outputs(&cfg, &run).expect("write io");
-        assert_eq!(prov.read_count, 16);
-
-        let bundle = load_truth_bundle(&cfg.out_dir).expect("load truth");
-        assert_eq!(bundle.alignments.len(), run.alignments.len());
-
-        let bam_alns = read_sam_or_bam(cfg.out_dir.join("truth.bam")).expect("read bam");
-        assert_eq!(bam_alns.len(), run.alignments.len());
-
-        let _ = fs::remove_dir_all(&cfg.out_dir);
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;

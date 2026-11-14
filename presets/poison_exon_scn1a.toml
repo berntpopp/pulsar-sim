@@ -1,0 +1,24 @@
+# SCN1A poison exon 20N on GRCh38 + GENCODE v46 (`pulsar-sim simulate --events presets/poison_exon_scn1a.toml
+# --fasta GRCh38.fa --gtf gencode.v46.gtf`).
+#
+# 20N is the NMD-triggering cassette exon in legacy SCN1A intron 20 whose inclusion lowers NaV1.1 and whose
+# variant-raised inclusion causes Dravet syndrome / GEFS+ (Tang S et al. JCI Insight 2025, PMID 39946203,
+# doi:10.1172/jci.insight.188014; Voskobiynyk Y et al. PLoS Genet 2021, PMID 33411788). Legacy intron 20 =
+# intron 23 of MANE ENST00000674923 (between exons chr2:166009719-166009841 and chr2:166002472-166002753);
+# GENCODE v46 annotates exactly one exon inside it: ENSE00003796496, chr2:166007230-166007293 (-), 64 bp, in
+# the nonsense_mediated_decay isoform ENST00000637038 (SCN1A-212). Checked 2026-11-13 against Ensembl REST
+# (lookup/id/ENST00000637038?expand=1: same coordinates; sequence/region 2:166007228..166007295:-1 reads
+# AG|GATAATCTTG...TTATTATG|GT, canonical acceptor and donor). 64 bp is not a multiple of 3: inclusion shifts
+# the frame, and pulsar-sim checks that the resulting PTC lies > 55 nt upstream of the last exon junction.
+#
+# psi_h1 / psi_h2 are illustrative (a heterozygous variant raising inclusion on H1), not fitted to tissue data;
+# no causal variant is set (add `pos` / `alt` for one).
+[[event]]
+id = "SCN1A_20N"
+kind = "poison_exon"
+gene = "ENSG00000144285"
+start = 166007230
+end = 166007293
+psi_h1 = 0.4
+psi_h2 = 0.1
+nmd_escape = 0.2

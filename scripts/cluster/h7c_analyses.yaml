@@ -1,0 +1,17 @@
+# pulsar-analyses discover_deep_intronic.py config for H7c/H11 (identical to H7/H7b; @FA@/@GTF@ filled by h7c_score.sh)
+fasta: "@FA@"
+gtf: "@GTF@"
+nygc_1kg_base_url: ""
+clinvar_vcf: ""
+hgmd_vcf: ""
+spidex_vcf: ""
+dbscsnv_vcf: ""
+primary_only: true
+low_mem: true
+min_intronic_dist_bp: 50
+min_split_reads: 3
+min_pseudoexon_len_bp: 30
+max_pseudoexon_len_bp: 350
+max_rare_carriers: 6
+cis_window_bp: 200
+max_intronic_af: 0.02

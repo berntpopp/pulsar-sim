@@ -1,17 +1,19 @@
 //! Diploid haplotype builder, strand-aware RNA editing, and ASE/ASJ/DE truth structures.
 
+use std::collections::{HashMap, HashSet};
+
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{SimConfig, derive_rng_seed};
-use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
+use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::math::{sample_beta, sample_empirical_indel_len};
+use crate::sites::SiteIndex;
 
-pub use crate::cohort::{
-    build_cohort_outliers, build_de_truth, build_gene_ase_priors, build_junction_and_asj_tables,
-};
+pub use crate::cohort::{build_de_truth, build_gene_ase_priors};
 
 /// Parental haplotype identifier (`H1` maternal = 1, `H2` paternal = 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +48,8 @@ pub enum AllelicRegime {
     Monoallelic,
     /// Post-transcriptional allelic depletion via `H1` toxic pseudoexon / PTC + NMD.
     NmdDepleted,
+    /// Allelic ratio from the sample's genotype at cohort eQTLs (`cohort/truth_qtl.tsv`).
+    GenotypeEqtl,
 }
 
 impl AllelicRegime {
@@ -57,6 +61,7 @@ impl AllelicRegime {
             Self::CisEqtl => "cis_eqtl",
             Self::Monoallelic => "monoallelic",
             Self::NmdDepleted => "nmd_depleted",
+            Self::GenotypeEqtl => "genotype_eqtl",
         }
     }
 
@@ -67,6 +72,7 @@ impl AllelicRegime {
             "cis_eqtl" => Self::CisEqtl,
             "monoallelic" => Self::Monoallelic,
             "nmd_depleted" => Self::NmdDepleted,
+            "genotype_eqtl" => Self::GenotypeEqtl,
             _ => Self::Balanced,
         }
     }
@@ -89,6 +95,9 @@ pub struct PhasedVariant {
     pub h2_alt: bool,
     /// Phase block identifier (`PS:i` tag).
     pub phase_set: u32,
+    /// Biological event that this causal variant implements (VCF `ID` / `INFO/EVENT`).
+    #[serde(default)]
+    pub event_id: Option<String>,
 }
 
 impl PhasedVariant {
@@ -299,38 +308,40 @@ pub struct SpliceOutlierTruth {
 }
 
 /// Synthesize deterministic phased SNVs, short indels, and causal `H1` cryptic splice variants.
+///
+/// Candidates are evenly strided positions over the merged exonic intervals (`O(exons)` memory).
 #[must_use]
 pub fn synthesize_phased_variants(
     cfg: &SimConfig,
     reference: &ReferenceData,
 ) -> Vec<PhasedVariant> {
     let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "variants", &cfg.sample_id, 0));
-    let mut candidates = collect_safe_exonic_positions(reference);
-    if candidates.is_empty() {
+    let intervals = safe_exonic_intervals(reference);
+    let n_positions: usize = intervals.iter().map(|iv| iv.2 - iv.1).sum();
+    if n_positions == 0 {
         return Vec::new();
     }
     let total_needed = cfg.synthetic_snp_count + cfg.synthetic_indel_count;
-    let step = (candidates.len().div_euclid(total_needed.max(1))).max(1);
+    let step = (n_positions.div_euclid(total_needed.max(1))).max(1);
     let mut variants = Vec::new();
     let mut last_end = 0usize;
-    let mut last_chrom = String::new();
+    let mut last_chrom = "";
     let (mut snps_left, mut indels_left) = (cfg.synthetic_snp_count, cfg.synthetic_indel_count);
 
-    for (idx, (chrom, pos_0b, phase_set)) in candidates.drain(..).step_by(step).enumerate() {
+    for (idx, (chrom, pos_0b, phase_set)) in strided_positions(&intervals, step).enumerate() {
         if snps_left == 0 && indels_left == 0 {
             break;
         }
         if chrom == last_chrom && pos_0b < last_end + 8 {
             continue;
         }
-        let Some(seq) = reference.chrom_seq(&chrom) else {
+        let Some(seq) = reference.chrom_seq(chrom) else {
             continue;
         };
         let make_indel = indels_left > 0 && (idx % 3 == 1 || snps_left == 0);
-        if let Some(v) =
-            build_single_variant(&mut rng, seq, (&chrom, pos_0b, phase_set, make_indel))
+        if let Some(v) = build_single_variant(&mut rng, seq, (chrom, pos_0b, phase_set, make_indel))
         {
-            last_chrom.clone_from(&v.chrom);
+            last_chrom = chrom;
             last_end = v.pos_0b + v.ref_len();
             if make_indel {
                 indels_left = indels_left.saturating_sub(1);
@@ -379,25 +390,53 @@ fn append_causal_cryptic_variants(reference: &ReferenceData, variants: &mut Vec<
             h1_alt: true,
             h2_alt: false,
             phase_set,
+            event_id: None,
         });
     }
 }
 
-fn collect_safe_exonic_positions(reference: &ReferenceData) -> Vec<(String, usize, u32)> {
-    let mut positions = Vec::new();
-    for (tx_idx, tx) in reference.transcripts.iter().enumerate() {
-        let phase_set = u32::try_from(tx_idx.div_euclid(2) + 1).unwrap_or(1);
-        for exon in &tx.exons {
-            if exon.len() > 24 {
-                for p in (exon.start_0b + 10)..(exon.end_0b - 10) {
-                    positions.push((tx.chrom.clone(), p, phase_set));
-                }
-            }
+/// Merged `(chrom, start, end, phase_set)` exon interiors (10 bp from exon edges) usable for variants.
+fn safe_exonic_intervals(reference: &ReferenceData) -> Vec<(&str, usize, usize, u32)> {
+    let mut iv: Vec<(&str, usize, usize, u32)> = reference
+        .transcripts
+        .iter()
+        .enumerate()
+        .flat_map(|(tx_idx, tx)| {
+            let ps = u32::try_from(tx_idx.div_euclid(2) + 1).unwrap_or(1);
+            tx.exons
+                .iter()
+                .filter(|e| e.len() > 24)
+                .map(move |e| (tx.chrom.as_str(), e.start_0b + 10, e.end_0b - 10, ps))
+        })
+        .collect();
+    iv.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
+    let mut merged: Vec<(&str, usize, usize, u32)> = Vec::new();
+    for cur in iv {
+        match merged.last_mut() {
+            Some(m) if m.0 == cur.0 && cur.1 <= m.2 => m.2 = m.2.max(cur.2),
+            _ => merged.push(cur),
         }
     }
-    positions.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    positions.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-    positions
+    merged
+}
+
+/// Every `step`-th position across the concatenated intervals, without materialising them.
+fn strided_positions<'a>(
+    intervals: &'a [(&'a str, usize, usize, u32)],
+    step: usize,
+) -> impl Iterator<Item = (&'a str, usize, u32)> + 'a {
+    intervals
+        .iter()
+        .scan(0usize, move |base, &(chrom, start, end, ps)| {
+            let first = (step - *base % step) % step;
+            *base += end - start;
+            Some(
+                (start + first..end)
+                    .step_by(step)
+                    .map(move |p| (chrom, p, ps)),
+            )
+        })
+        .flatten()
 }
 
 fn build_single_variant<R: Rng + ?Sized>(
@@ -430,6 +469,7 @@ fn build_single_variant<R: Rng + ?Sized>(
             h1_alt,
             h2_alt,
             phase_set,
+            event_id: None,
         });
     }
     let indel_len = sample_empirical_indel_len(rng);
@@ -446,6 +486,7 @@ fn build_single_variant<R: Rng + ?Sized>(
             h1_alt,
             h2_alt,
             phase_set,
+            event_id: None,
         })
     } else {
         Some(PhasedVariant {
@@ -456,11 +497,16 @@ fn build_single_variant<R: Rng + ?Sized>(
             h1_alt,
             h2_alt,
             phase_set,
+            event_id: None,
         })
     }
 }
 
 /// Synthesize strand-aware `ADAR` and `APOBEC` RNA editing sites disjoint from `variants`.
+///
+/// Every exonic motif occurrence (`UAG` / `UCA`) of an annotated transcript becomes a site with
+/// probability `min(1, 64 * rate)`, i.e. an expected density of ~`rate` sites per base in random
+/// sequence; each transcript draws from its own seeded stream, so cost is `O(exonic bases)`.
 #[must_use]
 pub fn synthesize_editing_sites(
     cfg: &SimConfig,
@@ -470,68 +516,74 @@ pub fn synthesize_editing_sites(
     if cfg.adar_atoi_rate <= 0.0 && cfg.apobec_ctou_rate <= 0.0 {
         return Vec::new();
     }
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "editing", &cfg.sample_id, 0));
-    let mut sites = Vec::new();
-    for tx in &reference.transcripts {
-        if tx.event_kind != SpliceEventKind::Annotated {
-            continue;
-        }
-        let Some(seq) = reference.chrom_seq(&tx.chrom) else {
-            continue;
-        };
-        scan_transcript_editing_motifs(&mut rng, cfg, (tx, seq, variants), &mut sites);
+    let mut blocked: HashMap<&str, HashSet<usize>> = HashMap::new();
+    for v in variants {
+        blocked
+            .entry(v.chrom.as_str())
+            .or_default()
+            .extend(v.pos_0b..v.pos_0b + v.ref_len());
     }
+    // Per-transcript RNG streams and an order-preserving collect: identical to a serial scan.
+    let mut sites: Vec<RnaEditingSite> = reference
+        .transcripts
+        .par_iter()
+        .enumerate()
+        .filter(|(_, tx)| tx.event_kind == SpliceEventKind::Annotated)
+        .filter_map(|(i, tx)| Some((i, tx, reference.chrom_seq(&tx.chrom)?)))
+        .flat_map_iter(|(i, tx, seq)| scan_transcript_editing_motifs(cfg, i, (tx, seq, &blocked)))
+        .collect();
+    sites.sort_by(|a, b| a.chrom.cmp(&b.chrom).then(a.pos_0b.cmp(&b.pos_0b)));
+    sites.dedup_by(|a, b| a.chrom == b.chrom && a.pos_0b == b.pos_0b);
     sites
 }
 
-fn scan_transcript_editing_motifs<R: Rng + ?Sized>(
-    rng: &mut R,
+type EditingMotif = (EditingEnzyme, &'static str, u8, u8, (f64, f64));
+
+fn match_editing_motif(window: &[u8], strand: Strand) -> Option<EditingMotif> {
+    match (strand, window) {
+        (Strand::Plus, b"TAG") => Some((EditingEnzyme::Adar, "UAG", b'A', b'G', (2.5, 4.0))),
+        (Strand::Minus, b"CTA") => Some((EditingEnzyme::Adar, "UAG", b'T', b'C', (2.5, 4.0))),
+        (Strand::Plus, b"TCA") => Some((EditingEnzyme::Apobec, "UCA", b'C', b'T', (2.0, 5.0))),
+        (Strand::Minus, b"TGA") => Some((EditingEnzyme::Apobec, "UCA", b'G', b'A', (2.0, 5.0))),
+        _ => None,
+    }
+}
+
+fn scan_transcript_editing_motifs(
     cfg: &SimConfig,
-    ctx: (&Transcript, &[u8], &[PhasedVariant]),
-    out: &mut Vec<RnaEditingSite>,
-) {
-    let (tx, seq, variants) = ctx;
-    let exon = &tx.exons[0];
-    for pos in (exon.start_0b + 2)..(exon.end_0b.saturating_sub(2)) {
-        if variants
-            .iter()
-            .any(|v| v.chrom == tx.chrom && pos >= v.pos_0b && pos < v.pos_0b + v.ref_len())
-        {
-            continue;
-        }
-        let window = &seq[pos - 1..=pos + 1];
-        let matched = match tx.strand {
-            Strand::Plus if window == b"TAG" && cfg.adar_atoi_rate > 0.0 => Some((
-                EditingEnzyme::Adar,
-                "UAG",
-                b'A',
-                b'G',
-                sample_beta(rng, 2.5, 4.0),
-            )),
-            Strand::Minus if window == b"CTA" && cfg.adar_atoi_rate > 0.0 => Some((
-                EditingEnzyme::Adar,
-                "UAG",
-                b'T',
-                b'C',
-                sample_beta(rng, 2.5, 4.0),
-            )),
-            Strand::Plus if window == b"TCA" && cfg.apobec_ctou_rate > 0.0 => Some((
-                EditingEnzyme::Apobec,
-                "UCA",
-                b'C',
-                b'T',
-                sample_beta(rng, 2.0, 5.0),
-            )),
-            Strand::Minus if window == b"TGA" && cfg.apobec_ctou_rate > 0.0 => Some((
-                EditingEnzyme::Apobec,
-                "UCA",
-                b'G',
-                b'A',
-                sample_beta(rng, 2.0, 5.0),
-            )),
-            _ => None,
-        };
-        if let Some((enzyme, motif, ref_base, edited_base, phi)) = matched {
+    tx_idx: usize,
+    ctx: (&Transcript, &[u8], &HashMap<&str, HashSet<usize>>),
+) -> Vec<RnaEditingSite> {
+    let (tx, seq, blocked) = ctx;
+    let blocked = blocked.get(tx.chrom.as_str());
+    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
+        cfg.seed,
+        "editing",
+        &cfg.sample_id,
+        tx_idx as u64,
+    ));
+    let p_adar = (64.0 * cfg.adar_atoi_rate).min(1.0);
+    let p_apobec = (64.0 * cfg.apobec_ctou_rate).min(1.0);
+    let mut out = Vec::new();
+    for exon in &tx.exons {
+        let end = exon
+            .end_0b
+            .saturating_sub(2)
+            .min(seq.len().saturating_sub(1));
+        for pos in (exon.start_0b + 2)..end {
+            let Some((enzyme, motif, ref_base, edited_base, (a, b))) =
+                match_editing_motif(&seq[pos - 1..=pos + 1], tx.strand)
+            else {
+                continue;
+            };
+            let p = if enzyme == EditingEnzyme::Adar {
+                p_adar
+            } else {
+                p_apobec
+            };
+            if p <= 0.0 || !rng.gen_bool(p) || blocked.is_some_and(|s| s.contains(&pos)) {
+                continue;
+            }
             out.push(RnaEditingSite {
                 chrom: tx.chrom.clone(),
                 pos_0b: pos,
@@ -540,16 +592,17 @@ fn scan_transcript_editing_motifs<R: Rng + ?Sized>(
                 motif: String::from(motif),
                 ref_base,
                 edited_base,
-                phi_truth: phi.clamp(0.15, 0.85),
+                phi_truth: sample_beta(&mut rng, a, b).clamp(0.15, 0.85),
                 edited_reads: 0,
                 total_reads: 0,
             });
-            if out.len() >= 16 {
-                break;
-            }
         }
     }
+    out
 }
+
+/// Variant / editing-site lookup tables used to build haplotype traces.
+pub type TraceSites<'a> = (&'a [PhasedVariant], &'a [RnaEditingSite], &'a SiteIndex);
 
 /// Build the haplotype-specific spliced transcript nucleotide trace (`Vec<TxBase>`).
 #[must_use]
@@ -557,35 +610,60 @@ pub fn build_haplotype_transcript(
     tx: &Transcript,
     chrom_seq: &[u8],
     hap: Haplotype,
-    variants: &[PhasedVariant],
-    editing_sites: &[RnaEditingSite],
+    sites: TraceSites<'_>,
 ) -> Vec<TxBase> {
     let mut trace = Vec::with_capacity(tx.spliced_len() + 16);
     for exon in &tx.exons {
-        let mut pos = exon.start_0b;
-        while pos < exon.end_0b && pos < chrom_seq.len() {
-            if let Some(var) = variants.iter().find(|v| {
-                v.chrom == tx.chrom
-                    && v.pos_0b == pos
-                    && v.carries_alt(hap)
-                    && pos + v.ref_len() <= exon.end_0b
-            }) {
-                append_variant_bases(&mut trace, var);
-                pos += var.ref_len();
-                continue;
-            }
-            let ed_idx = editing_sites
-                .iter()
-                .position(|e| e.chrom == tx.chrom && e.pos_0b == pos && e.strand == tx.strand);
-            trace.push(TxBase {
-                ref_pos_0b: Some(pos),
-                base: chrom_seq[pos],
-                editing_site_idx: ed_idx,
-            });
-            pos += 1;
-        }
+        push_exon_trace(&mut trace, (tx, exon), chrom_seq, hap, sites);
     }
     trace
+}
+
+/// Haplotype-carried variants inside `exon`, in position order (the ones a trace may apply).
+pub(crate) fn exon_variants<'a>(
+    (tx, exon): (&'a Transcript, &'a Exon),
+    end: usize,
+    hap: Haplotype,
+    sites: TraceSites<'a>,
+) -> impl Iterator<Item = &'a PhasedVariant> + 'a {
+    let (variants, _, index) = sites;
+    index
+        .variants_in(&tx.chrom, exon.start_0b, end)
+        .map(|(_, i)| &variants[i])
+        .filter(move |v| v.carries_alt(hap) && v.pos_0b + v.ref_len() <= exon.end_0b)
+}
+
+/// Append the trace bases of one exon of `tx` (see [`build_haplotype_transcript`]).
+pub(crate) fn push_exon_trace(
+    trace: &mut Vec<TxBase>,
+    (tx, exon): (&Transcript, &Exon),
+    chrom_seq: &[u8],
+    hap: Haplotype,
+    sites: TraceSites<'_>,
+) {
+    let (_, editing_sites, index) = sites;
+    let end = exon.end_0b.min(chrom_seq.len());
+    let mut pos = exon.start_0b;
+    let mut vars = exon_variants((tx, exon), end, hap, sites).peekable();
+    let mut edits = index
+        .editing_in(&tx.chrom, exon.start_0b, end)
+        .filter(|&(_, i)| editing_sites[i].strand == tx.strand)
+        .peekable();
+    while pos < end {
+        while vars.next_if(|v| v.pos_0b < pos).is_some() {}
+        if let Some(var) = vars.next_if(|v| v.pos_0b == pos) {
+            append_variant_bases(trace, var);
+            pos += var.ref_len();
+            continue;
+        }
+        while edits.next_if(|&(p, _)| p < pos).is_some() {}
+        trace.push(TxBase {
+            ref_pos_0b: Some(pos),
+            base: chrom_seq[pos],
+            editing_site_idx: edits.next_if(|&(p, _)| p == pos).map(|(_, i)| i),
+        });
+        pos += 1;
+    }
 }
 
 fn append_variant_bases(trace: &mut Vec<TxBase>, var: &PhasedVariant) {
