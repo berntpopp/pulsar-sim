@@ -18,6 +18,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sim_core::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
@@ -40,7 +41,7 @@ pub use sam_bam::{
     write_sam_file,
 };
 pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv, write_fusions};
-pub use writer::RunWriter;
+pub use writer::{RunWriter, prehash_inputs};
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,13 +167,26 @@ pub(crate) fn stream_sample_to_dir(
     plan: &RunPlan,
     standalone: bool,
 ) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
-    let mut writer = RunWriter::create(cfg, &plan.reference)?;
-    let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
-    let digests = writer.finish()?;
+    let (streamed, copied) = std::thread::scope(|s| {
+        // The reference copy does not depend on the reads: write it while they stream.
+        let copy = standalone
+            .then(|| s.spawn(|| write_reference_files(cfg, &cfg.out_dir, &plan.reference)));
+        let streamed = RunWriter::create(cfg, &plan.reference).and_then(|mut writer| {
+            let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
+            Ok((tally, writer.finish()?))
+        });
+        let copied = copy.map_or(Ok(()), |h| {
+            h.join().unwrap_or_else(|_| {
+                Err(SimError::InvalidInput(String::from(
+                    "reference writer thread panicked",
+                )))
+            })
+        });
+        (streamed, copied)
+    });
+    let (tally, digests) = streamed?;
+    copied?;
     let truth = finalize_truth(cfg, plan, &tally);
-    if standalone {
-        write_reference_files(cfg, &cfg.out_dir, &plan.reference)?;
-    }
     let de = standalone.then_some(plan.de_truth.as_slice());
     write_tables(cfg, &plan.variants, &truth, de)?;
     aligner_gtf::write_junction_novelty(cfg, &plan.reference.transcripts, &truth.junction_truth)?;
@@ -208,6 +222,8 @@ pub(crate) fn write_reference_files(
     aligner_gtf::write_aligner_annotation(cfg, out_dir, &reference.transcripts)
 }
 
+type TableJob<'a> = Box<dyn Fn() -> Result<(), SimError> + Send + Sync + 'a>;
+
 fn write_tables(
     cfg: &SimConfig,
     variants: &[PhasedVariant],
@@ -216,26 +232,31 @@ fn write_tables(
 ) -> Result<(), SimError> {
     let out_dir = &cfg.out_dir;
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-    write_vcf_file(
-        out_dir.join("truth_variants.vcf"),
-        &cfg.sample_id,
-        variants,
-        &truth.fusion_truth,
-    )?;
-    if !truth.fusion_truth.is_empty() {
-        write_fusions(out_dir, &truth.fusion_truth)?;
-    }
-    write_editing_tsv(&out_dir.join("truth_editing.tsv"), &truth.editing_sites)?;
-    write_ase_tsv(&out_dir.join("truth_ase.tsv"), &truth.ase_truth)?;
-    write_asj_tsv(&out_dir.join("truth_asj.tsv"), &truth.asj_truth)?;
-    write_junctions_tsv(&out_dir.join("truth_junctions.tsv"), &truth.junction_truth)?;
-    write_outliers_tsv(&out_dir.join("truth_outliers.tsv"), &truth.outlier_truth)?;
-    write_events_tsv(&out_dir.join("truth_events.tsv"), &truth.event_truth)?;
-    write_dog_tsv(&out_dir.join("truth_dog.tsv"), &truth.dog_truth)?;
-    match de {
-        Some(rows) => write_de_tsv(&out_dir.join("truth_de.tsv"), rows),
-        None => Ok(()),
-    }
+    let p = |name: &str| out_dir.join(name);
+    // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
+    let jobs: [TableJob<'_>; 10] = [
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants, fusions)
+        }),
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            if fusions.is_empty() {
+                Ok(())
+            } else {
+                write_fusions(out_dir, fusions)
+            }
+        }),
+        Box::new(|| write_editing_tsv(&p("truth_editing.tsv"), &truth.editing_sites)),
+        Box::new(|| write_ase_tsv(&p("truth_ase.tsv"), &truth.ase_truth)),
+        Box::new(|| write_asj_tsv(&p("truth_asj.tsv"), &truth.asj_truth)),
+        Box::new(|| write_junctions_tsv(&p("truth_junctions.tsv"), &truth.junction_truth)),
+        Box::new(|| write_outliers_tsv(&p("truth_outliers.tsv"), &truth.outlier_truth)),
+        Box::new(|| write_events_tsv(&p("truth_events.tsv"), &truth.event_truth)),
+        Box::new(|| write_dog_tsv(&p("truth_dog.tsv"), &truth.dog_truth)),
+        Box::new(|| de.map_or(Ok(()), |rows| write_de_tsv(&p("truth_de.tsv"), rows))),
+    ];
+    jobs.par_iter().try_for_each(|job| job())
 }
 
 fn write_sidecars(
@@ -662,27 +683,5 @@ fn render_realism_markdown(report: &RealismReport, git_sha: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sim_core::simulate_run;
-
-    #[test]
-    fn roundtrip_simulation_io_and_bam() {
-        let cfg = SimConfig {
-            read_count: 16,
-            out_dir: std::env::temp_dir().join("pulsar_sim_io_test"),
-            ..SimConfig::default()
-        };
-        let run = simulate_run(&cfg, None, None).expect("sim");
-        let prov = write_simulation_outputs(&cfg, &run).expect("write io");
-        assert_eq!(prov.read_count, 16);
-
-        let bundle = load_truth_bundle(&cfg.out_dir).expect("load truth");
-        assert_eq!(bundle.alignments.len(), run.alignments.len());
-
-        let bam_alns = read_sam_or_bam(cfg.out_dir.join("truth.bam")).expect("read bam");
-        assert_eq!(bam_alns.len(), run.alignments.len());
-
-        let _ = fs::remove_dir_all(&cfg.out_dir);
-    }
-}
+#[path = "lib_tests.rs"]
+mod tests;

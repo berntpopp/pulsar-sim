@@ -6,7 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -77,13 +81,17 @@ impl Write for Tee<'_> {
     }
 }
 
+type Digests = BTreeMap<String, String>;
+
 /// Streaming writer for one simulated sample directory.
+///
+/// Records are encoded on the caller's thread; compression, hashing and writing run on a writer
+/// thread (one chunk in flight), so the next chunk is encoded while the previous one is written.
 pub struct RunWriter {
-    r1: HashedFile,
-    r2: Option<HashedFile>,
-    bam: HashedFile,
-    sam: Option<HashedFile>,
-    reads_tsv: HashedFile,
+    send: Option<SyncSender<Vec<Vec<u8>>>>,
+    worker: Option<JoinHandle<Result<Digests, SimError>>>,
+    paired: bool,
+    sam: bool,
     ref_ids: HashMap<String, i32>,
 }
 
@@ -103,30 +111,50 @@ impl RunWriter {
         let ext = if cfg.fastq_gz { "fq.gz" } else { "fq" };
         let paired = cfg.paired && cfg.read_mode == sim_core::ReadMode::Sr;
         let header = render_sam_header(&cfg.sample_id, cfg.read_mode, &reference.chroms);
-        let mut w = Self {
-            r1: HashedFile::create(dir.join(format!("R1.{ext}")), cfg.fastq_gz)?,
-            r2: paired
-                .then(|| HashedFile::create(dir.join(format!("R2.{ext}")), cfg.fastq_gz))
-                .transpose()?,
-            bam: HashedFile::create(dir.join("truth.bam"), true)?,
-            sam: cfg
-                .write_sam
-                .then(|| HashedFile::create(dir.join("truth.sam"), false))
-                .transpose()?,
-            reads_tsv: HashedFile::create(dir.join("truth_reads.tsv"), false)?,
+        // File order = payload order of `write_parts`: R1, [R2], BAM, [SAM], reads TSV.
+        let mut files = vec![HashedFile::create(
+            dir.join(format!("R1.{ext}")),
+            cfg.fastq_gz,
+        )?];
+        if paired {
+            files.push(HashedFile::create(
+                dir.join(format!("R2.{ext}")),
+                cfg.fastq_gz,
+            )?);
+        }
+        let mut bam = HashedFile::create(dir.join("truth.bam"), true)?;
+        bam.put(&encode_bam_header(&header, &reference.chroms))?;
+        files.push(bam);
+        if cfg.write_sam {
+            let mut sam = HashedFile::create(dir.join("truth.sam"), false)?;
+            sam.put(header.as_bytes())?;
+            files.push(sam);
+        }
+        let mut tsv = HashedFile::create(dir.join("truth_reads.tsv"), false)?;
+        tsv.put(TRUTH_READS_HEADER.as_bytes())?;
+        files.push(tsv);
+        let (send, recv) = sync_channel::<Vec<Vec<u8>>>(1);
+        let worker = std::thread::spawn(move || {
+            for payload in recv {
+                files
+                    .par_iter_mut()
+                    .zip(payload.par_iter())
+                    .try_for_each(|(f, data)| f.put(data))?;
+            }
+            files.into_iter().map(HashedFile::finish).collect()
+        });
+        Ok(Self {
+            send: Some(send),
+            worker: Some(worker),
+            paired,
+            sam: cfg.write_sam,
             ref_ids: reference
                 .chroms
                 .iter()
                 .enumerate()
                 .map(|(i, c)| (c.name.clone(), i32::try_from(i).unwrap_or(i32::MAX)))
                 .collect(),
-        };
-        w.bam.put(&encode_bam_header(&header, &reference.chroms))?;
-        if let Some(sam) = &mut w.sam {
-            sam.put(header.as_bytes())?;
-        }
-        w.reads_tsv.put(TRUTH_READS_HEADER.as_bytes())?;
-        Ok(w)
+        })
     }
 
     /// Append one ordered chunk of streamed molecules.
@@ -146,52 +174,61 @@ impl RunWriter {
         alns: &[&TruthAlignment],
         rows: &[&TruthReadRow],
     ) -> Result<(), SimError> {
-        self.r1.put(&encode_fastq(r1))?;
-        if let Some(f) = &mut self.r2 {
-            f.put(&encode_fastq(r2))?;
-        }
         let ids: HashMap<&str, i32> = self.ref_ids.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        let mut bam = Vec::with_capacity(alns.len() * 400);
-        for aln in alns {
-            encode_bam_record(aln, &ids, &mut bam)?;
+        let bam: Vec<Vec<u8>> = alns
+            .par_iter()
+            .map(|aln| {
+                let mut rec = Vec::with_capacity(400);
+                encode_bam_record(aln, &ids, &mut rec).map(|()| rec)
+            })
+            .collect::<Result<_, _>>()?;
+        let mut payload = vec![encode_fastq(r1)];
+        if self.paired {
+            payload.push(encode_fastq(r2));
         }
-        self.bam.put(&bam)?;
-        if let Some(sam) = &mut self.sam {
-            let text: String = alns
-                .par_iter()
-                .map(|a| {
-                    let mut s = String::with_capacity(512);
-                    render_sam_record(a, &mut s);
-                    s
-                })
-                .collect();
-            sam.put(text.as_bytes())?;
+        payload.push(bam.concat());
+        if self.sam {
+            payload.push(par_render(alns, render_sam_record).into_bytes());
         }
-        let mut tsv = String::with_capacity(rows.len() * 160);
-        for r in rows {
-            render_truth_read_row(r, &mut tsv);
+        payload.push(par_render(rows, render_truth_read_row).into_bytes());
+        if self.send.as_ref().is_some_and(|s| s.send(payload).is_ok()) {
+            return Ok(());
         }
-        self.reads_tsv.put(tsv.as_bytes())
+        // The writer thread stopped early: report its error.
+        self.join()?;
+        Err(SimError::InvalidInput(String::from(
+            "output writer stopped",
+        )))
     }
 
     /// Flush and close all files; returns `file_name -> sha256` for the provenance sidecar.
-    pub fn finish(self) -> Result<BTreeMap<String, String>, SimError> {
-        let mut digests = BTreeMap::new();
-        for f in [
-            Some(self.r1),
-            self.r2,
-            Some(self.bam),
-            self.sam,
-            Some(self.reads_tsv),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let (name, sha) = f.finish()?;
-            digests.insert(name, sha);
-        }
-        Ok(digests)
+    pub fn finish(mut self) -> Result<Digests, SimError> {
+        self.join()
     }
+
+    fn join(&mut self) -> Result<Digests, SimError> {
+        drop(self.send.take());
+        let worker = self.worker.take().ok_or_else(|| {
+            SimError::InvalidInput(String::from("output writer already finished"))
+        })?;
+        worker.join().unwrap_or_else(|_| {
+            Err(SimError::InvalidInput(String::from(
+                "output writer thread panicked",
+            )))
+        })
+    }
+}
+
+/// Render records in parallel and concatenate them in input order.
+fn par_render<T: Sync>(items: &[&T], render: fn(&T, &mut String)) -> String {
+    items
+        .par_iter()
+        .map(|item| {
+            let mut s = String::with_capacity(512);
+            render(item, &mut s);
+            s
+        })
+        .collect()
 }
 
 fn encode_fastq(records: &[&FastqRecord]) -> Vec<u8> {
@@ -236,23 +273,53 @@ fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
     );
 }
 
-// ponytail: re-hashes inputs per sample in cohort mode (~2 s per 3 GB FASTA); cache if that ever matters.
+fn input_paths(cfg: &SimConfig) -> [(&'static str, Option<&PathBuf>); 4] {
+    [
+        ("fasta_path", cfg.fasta_path.as_ref()),
+        ("gtf_path", cfg.gtf_path.as_ref()),
+        ("vcf_path", cfg.vcf_path.as_ref()),
+        ("expression_tsv", cfg.expression_tsv.as_ref()),
+    ]
+}
+
 pub(crate) fn input_sha256(cfg: &SimConfig) -> Result<BTreeMap<String, String>, SimError> {
-    let inputs = [
-        ("fasta_path", &cfg.fasta_path),
-        ("gtf_path", &cfg.gtf_path),
-        ("vcf_path", &cfg.vcf_path),
-        ("expression_tsv", &cfg.expression_tsv),
-    ];
     let mut out = BTreeMap::new();
-    for (key, path) in inputs {
-        let Some(path) = path else { continue };
-        let mut file = File::open(path).map_err(|e| io_err(path, e))?;
-        let mut sha = Sha256::new();
-        io::copy(&mut file, &mut sha).map_err(|e| io_err(path, e))?;
-        out.insert(String::from(key), hex_encode(&sha.finalize()));
+    for (key, path) in input_paths(cfg) {
+        if let Some(path) = path {
+            out.insert(String::from(key), file_sha256(path)?);
+        }
     }
     Ok(out)
+}
+
+/// Start hashing the input files in background threads, so provenance does not wait for them
+/// later (hashing the `GRCh38` FASTA and GENCODE GTF takes ~20 s); provenance then reuses the digests.
+pub fn prehash_inputs(cfg: &SimConfig) {
+    for path in input_paths(cfg).into_iter().filter_map(|(_, p)| p.cloned()) {
+        std::thread::spawn(move || file_sha256(&path));
+    }
+}
+
+type DigestCell = Arc<OnceLock<Result<String, String>>>;
+type DigestKey = (PathBuf, u64, Option<SystemTime>);
+
+/// SHA-256 of a file, computed once per process for each `(path, size, mtime)`.
+fn file_sha256(path: &Path) -> Result<String, SimError> {
+    static DIGESTS: Mutex<BTreeMap<DigestKey, DigestCell>> = Mutex::new(BTreeMap::new());
+    let meta = std::fs::metadata(path).map_err(|e| io_err(path, e))?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let cell = DIGESTS.lock().map_or_else(
+        |_| DigestCell::default(),
+        |mut m| m.entry(key).or_default().clone(),
+    );
+    let hash = || -> io::Result<String> {
+        let mut sha = Sha256::new();
+        io::copy(&mut File::open(path)?, &mut sha)?;
+        Ok(hex_encode(&sha.finalize()))
+    };
+    cell.get_or_init(|| hash().map_err(|e| e.to_string()))
+        .clone()
+        .map_err(|e| io_err(path, io::Error::other(e)))
 }
 
 #[cfg(test)]

@@ -34,6 +34,7 @@ pub mod read_gen;
 pub mod realism;
 pub mod sites;
 mod splice_noise;
+mod trace_window;
 
 #[cfg(test)]
 mod event_tests;

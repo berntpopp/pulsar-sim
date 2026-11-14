@@ -15,6 +15,7 @@ use crate::read_gen::{
     FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, append_polya_soft_clip,
     build_pair_truth_row, make_aln_meta, mutate_slice_to_steps,
 };
+use crate::trace_window::TraceView;
 
 /// `TruSeq` R1 / R2 3' adapter sequences read when the insert is shorter than the read.
 const TRUSEQ_R1_ADAPTER: &[u8] = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA";
@@ -60,7 +61,7 @@ impl Strandedness {
     }
 }
 
-/// Sequence one sampled molecule's haplotype trace on the configured platform.
+/// Sequence one sampled molecule's full haplotype trace on the configured platform.
 pub(crate) fn sequence_molecule<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
@@ -137,21 +138,21 @@ fn sequence_long<R: Rng + ?Sized>(
     })
 }
 
-fn sequence_short<R: Rng + ?Sized>(
+pub(crate) fn sequence_short<R: Rng + ?Sized, T: TraceView + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
     chrom_seq: &[u8],
-    ctx: (&SampledMolecule, &[TxBase], &[RnaEditingSite]),
+    ctx: (&SampledMolecule, &T, &[RnaEditingSite]),
 ) -> Result<MoleculeResult, SimError> {
     let (mol, trace, editing_sites) = ctx;
+    let trace_len = trace.trace_len();
     let qname = format!("{}:R{:06}", cfg.sample_id, mol.mol_idx + 1);
-    let rlen = cfg.read_len.min(trace.len().div_euclid(2).max(30));
-    let frag_len =
-        sample_fragment_len(rng, cfg, mol).clamp(MIN_INSERT.min(trace.len()), trace.len());
-    let start_max = trace.len().saturating_sub(frag_len);
+    let rlen = cfg.read_len.min(trace_len.div_euclid(2).max(30));
+    let frag_len = sample_fragment_len(rng, cfg, mol).clamp(MIN_INSERT.min(trace_len), trace_len);
+    let start_max = trace_len.saturating_sub(frag_len);
     let frag_start = (start_max * usize::from(mol.rel_start_permille)).div_euclid(1000);
-    let frag_end = (frag_start + frag_len).min(trace.len());
+    let frag_end = (frag_start + frag_len).min(trace_len);
     let r1_sense = cfg.strandedness.read1_is_sense(rng, cfg.antisense_rate);
     let r1_left = (p_tx.tx.strand == Strand::Plus) == r1_sense;
     let ins = rlen.min(frag_end - frag_start);
@@ -163,7 +164,8 @@ fn sequence_short<R: Rng + ?Sized>(
         ReadArtifact::None
     };
     let mut ed_hits = Vec::new();
-    let frag = (&trace[frag_start..frag_end], editing_sites);
+    let window = trace.bases(frag_start..frag_end);
+    let frag = (&*window, editing_sites);
     let mut read = |rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
         sequence_mate(rng, cfg, frag, (ins, rlen, rev, mate2), hits)
     };
