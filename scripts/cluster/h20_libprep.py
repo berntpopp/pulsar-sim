@@ -7,6 +7,7 @@
     h20_libprep.py fit <cur.toml|-> <out.toml> --real r.json... [--sim s.json...] [--pcr C E L]
     h20_libprep.py table <stats dir> <train.txt> <test.txt> [arm ...]   markdown gate table (default arms base libprep)
     h20_libprep.py tailfit <pairs> <real train json ...>   (H20b) grid over mean efficiency x Beta concentration
+    h20_libprep.py tailgates <stats dir> <train.txt> <test.txt>    (H20b) gates 2-4 + start-spread report
     h20_libprep.py selftest
 
 stats:
@@ -368,6 +369,39 @@ def tailfit(pairs, real):
     print("BEST jsd %.4f pcr_efficiency %s pcr_efficiency_concentration %s pcr_library_size %.4g" % best)
 
 
+def tailgates(sdir, train_f, test_f):
+    import glob
+    load = lambda p: json.load(open(p))  # noqa: E731
+    train, test = open(train_f).read().split(), open(test_f).read().split()
+    real = {i: load(f"{sdir}/real_{i}.json") for i in train + test}
+    arms = {a: [load(p) for p in sorted(glob.glob(f"{sdir}/sim_{a}_4[2-5].json"))] for a in ("libprep", "tail")}
+    mean = lambda xs: sum(xs) / len(xs)  # noqa: E731
+    big = lambda h: sum(h[4:])  # noqa: E731  share of pairs in sets >= 5
+    print("| Held-out | arm | set_size_jsd (floor) | share 2: sim / real | share >=5: sim / real | dup_frac_abs (floor) | lib_size_log2 (floor) |")
+    print("|---|---|---|---|---|---|---|")
+    for j in test:
+        hr = size_hist(real[j]["dup"])
+        fl = {m: mean([compare(real[k], real[j])[m] for k in train]) for m in ("set_size_jsd", "dup_frac_abs", "lib_size_log2")}
+        for a, runs in arms.items():
+            d = {m: mean([compare(r, real[j])[m] for r in runs]) for m in fl}
+            hs = [mean(x) for x in zip(*(size_hist(r["dup"]) for r in runs))]
+            g2 = d["set_size_jsd"] <= fl["set_size_jsd"]
+            g3 = abs(hs[1] - hr[1]) <= 0.02 and 0.67 <= big(hs) / big(hr) <= 1.5
+            g4 = d["dup_frac_abs"] <= max(0.03, fl["dup_frac_abs"]) and d["lib_size_log2"] <= max(0.5, fl["lib_size_log2"])
+            print(f"| {j} | {a} | {d['set_size_jsd']:.3f} ({fl['set_size_jsd']:.3f}){' P' if g2 else ''} | "
+                  f"{hs[1]:.3f} / {hr[1]:.3f} | {big(hs):.4f} / {big(hr):.4f}{' P' if g3 else ''} | "
+                  f"{d['dup_frac_abs']:.3f} ({fl['dup_frac_abs']:.3f}) | {d['lib_size_log2']:.3f} ({fl['lib_size_log2']:.3f}){' P' if g4 else ''} |")
+    spread = [load(p) for p in sorted(glob.glob(f"{sdir}/sim_spread_*.json"))]
+    if len(spread) < 2:
+        return
+    pair = sorted(compare(a, b)["start_maxabs"] for i, a in enumerate(spread) for b in spread[i + 1:])
+    p95 = pair[min(len(pair) - 1, int(0.95 * len(pair)))]
+    print(f"\nstart spread: {len(spread)} sims, pairwise start_maxabs median {pair[len(pair) // 2]:.3f}, 95th pct {p95:.3f}")
+    for j in train + test:
+        d = mean([compare(s, real[j])["start_maxabs"] for s in spread])
+        print(f"  {j} ({'train' if j in train else 'held-out'}): mean start_maxabs to sims {d:.3f}{' within' if d <= p95 else ' outside'}")
+
+
 def selftest():
     assert abs(lib_size(100, 99) - 4950) / 4950 < 0.02, lib_size(100, 99)
     assert curve_points([None] * 5 + [1.0] * 10 + [None] * 5)[0] == 1.0
@@ -399,6 +433,8 @@ def main(argv):
         table(argv[2], argv[3], argv[4], argv[5:] or ["base", "libprep"])
     elif cmd == "tailfit":
         tailfit(float(argv[2]), [json.load(open(p)) for p in argv[3:]])
+    elif cmd == "tailgates":
+        tailgates(argv[2], argv[3], argv[4])
     elif cmd == "selftest":
         selftest()
     else:

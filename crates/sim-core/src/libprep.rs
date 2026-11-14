@@ -59,7 +59,10 @@ pub struct LibPrep {
 }
 
 /// Keys added after H20 stay out of saved configs while unset (config sidecars unchanged).
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if signature")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if signature"
+)]
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
