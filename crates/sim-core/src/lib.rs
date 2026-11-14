@@ -21,6 +21,7 @@ mod fusion_lift;
 mod fusion_tests;
 pub mod genome;
 pub mod haplotype;
+pub mod libprep;
 pub mod library;
 pub mod long_read;
 pub mod math;
@@ -72,6 +73,7 @@ pub use haplotype::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, GeneAseTruth, Haplotype,
     JunctionTruth, PhasedVariant, RnaEditingSite, SpliceOutlierTruth, TxBase,
 };
+pub use libprep::{LibPrep, PcrFamilies, UmiLocation};
 pub use library::Strandedness;
 pub use molecules::{SampledMolecule, gc_survival_multiplier, sample_molecule, trace_gc_fraction};
 pub use profile::{EmpiricalProfile, learn_profile_from_alignments};
@@ -285,5 +287,23 @@ mod tests {
         assert!(prof.pre_mrna_fraction > 0.05);
         assert!(prof.chimera_rate > 0.05);
         assert!(prof.pcr_dup_rate > 0.05);
+    }
+
+    #[test]
+    fn drna_chemistry_switches_error_model_only_in_drna_mode() {
+        let rna004 = SimConfig::for_mode(ReadMode::OntDrna);
+        assert_eq!(rna004.drna_chemistry, DrnaChemistry::Rna004);
+        let mut rna002 = rna004.clone();
+        rna002.set_drna_chemistry(DrnaChemistry::parse_str("rna002").expect("valid"));
+        assert!(rna002.sub_rate > 5.0 * rna004.sub_rate);
+        assert!((rna002.chimera_rate - 0.026).abs() < 1e-12);
+        // Re-targeting keeps the chosen chemistry's rates; other modes are untouched.
+        let back = SimConfig::for_mode(ReadMode::Sr).with_platform(ReadMode::OntDrna);
+        assert!((back.sub_rate - rna004.sub_rate).abs() < 1e-12);
+        assert!((back.chimera_rate - rna004.chimera_rate).abs() < 1e-12);
+        let mut sr = SimConfig::for_mode(ReadMode::Sr);
+        sr.set_drna_chemistry(DrnaChemistry::Rna002);
+        assert!((sr.sub_rate - SimConfig::for_mode(ReadMode::Sr).sub_rate).abs() < 1e-12);
+        assert!(DrnaChemistry::parse_str("rna003").is_err());
     }
 }

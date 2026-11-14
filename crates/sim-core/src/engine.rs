@@ -24,6 +24,7 @@ use crate::haplotype::{
     build_gene_ase_priors, build_haplotype_transcript, synthesize_editing_sites,
     synthesize_phased_variants,
 };
+use crate::libprep::PcrFamilies;
 use crate::library::{sequence_molecule, sequence_short};
 use crate::math::usize_to_f64;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
@@ -435,7 +436,8 @@ fn simulate_molecule(
 ) -> Result<MoleculeResult, SimError> {
     let mut last = None;
     for attempt in 0..MAX_ANCHOR_ATTEMPTS {
-        let item = (mol.mol_idx as u64) ^ (attempt << 48);
+        let src = crate::libprep::rng_source(cfg, mol);
+        let item = (src as u64) ^ (attempt << 48);
         let mut rng =
             ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "seq_mol", &cfg.sample_id, item));
         let moved;
@@ -549,10 +551,13 @@ where
         editing: vec![(0, 0); plan.editing_sites.len()],
         ..RunTally::default()
     };
+    let families = PcrFamilies::new(cfg);
     let generate = |start: usize| -> Result<Vec<MoleculeResult>, SimError> {
         let end = (start + CHUNK_MOLECULES).min(cfg.read_count);
+        let origins = families.origins(cfg, start..end);
         (start..end)
             .into_par_iter()
+            .zip(origins)
             .map(|idx| {
                 simulate_molecule(
                     cfg,
