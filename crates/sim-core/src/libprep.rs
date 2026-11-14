@@ -44,6 +44,10 @@ pub struct LibPrep {
     pub pcr_efficiency: f64,
     /// Unique template molecules entering PCR (library complexity).
     pub pcr_library_size: f64,
+    /// Concentration `c` of the per-molecule efficiency `Beta(c mu, c (1 - mu))` (`0` = one efficiency).
+    pub pcr_efficiency_concentration: f64,
+    /// SD of the per-sample log exponent on the read-start weights (`w^exp(sd z)`, `z` from the sample id).
+    pub start_bias_sample_sd: f64,
     /// UMI length in bases (`0` = no UMIs).
     pub umi_len: usize,
     /// Per-base UMI substitution rate of each read.
@@ -95,8 +99,15 @@ impl LibPrep {
         {
             return bad("bias weights must be finite and >= 0");
         }
-        if self.frag_gc_curve.len() == 1 || self.frag_gc_sample_sd < 0.0 {
-            return bad("frag_gc_curve needs >= 2 points and frag_gc_sample_sd >= 0");
+        let sds = [
+            self.frag_gc_sample_sd,
+            self.start_bias_sample_sd,
+            self.pcr_efficiency_concentration,
+        ];
+        if self.frag_gc_curve.len() == 1 || sds.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return bad(
+                "frag_gc_curve needs >= 2 points; sample SDs and efficiency concentration >= 0",
+            );
         }
         if self.pcr_cycles > 0 {
             let ok = (0.0..=1.0).contains(&self.pcr_efficiency) && self.pcr_library_size >= 1.0;
@@ -136,18 +147,14 @@ impl PcrFamilies {
         }
         let mut rng =
             ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "pcr_copies", &cfg.sample_id, 0));
-        let exact = lp.pcr_cycles.min(PCR_EXACT_CYCLES);
-        let scale =
-            (1.0 + lp.pcr_efficiency).powi(i32::try_from(lp.pcr_cycles - exact).unwrap_or(0));
         let copies: Vec<f64> = (0..PCR_MC_MOLECULES)
-            .map(|_| {
-                let n = (0..exact).fold(1usize, |n, _| {
-                    n + (0..n).filter(|_| rng.gen_bool(lp.pcr_efficiency)).count()
-                });
-                usize_to_f64(n) * scale
-            })
+            .map(|_| molecule_copies(&mut rng, lp))
             .collect();
-        let mean_copies = (1.0 + lp.pcr_efficiency).powi(i32::try_from(lp.pcr_cycles).unwrap_or(0));
+        let mean_copies = if lp.pcr_efficiency_concentration > 0.0 {
+            copies.iter().sum::<f64>() / usize_to_f64(copies.len())
+        } else {
+            (1.0 + lp.pcr_efficiency).powi(i32::try_from(lp.pcr_cycles).unwrap_or(0))
+        };
         let lambda = usize_to_f64(cfg.read_count) / (lp.pcr_library_size * mean_copies);
         Self {
             size_cdf: family_size_cdf(&copies, lambda),
@@ -190,6 +197,23 @@ impl PcrFamilies {
         }
         layout
     }
+}
+
+/// Copies of one template after `pcr_cycles`: its efficiency (fixed, or Beta-distributed per molecule:
+/// Best et al. 2015, Kebschull & Zador 2015), one Bernoulli copy per molecule per cycle for the first
+/// `PCR_EXACT_CYCLES`, then growth by `1 + e` per cycle.
+fn molecule_copies(rng: &mut ChaCha8Rng, lp: &LibPrep) -> f64 {
+    let (mu, c) = (lp.pcr_efficiency, lp.pcr_efficiency_concentration);
+    let eff = if c > 0.0 {
+        crate::math::sample_beta(rng, c * mu, c * (1.0 - mu))
+    } else {
+        mu
+    };
+    let exact = lp.pcr_cycles.min(PCR_EXACT_CYCLES);
+    let n = (0..exact).fold(1usize, |n, _| {
+        n + (0..n).filter(|_| rng.gen_bool(eff)).count()
+    });
+    usize_to_f64(n) * (1.0 + eff).powi(i32::try_from(lp.pcr_cycles - exact).unwrap_or(0))
 }
 
 /// Zero-truncated Poisson-mixture CDF over family sizes `1..=FAMILY_BLOCK`.
@@ -326,10 +350,14 @@ pub(crate) fn resample_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
     let lo = cands.iter().map(|c| c.0).min().unwrap_or(0);
     let hi = cands.iter().map(|c| c.0 + c.1).max().unwrap_or(0);
     let window = trace.bases(lo..hi);
-    let gc_exp = gc_sample_exponent(cfg);
+    let lp = &cfg.libprep;
+    let exps = (
+        sample_exponent(cfg, "gc_curve", lp.frag_gc_sample_sd),
+        sample_exponent(cfg, "start_bias", lp.start_bias_sample_sd),
+    );
     let weights: Vec<f64> = cands
         .iter()
-        .map(|&(s, l)| fragment_weight(cfg, &window[s - lo..s - lo + l], r1_left, gc_exp))
+        .map(|&(s, l)| fragment_weight(cfg, &window[s - lo..s - lo + l], r1_left, exps))
         .collect();
     let total: f64 = weights.iter().sum();
     if !(total.is_finite() && total > 0.0) {
@@ -345,7 +373,9 @@ pub(crate) fn resample_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
     first
 }
 
-fn fragment_weight(cfg: &SimConfig, frag: &[TxBase], r1_left: bool, gc_exp: f64) -> f64 {
+/// `exps` = per-sample exponents `(GC curve, read-start weights)`.
+fn fragment_weight(cfg: &SimConfig, frag: &[TxBase], r1_left: bool, exps: (f64, f64)) -> f64 {
+    let (gc_exp, start_exp) = exps;
     let lp = &cfg.libprep;
     let left = |prof: &[[f64; 4]]| start_weight(prof, frag.iter().map(|t| t.base));
     let right = |prof: &[[f64; 4]]| {
@@ -362,7 +392,12 @@ fn fragment_weight(cfg: &SimConfig, frag: &[TxBase], r1_left: bool, gc_exp: f64)
         (right(&lp.start_bias_r1), left(&lp.start_bias_r2))
     };
     let r2 = if cfg.paired { r2 } else { 1.0 };
-    r1 * r2 * gc_weight(&lp.frag_gc_curve, frag).powf(gc_exp)
+    let start = if lp.start_bias_sample_sd > 0.0 {
+        (r1 * r2).powf(start_exp)
+    } else {
+        r1 * r2
+    };
+    start * gc_weight(&lp.frag_gc_curve, frag).powf(gc_exp)
 }
 
 /// Product of per-position weights over the read's first bases (non-ACGT bases weigh 1).
@@ -393,13 +428,12 @@ fn gc_weight(curve: &[f64], frag: &[TxBase]) -> f64 {
     curve[i] * (1.0 - t) + curve[i + 1] * t
 }
 
-/// Per-sample exponent `exp(sd z)` of the GC curve (`1` when `frag_gc_sample_sd` is 0).
-fn gc_sample_exponent(cfg: &SimConfig) -> f64 {
-    let sd = cfg.libprep.frag_gc_sample_sd;
+/// Per-sample exponent `exp(sd z)` (`1` when `sd` is 0); `z` from `(seed, stage, sample_id)`.
+fn sample_exponent(cfg: &SimConfig, stage: &str, sd: f64) -> f64 {
     if sd <= 0.0 {
         return 1.0;
     }
-    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "gc_curve", &cfg.sample_id, 0));
+    let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, stage, &cfg.sample_id, 0));
     (sd * sample_std_normal(&mut rng)).exp()
 }
 
