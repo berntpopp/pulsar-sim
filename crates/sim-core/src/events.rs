@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::SimError;
 use crate::event_ops::bad;
+use crate::fusion::FusionModel;
 use crate::genome::Strand;
 use crate::haplotype::{AllelicRegime, GeneAseTruth, PhasedVariant};
 use crate::read_gen::PreparedTx;
@@ -43,6 +44,8 @@ pub enum EventKind {
     ReadthroughChimera,
     /// NMD-triggering cassette exon (`exon` or `start`/`end`, `psi`, `nmd_escape`, `pos?`).
     PoisonExon,
+    /// Gene fusion: `gene`/`tx` head (`exon` | `pos`) joined to `partner_*` tail on `haplotype`.
+    Fusion,
 }
 
 impl EventKind {
@@ -61,6 +64,7 @@ impl EventKind {
             Self::ReadthroughDog => "readthrough_dog",
             Self::ReadthroughChimera => "readthrough_chimera",
             Self::PoisonExon => "poison_exon",
+            Self::Fusion => "fusion",
         }
     }
 }
@@ -124,6 +128,16 @@ pub struct EventSpec {
     pub decay_len: Option<f64>,
     /// Downstream partner gene for `readthrough_chimera` (default: nearest same-strand gene).
     pub downstream_gene: Option<String>,
+    /// `fusion` 3' partner gene (its longest annotated isoform when `partner_tx` is absent).
+    pub partner_gene: Option<String>,
+    /// `fusion` 3' partner transcript id.
+    pub partner_tx: Option<String>,
+    /// `fusion` 3' partner first retained exon (1-based transcript order, `>= 2`).
+    pub partner_exon: Option<usize>,
+    /// `fusion` 3' partner first retained base (1-based genomic; exonic or intronic).
+    pub partner_pos: Option<usize>,
+    /// `fusion`: also express the reciprocal product (3' partner head + 5' partner tail).
+    pub reciprocal: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +262,8 @@ pub struct EventOutcome {
     pub causal: Vec<PhasedVariant>,
     /// Gene allelic-expression overrides `(gene, pi_h1, regime)`.
     pub ase: Vec<(String, f64, AllelicRegime)>,
+    /// Gene fusion models (virtual contig + truth row).
+    pub fusions: Vec<FusionModel>,
 }
 
 impl EventOutcome {
@@ -258,6 +274,7 @@ impl EventOutcome {
             dog: cat(&self.dog, other.dog),
             causal: cat(&self.causal, other.causal),
             ase: cat(&self.ase, other.ase),
+            fusions: cat(&self.fusions, other.fusions),
         }
     }
 
@@ -294,6 +311,11 @@ impl EventOutcome {
                 g.pi_truth = f1;
             }
         }
+    }
+
+    /// Fusion model whose fused transcript is `tx_id`, if any.
+    pub(crate) fn fusion(&self, tx_id: &str) -> Option<&FusionModel> {
+        self.fusions.iter().find(|f| f.truth.tx_id == tx_id)
     }
 
     /// `DoG` decay length of a readthrough transcript, if any.

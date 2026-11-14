@@ -1,5 +1,7 @@
 //! Reference genome, transcript exon chains, and alternative splicing event injectors.
 
+use std::collections::BTreeMap;
+
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -78,6 +80,8 @@ pub enum SpliceEventKind {
     PoisonExon,
     /// Spliced readthrough chimera joining two adjacent same-strand genes.
     ReadthroughChimera,
+    /// Gene fusion: a 5' partner head joined to a 3' partner tail on another locus.
+    Fusion,
     /// Per-molecule splicing noise (shifted site or skipped exon), not a biological event.
     SplicingNoise,
     /// Unspliced nascent pre-mRNA molecule (gene-body window), background, not an event.
@@ -101,6 +105,7 @@ impl SpliceEventKind {
             Self::DownstreamOfGene => "dog",
             Self::PoisonExon => "poison_exon",
             Self::ReadthroughChimera => "readthrough_chimera",
+            Self::Fusion => "fusion",
             Self::SplicingNoise => "splicing_noise",
             Self::PreMrna => "pre_mrna",
         }
@@ -181,6 +186,9 @@ pub struct ReferenceData {
     pub chroms: Vec<Chrom>,
     /// Annotated and injected alternative transcript isoforms.
     pub transcripts: Vec<Transcript>,
+    /// Genomic CDS span `[start_0b, end_0b)` per transcript id (GTF `CDS` lines; fusion frame).
+    #[serde(default)]
+    pub cds: BTreeMap<String, (usize, usize)>,
 }
 
 impl ReferenceData {
@@ -217,6 +225,7 @@ pub fn build_synthetic_reference(cfg: &SimConfig) -> ReferenceData {
             },
         ],
         transcripts,
+        cds: BTreeMap::new(),
     }
 }
 

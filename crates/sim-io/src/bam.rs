@@ -189,7 +189,11 @@ fn push_truth_tags(aln: &TruthAlignment, out: &mut Vec<u8>) {
     out.push(u8::try_from(aln.xs_strand.as_char()).unwrap_or(b'+'));
     int_tag(out, b"HP", u32::from(aln.hp));
     int_tag(out, b"PS", aln.ps);
-    for (tag, val) in [(b"ZTZ", &aln.tx_id), (b"ZGZ", &aln.gene_id)] {
+    let sa = (!aln.sa.is_empty()).then_some((b"SAZ", &aln.sa));
+    for (tag, val) in [(b"ZTZ", &aln.tx_id), (b"ZGZ", &aln.gene_id)]
+        .into_iter()
+        .chain(sa)
+    {
         out.extend_from_slice(tag);
         out.extend_from_slice(val.as_bytes());
         out.push(0);
@@ -323,6 +327,7 @@ fn decode_record(rec: &[u8], names: &[String]) -> Option<TruthAlignment> {
         tx_id: tags.zt,
         gene_id: tags.zg,
         replay_edits: Vec::new(),
+        sa: String::new(),
     })
 }
 
@@ -450,6 +455,7 @@ mod tests {
             tx_id: String::from("T"),
             gene_id: String::from("G"),
             replay_edits: Vec::new(),
+            sa: String::new(),
         };
         let ids = HashMap::from([("c1", 0)]);
         let mut rec = Vec::new();

@@ -12,7 +12,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 ## What's new in v0.2
 
 - **Platforms:** `sr` PE / SE (2x75–2x250, any strandedness), `ont-cdna`, `ont-drna` (RNA004 default, RNA002), PacBio `hifi` (Kinnex FLNC, Revio Q40 / Q50 binning); one streaming engine, byte-identical output for any `--threads`.
-- **Events:** `[[event]]` / `[[sample_event]]` exon skip, intron retention, alt 5'/3' site, pseudoexon, sQTL, PTC / NMD, allelic imbalance, monoallelic, read-through (DoG, chimera), each with its causal variant in truth. Structural events edit every isoform that uses the edited introns, and a defaulted PTC lands where NMD acts (`results/H11b_sr_event_screen.md`).
+- **Events:** `[[event]]` / `[[sample_event]]` exon skip, intron retention, alt 5'/3' site, pseudoexon, sQTL, PTC / NMD, allelic imbalance, monoallelic, read-through (DoG, chimera), gene fusions (translocation, inversion, deletion/read-through, duplication; split + supplementary truth records), each with its causal variant in truth. Structural events edit every isoform that uses the edited introns, and a defaulted PTC lands where NMD acts (`results/H11b_sr_event_screen.md`).
 - **Cohort / expression model:** Gamma-Poisson counts fitted to GTEx v8 LCL (20 decaying latent factors, gene-specific confounder sensitivity, trended + hypervariable dispersion), OUTRIDER-style residual-z truth for injected expression outliers, tracer outliers for power studies, FRASER-style splicing outliers (`results/H12_expression_model.md`).
 - **Noise:** calibrated background splicing noise (shifted sites, skipped exons; `splicing_noise` in truth), nascent pre-mRNA, empirical long-read 5'/3' end loss, refitted ONT cDNA quality (`results/H13b_simulator_gaps.md`).
 - **Realism vs other simulators (H13 / H13b):** against Polyester, RSEM, ART, Flux, BEERS2, Trans-NanoSim, PBSIM3, IsoSeqSim and SQANTI-SIM on held-out real runs, pulsar-sim has the most metric cells within the real-vs-real floor on `sr`, ONT cDNA and HiFi, and ties Trans-NanoSim on RNA004 HEK293T (H4b gate). It is the only one with verified truth for all 9 feature classes; it is not the fastest (ART / RSEM / PBSIM3 are; most of pulsar-sim's time is loading GRCh38 + GENCODE).
@@ -33,6 +33,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | junction-outlier caller: beta-binomial benchmark caller; matched-budget comparison and Rust screen ablation for the PULSAR CLI (keep the shipped screen, N ≥ 100) | [H14](results/H14_junction_threshold.md) |
 | H16 | per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis: eQTL recovery ρ 0.69, ASE at het lead eQTLs ρ 0.37, ref ratio matched; no added OUTRIDER background (4/6 gates) | [H16](results/H16_cohort_genotypes.md) |
+| H17 | gene fusions: Seraseq v4 panel on GRCh38 (15 / 16 on GENCODE exon boundaries); Arriba recall 0.95, CTAT-LR-Fusion (HiFi) 0.83 at >= 3 reads; K562 BCR-ABL1 split / discordant within 1.5x only with a quantile-matched insert model | [H17](results/H17_fusions.md) |
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 
@@ -99,7 +100,7 @@ Without `tx`, the longest annotated isoform of `gene` is used. Events apply in f
 [[event]]
 id = "SKIP3"          # unique; becomes tx suffix, VCF ID and INFO/EVENT
 kind = "exon_skip"    # exon_skip | intron_retention | alt_ss | pseudoexon | sqtl | ptc_nmd
-gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera | poison_exon
+gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera | poison_exon | fusion
 exon = 3
 psi = 0.3             # or psi_h1 / psi_h2 (haplotype-specific)
 
@@ -125,6 +126,30 @@ an exon that triggers NMD in no isoform is rejected. `params` also gives `psi_ob
 `ptc_pos_1b` and `annotated_exon`; `pos` adds a causal SNV on `haplotype` (default 1).
 Poison-exon preset: `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, the GENCODE v46 /
 Ensembl exon in legacy intron 20; Tang et al. 2025 *JCI Insight*, PMID 39946203).
+
+`fusion {gene|tx, exon|pos, partner_gene|partner_tx, partner_exon|partner_pos, fraction?, haplotype?, reciprocal?}`.
+
+```toml
+[[event]]
+id = "EML4-ALK"            # Seraseq v4 E13;A20, GRCh38 + GENCODE v46 (results/H17_fusions.md)
+kind = "fusion"
+tx = "ENST00000318522.10"  # 5' partner: head = exons 1..13 (`exon`), or up to base `pos`
+exon = 13
+partner_tx = "ENST00000389048.8"  # 3' partner: tail = exons 20.. (`partner_exon`), or from `partner_pos`
+partner_exon = 20
+fraction = 0.5             # share of the carrier haplotype's 5' partner molecules (default 0.5)
+haplotype = 1              # carrier (default 1)
+# reciprocal = true        # also express the 3' partner head + 5' partner tail
+```
+
+An intronic `pos` keeps the intronic sequence up to the breakpoint; the SV class follows from the
+partners' chromosomes, strands and order. Reads crossing the junction get one truth record per partner
+(longest = primary, others supplementary `0x800` with `SA:Z`; mates point at each other's primary),
+each verified on its own chromosome. Truth: `truth_fusions.tsv` (BEDPE junction bases + class, CDS
+frame from GTF `CDS` lines, DNA breakpoints, split reads, spanning pairs, expected / observed
+molecules), `truth_fusions.fa`, and a VCF 4.3 `BND` pair per fused transcript in `truth_variants.vcf`
+(exon-boundary breakpoints put the DNA break mid-intron). Score callers with
+`pulsar-sim score-fusions --truth truth_fusions.tsv --calls <Arriba | STAR-Fusion / CTAT-LR-Fusion | BEDPE> [--tolerance 10]`.
 Real clinical example: `presets/clinical_deep_intronic.toml` (TIMMDC1 c.596+2146A>G, an 80 bp cryptic pseudoexon at chr3:119515860-119515939 on GRCh38 + GENCODE v46, checked against Ensembl, the reference motifs and SpliceAI).
 Truth: `truth_events.tsv` (expected vs observed haplotype molecule counts), `truth_dog.tsv`,
 chimera junctions in `truth_junctions.tsv` (`event_kind = readthrough_chimera`), causal variants in

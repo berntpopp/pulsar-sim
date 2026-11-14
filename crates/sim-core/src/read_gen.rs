@@ -8,6 +8,7 @@ use crate::cigar::{AlignmentMeta, ReadBaseStep, TruthAlignment, format_cigar};
 use crate::config::{DrnaChemistry, ReadMode, SimConfig, SimError};
 use crate::engine::{RunPlan, RunTruth};
 use crate::events::{DogTruth, EventTruth};
+use crate::fusion::FusionTruth;
 use crate::genome::{ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
@@ -104,6 +105,7 @@ pub struct SimRunOutput {
     pub de_truth: Vec<DifferentialGeneTruth>,
     pub event_truth: Vec<EventTruth>,
     pub dog_truth: Vec<DogTruth>,
+    pub fusion_truth: Vec<FusionTruth>,
 }
 
 impl SimRunOutput {
@@ -131,6 +133,7 @@ impl SimRunOutput {
             de_truth: plan.de_truth.clone(),
             event_truth: Vec::new(),
             dog_truth: Vec::new(),
+            fusion_truth: Vec::new(),
         }
     }
 
@@ -151,6 +154,7 @@ impl SimRunOutput {
         self.outlier_truth = truth.outlier_truth;
         self.event_truth = truth.event_truth;
         self.dog_truth = truth.dog_truth;
+        self.fusion_truth = truth.fusion_truth;
     }
 }
 
