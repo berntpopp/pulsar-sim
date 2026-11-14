@@ -33,6 +33,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | junction-outlier caller: beta-binomial benchmark caller; matched-budget comparison and Rust screen ablation for the PULSAR CLI (keep the shipped screen, N ≥ 100) | [H14](results/H14_junction_threshold.md) |
 | H16 | per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis: eQTL recovery ρ 0.69, ASE at het lead eQTLs ρ 0.37, ref ratio matched; no added OUTRIDER background (4/6 gates) | [H16](results/H16_cohort_genotypes.md) |
+| H21 | per-sample technical covariates (pre-mRNA, 3' degradation, chrM / rRNA share) bootstrapped from 80 Geuvadis libraries + winner's-curse eQTL correction vs 80 held-out: mt matched, bias3 / intronic / rRNA much closer but not within gates, junction median / p90 matched but one extreme sample; eQTL excess only 1.57x -> 1.43x (2/5 gates) | [H21](results/H21_cohort_confounders.md) |
 | H17 | gene fusions: Seraseq v4 panel on GRCh38 (15 / 16 on GENCODE exon boundaries); Arriba recall 0.95, CTAT-LR-Fusion (HiFi) 0.83 at >= 3 reads; K562 BCR-ABL1 split / discordant within 1.5x only with a quantile-matched insert model | [H17](results/H17_fusions.md) |
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
@@ -261,6 +262,30 @@ qtl_tsv = "qtl.tsv"                  # header, then: kind gene_id variant_id eff
   `samples.tsv` gains a `genotype_sample` column. `[[sample_event]]`s still apply on top.
   `scripts/cluster/h16_prep.py` builds such a table from GTEx v8 LCL eGenes / sGenes (H16).
 
+**Technical covariates and winner's-curse correction (H21).** Real libraries differ in RNA quality and
+composition; `technical_tsv` gives each sample one row (drawn with replacement, seeded per sample) of a table
+of technical parameters fitted on real libraries, i.e. their joint empirical distribution:
+
+```toml
+technical_tsv = "presets/technical_geuvadis_lcl.tsv"   # 80 Geuvadis LCL libraries (H21 fit set); other columns ignored
+eqtl_winners_curse = true                             # needs qtl_tsv columns z, z_threshold for eqtl rows
+```
+
+- `pre_mrna_fraction`: the sample's nascent pre-mRNA share (intronic reads).
+- `degradation_per_kb` (`--degradation` for `simulate`, `sr` only): RNA broken before poly(A) capture keeps only
+  fragments with no break between them and the 3' end, so fragment starts `d` kb from the 3' end have density
+  `exp(-k d)` (Gallego Romero et al. 2014; transcript integrity, Wang et al. 2016).
+- `mt_fraction`, `rrna_fraction`: expected library share of chrM genes / nuclear `rRNA` + `rRNA_pseudogene`
+  genes (GTF `gene_type`); every other gene is rescaled so the library size is unchanged.
+- Library size uses the existing `depth` / `depth_sdlog`. `samples.tsv` gains `technical_row pre_mrna_fraction
+  degradation_per_kb mt_share rrna_share` (expected shares). Counts-only cohorts use the composition only.
+- `eqtl_winners_curse`: GTEx lead-eQTL effects are inflated by selection on significance; each eQTL `effect`
+  is multiplied by `z~ / z`, `z~` = mean of the significance-conditional likelihood `phi(z - mu) / P(|Z + mu| >= c)`
+  (Ghosh, Zou & Wright 2008; Zhong & Prentice 2008), from `qtl_tsv` columns 6-7 `z` (slope / SE) and
+  `z_threshold` (`c`). `scripts/cluster/h21_prep.py` adds them from the GTEx eGenes table.
+
+Unset, every output is byte-identical to before (`scripts/cluster/h21_identity.sh`).
+
 The sample's `truth_events.tsv` and `truth_variants.vcf` hold shared + private events / variants;
 `cohort/truth_sample_events.tsv` lists every private event as simulated
 (`sample_id event_id kind gene_id chrom start_0b end_0b haplotype expected_aaf expected_obs_share
@@ -270,7 +295,7 @@ shared annotation (private event isoforms are not in it).
 
 | File | Columns |
 |---|---|
-| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q [genotype_sample]` |
+| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q [genotype_sample] [technical_row pre_mrna_fraction degradation_per_kb mt_share rrna_share]` |
 | `truth_qtl.tsv` | `kind gene_id variant_id effect tx_id <sample_1> ... <sample_N>` (genotype cohorts only; `H1\|H2` alt dosage) |
 | `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realised molecules (fragments) per gene, from the streamed tally |
 | `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
