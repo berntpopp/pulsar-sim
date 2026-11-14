@@ -51,10 +51,12 @@ pub struct TechnicalTable {
 }
 
 impl TechnicalTable {
-    /// Parse a tab-separated table with a header naming any of [`TECHNICAL_COLUMNS`].
+    /// Parse a tab-separated table (`#` lines skipped) with a header naming any of [`TECHNICAL_COLUMNS`].
     pub fn parse(raw: &str) -> Result<Self, SimError> {
         let bad = |m: String| SimError::InvalidInput(format!("technical_tsv: {m}"));
-        let mut lines = raw.lines().filter(|l| !l.trim().is_empty());
+        let mut lines = raw
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
         let head: Vec<&str> = lines.next().unwrap_or_default().split('\t').collect();
         let cols = TECHNICAL_COLUMNS.map(|c| head.iter().position(|h| h.trim() == c));
         if cols.iter().all(Option::is_none) {
@@ -228,7 +230,7 @@ mod tests {
     #[test]
     fn table_parses_known_columns_and_rejects_bad_rows() {
         let t = TechnicalTable::parse(
-            "sample\tmt_fraction\tdegradation_per_kb\nA\t0.1\t0.5\nB\t0.2\t0\n",
+            "# provenance\nsample\tmt_fraction\tdegradation_per_kb\nA\t0.1\t0.5\nB\t0.2\t0\n",
         )
         .expect("table");
         assert_eq!(t.rows.len(), 2);
