@@ -68,6 +68,13 @@ def gtf_introns(path):
     return out
 
 
+def novelty(j, known, starts, ends):
+    """pulsar-sim truth_junction_novelty classes: annotated / nic (both sites known) / nnc (strand-agnostic)."""
+    if j in known:
+        return "annotated"
+    return "nic" if (j[0], j[1]) in starts and (j[0], j[2]) in ends else "nnc"
+
+
 OH_BINS = (5, 10, 20, 10**9)  # junction overhang bins: 1-5, 6-10, 11-20, > 20 bp
 
 
@@ -90,6 +97,10 @@ def score(truth_lines, sam_lines, known=None):
     jx_found = jx_c = jx_c_ok = nov_t = nov_found = 0
     oh_t, oh_f = [0] * len(OH_BINS), [0] * len(OH_BINS)
     tset, cset, seen = set(), set(), set()
+    if known is not None:
+        starts, ends = {(c, a) for c, a, _ in known}, {(c, b) for c, _, b in known}
+        cls = lambda c, j: novelty((c, j[0], j[1]), known, starts, ends)
+        by_t, by_f = {"nic": 0, "nnc": 0}, {"nic": 0, "nnc": 0}
     for (_, _), (chrom, _, intr, exact) in truth.items():
         if exact:
             for s, e in parse_iv(intr):
@@ -125,6 +136,8 @@ def score(truth_lines, sam_lines, known=None):
                 nov = {j for j in tj if (chrom, j[0], j[1]) not in known}
                 nov_t += len(nov)
                 nov_found += sum(1 for j in ci if j in nov and f[2] == chrom)
+                for j in nov:
+                    by_f[cls(chrom, j)] += j in ci and f[2] == chrom
         jx_c += len(ci)
         jx_c_ok += sum(1 for j in ci if j in tj and f[2] == chrom)
         for s, e in ci:
@@ -156,6 +169,19 @@ def score(truth_lines, sam_lines, known=None):
         out.update({"novel_truth_junctions": len(tn), "novel_jxset_recall": len(tn & cset) / max(1, len(tn)),
                     "novel_read_jx_recall": nov_found / max(1, nov_reads_total),
                     "novel_aln_junctions_false": len({j for j in cset if j not in known} - tset)})
+        false = {j for j in cset if j not in known} - tset
+        for t in truth.values():  # denominators over all truth reads, mapped or not, as for novel_read_jx_recall
+            if t[3]:
+                for s_, e_ in parse_iv(t[2]):
+                    if (t[0], s_, e_) not in known:
+                        by_t[cls(t[0], (s_, e_))] += 1
+        for k in ("nic", "nnc"):
+            tk = {j for j in tn if novelty(j, known, starts, ends) == k}
+            out[f"{k}_truth_junctions"] = len(tk)
+            out[f"{k}_jxset_recall"] = len(tk & cset) / max(1, len(tk))
+            out[f"{k}_read_jx_recall"] = by_f[k] / max(1, by_t[k])
+            out[f"{k}_truth_read_jx"] = by_t[k]
+            out[f"{k}_false_junctions"] = sum(1 for j in false if novelty(j, known, starts, ends) == k)
     return out
 
 
@@ -170,6 +196,13 @@ def selftest():
     s = score(truth, sam)
     assert s["n_correct"] == 2 and s["n_mapped"] == 3, s
     assert s["read_jx_recall"] == 1.0 and s["jxset_f1"] == 1.0, s
+    # known: introns 10-50 and 60-200 -> truth 110-200 is nnc (start unknown); a false 10-200 is nic
+    known = {("chr1", 10, 50), ("chr1", 60, 200)}
+    s = score(truth + ["d\t0\tchr1\t+\t0-10\t.\t1\n", "e\t0\tchr1\t+\t100-110;200-220\t110-200\t1\n"],
+              sam + ["d\t0\tchr1\t1\t60\t10M190N20M\n"], known)
+    assert s["nnc_truth_read_jx"] == 2 and s["nnc_read_jx_recall"] == 0.5 == s["novel_read_jx_recall"], s
+    assert s["nnc_truth_junctions"] == 1 and s["nic_truth_junctions"] == 0, s
+    assert s["nic_false_junctions"] == 1 and s["nnc_false_junctions"] == 0, s
     print("selftest ok")
 
 

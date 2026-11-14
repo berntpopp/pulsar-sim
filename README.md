@@ -12,7 +12,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 ## What's new in v0.2
 
 - **Platforms:** `sr` PE / SE (2x75–2x250, any strandedness), `ont-cdna`, `ont-drna` (RNA004 default, RNA002), PacBio `hifi` (Kinnex FLNC, Revio Q40 / Q50 binning); one streaming engine, byte-identical output for any `--threads`.
-- **Events:** `[[event]]` / `[[sample_event]]` exon skip, intron retention, alt 5'/3' site, pseudoexon, sQTL, PTC / NMD, allelic imbalance, monoallelic, read-through (DoG, chimera), each with its causal variant in truth. Structural events edit every isoform that uses the edited introns, and a defaulted PTC lands where NMD acts (`results/H11b_sr_event_screen.md`).
+- **Events:** `[[event]]` / `[[sample_event]]` exon skip, intron retention, alt 5'/3' site, pseudoexon, sQTL, PTC / NMD, allelic imbalance, monoallelic, read-through (DoG, chimera), gene fusions (translocation, inversion, deletion/read-through, duplication; split + supplementary truth records), each with its causal variant in truth. Structural events edit every isoform that uses the edited introns, and a defaulted PTC lands where NMD acts (`results/H11b_sr_event_screen.md`).
 - **Cohort / expression model:** Gamma-Poisson counts fitted to GTEx v8 LCL (20 decaying latent factors, gene-specific confounder sensitivity, trended + hypervariable dispersion), OUTRIDER-style residual-z truth for injected expression outliers, tracer outliers for power studies, FRASER-style splicing outliers (`results/H12_expression_model.md`).
 - **Noise:** calibrated background splicing noise (shifted sites, skipped exons; `splicing_noise` in truth), nascent pre-mRNA, empirical long-read 5'/3' end loss, refitted ONT cDNA quality (`results/H13b_simulator_gaps.md`).
 - **Realism vs other simulators (H13 / H13b):** against Polyester, RSEM, ART, Flux, BEERS2, Trans-NanoSim, PBSIM3, IsoSeqSim and SQANTI-SIM on held-out real runs, pulsar-sim has the most metric cells within the real-vs-real floor on `sr`, ONT cDNA and HiFi, and ties Trans-NanoSim on RNA004 HEK293T (H4b gate). It is the only one with verified truth for all 9 feature classes; it is not the fastest (ART / RSEM / PBSIM3 are; most of pulsar-sim's time is loading GRCh38 + GENCODE).
@@ -31,7 +31,11 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H11 / H11b | other library types; short-read event-screen misses | [H11 expression](results/H11_expr_calibration.md), [H11b](results/H11b_sr_event_screen.md) |
 | H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
-| H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
+| H14 | junction-outlier caller: beta-binomial benchmark caller; matched-budget comparison and Rust screen ablation for the PULSAR CLI (keep the shipped screen, N ≥ 100) | [H14](results/H14_junction_threshold.md) |
+| H16 | per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis: eQTL recovery ρ 0.69, ASE at het lead eQTLs ρ 0.37, ref ratio matched; no added OUTRIDER background (4/6 gates) | [H16](results/H16_cohort_genotypes.md) |
+| H17 | gene fusions: Seraseq v4 panel on GRCh38 (15 / 16 on GENCODE exon boundaries); Arriba recall 0.95, CTAT-LR-Fusion (HiFi) 0.83 at >= 3 reads; K562 BCR-ABL1 split / discordant within 1.5x only with a quantile-matched insert model | [H17](results/H17_fusions.md) |
+| H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
+| H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 
 ### Defaults
 
@@ -96,7 +100,7 @@ Without `tx`, the longest annotated isoform of `gene` is used. Events apply in f
 [[event]]
 id = "SKIP3"          # unique; becomes tx suffix, VCF ID and INFO/EVENT
 kind = "exon_skip"    # exon_skip | intron_retention | alt_ss | pseudoexon | sqtl | ptc_nmd
-gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera
+gene = "ENSG00000093072"  #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera | poison_exon | fusion
 exon = 3
 psi = 0.3             # or psi_h1 / psi_h2 (haplotype-specific)
 
@@ -111,11 +115,57 @@ nmd_escape = 0.2      # expected AAF = r / (1 + r)
 Parameters per kind: `intron_retention {intron, psi}`, `alt_ss {intron, site = "a5ss"|"a3ss", shift, psi}`,
 `pseudoexon {start, end, haplotype, psi, nmd_escape, pos?, alt?}`, `sqtl {tx, psi_h1, psi_h2}`,
 `allelic_imbalance {aaf, haplotype}`, `monoallelic {haplotype = silenced, leak?}`,
-`readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`.
+`readthrough_dog {fraction, decay_len?}`, `readthrough_chimera {fraction, downstream_gene?}`,
+`poison_exon {exon | start/end, psi | psi_h1/psi_h2, nmd_escape?, pos?, alt?, haplotype?}`.
+A poison exon (`exon` of `tx` / the longest isoform, or any `start`..`end`) is spliced into every annotated
+isoform whose intron contains it at pre-NMD inclusion Ψ; an inclusion copy whose first in-frame stop (frame of
+the isoform's longest ORF) is a new PTC > 55 nt upstream of its last exon junction survives NMD with `r`
+(default 0.25, `1` with `--nmd-inhibition`), so observed Ψ = Ψr / (Ψr + 1 − Ψ) and the gene loses
+`Ψ(1 − r)` of those isoforms' molecules. Copies without such a PTC escape NMD (`nmd_targets` in `params`);
+an exon that triggers NMD in no isoform is rejected. `params` also gives `psi_obs_h1/h2`, `gene_scale_h1/h2`,
+`ptc_pos_1b` and `annotated_exon`; `pos` adds a causal SNV on `haplotype` (default 1).
+Poison-exon preset: `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, the GENCODE v46 /
+Ensembl exon in legacy intron 20; Tang et al. 2025 *JCI Insight*, PMID 39946203).
+
+`fusion {gene|tx, exon|pos, partner_gene|partner_tx, partner_exon|partner_pos, fraction?, haplotype?, reciprocal?}`.
+
+```toml
+[[event]]
+id = "EML4-ALK"            # Seraseq v4 E13;A20, GRCh38 + GENCODE v46 (results/H17_fusions.md)
+kind = "fusion"
+tx = "ENST00000318522.10"  # 5' partner: head = exons 1..13 (`exon`), or up to base `pos`
+exon = 13
+partner_tx = "ENST00000389048.8"  # 3' partner: tail = exons 20.. (`partner_exon`), or from `partner_pos`
+partner_exon = 20
+fraction = 0.5             # share of the carrier haplotype's 5' partner molecules (default 0.5)
+haplotype = 1              # carrier (default 1)
+# reciprocal = true        # also express the 3' partner head + 5' partner tail
+```
+
+An intronic `pos` keeps the intronic sequence up to the breakpoint; the SV class follows from the
+partners' chromosomes, strands and order. Reads crossing the junction get one truth record per partner
+(longest = primary, others supplementary `0x800` with `SA:Z`; mates point at each other's primary),
+each verified on its own chromosome. Truth: `truth_fusions.tsv` (BEDPE junction bases + class, CDS
+frame from GTF `CDS` lines, DNA breakpoints, split reads, spanning pairs, expected / observed
+molecules), `truth_fusions.fa`, and a VCF 4.3 `BND` pair per fused transcript in `truth_variants.vcf`
+(exon-boundary breakpoints put the DNA break mid-intron). Score callers with
+`pulsar-sim score-fusions --truth truth_fusions.tsv --calls <Arriba | STAR-Fusion / CTAT-LR-Fusion | BEDPE> [--tolerance 10]`.
 Real clinical example: `presets/clinical_deep_intronic.toml` (TIMMDC1 c.596+2146A>G, an 80 bp cryptic pseudoexon at chr3:119515860-119515939 on GRCh38 + GENCODE v46, checked against Ensembl, the reference motifs and SpliceAI).
 Truth: `truth_events.tsv` (expected vs observed haplotype molecule counts), `truth_dog.tsv`,
 chimera junctions in `truth_junctions.tsv` (`event_kind = readthrough_chimera`), causal variants in
 `truth_variants.vcf` (`ID` / `INFO/EVENT`).
+
+## Aligner annotation (`aligner.gtf`)
+
+`transcripts.gtf` is the truth: every simulated isoform, events included. `--aligner-gtf-hide-fraction <f>`
+(TOML `aligner_gtf_hide_fraction`; off by default, outputs then unchanged) also writes `aligner.gtf`, the
+annotation to give an aligner: annotated isoforms only (no event-derived or unannotated isoforms), minus a
+seeded fraction `f` of the multi-exon ones (drawn per transcript id, so every cohort sample hides the same; a
+cohort writes one `cohort/aligner.gtf`). Truth: `truth_hidden_transcripts.tsv`
+(`tx_id gene_id chrom strand exons novel_introns`) and, per sample, `truth_junction_novelty.tsv`
+(`junction_id novelty`, one row per `truth_junctions.tsv` row): `annotated` (intron in `aligner.gtf`),
+`novel_in_catalog` (both splice sites are sites of `aligner.gtf` introns), `novel_not_in_catalog`; matched by
+coordinate, strand-agnostic, as an aligner sees them (SQANTI-SIM's FSM / NIC / NNC idea, reimplemented).
 
 ## Expression & Cohorts
 
@@ -186,6 +236,31 @@ haplotype = 2
 nmd_escape = 0.2
 ```
 
+**Per-sample genotypes (population cohorts).** With `genotype_vcf` each sample gets the phased
+haplotypes of its `genotype_samples` entry (one per sample, in sample order) instead of the shared
+`--vcf` / synthetic genotype; `qtl_tsv` adds genotype-driven cis-QTLs. The VCF is re-read for one sample
+at a time and applied as a variant overlay on a fork of the shared plan (no genome copy); RNA editing
+sites at a sample's own variants are dropped. Unset, every output is byte-identical to before.
+
+```toml
+genotype_vcf = "panel.vcf.gz"        # multi-sample phased VCF, e.g. 1000G 30x subset to exons + QTL sites
+genotype_samples = ["HG00096", "NA18486"]
+qtl_tsv = "qtl.tsv"                  # header, then: kind gene_id variant_id effect tx_id
+```
+
+- `eqtl` rows (`variant_id` = `chrom_pos_ref_alt`, GTEx style, `effect` = `log2` aFC, `tx_id` `.`): haplotype
+  `h` expresses `e_h = 2^(sum aFC x alt_h)`; the gene's NB mean is scaled by `(e_1 + e_2) / 2` over its cohort
+  mean (so the baseline stays the cohort average) and its H1 allelic ratio is `e_1 / (e_1 + e_2)`
+  (allelic fold change model, Mohammadi et al. 2017). `truth_ase.tsv` marks these genes `genotype_eqtl`.
+- `sqtl` rows (`effect` = isoform-share change per alt allele on `tx_id`): the isoform's share on
+  haplotype `h` is `p0 + (alt_h - AF) x effect` (`AF` = cohort alt frequency), applied as an `sqtl` event
+  `sQTL:<gene>:<variant>` in the sample's `truth_events.tsv` (not in `cohort/truth_sample_events.tsv`).
+- QTLs whose variant is not in the VCF, eQTLs of genes not simulated and sQTL targets without an
+  expressed sibling isoform are dropped. `cohort/truth_qtl.tsv` lists the applied ones
+  (`kind gene_id variant_id effect tx_id <sample_1> ...`, phased `H1|H2` alt dosage per sample) and
+  `samples.tsv` gains a `genotype_sample` column. `[[sample_event]]`s still apply on top.
+  `scripts/cluster/h16_prep.py` builds such a table from GTEx v8 LCL eGenes / sGenes (H16).
+
 The sample's `truth_events.tsv` and `truth_variants.vcf` hold shared + private events / variants;
 `cohort/truth_sample_events.tsv` lists every private event as simulated
 (`sample_id event_id kind gene_id chrom start_0b end_0b haplotype expected_aaf expected_obs_share
@@ -195,16 +270,19 @@ shared annotation (private event isoforms are not in it).
 
 | File | Columns |
 |---|---|
-| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q` |
+| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q [genotype_sample]` |
+| `truth_qtl.tsv` | `kind gene_id variant_id effect tx_id <sample_1> ... <sample_N>` (genotype cohorts only; `H1\|H2` alt dosage) |
 | `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realised molecules (fragments) per gene, from the streamed tally |
 | `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
 | `truth_expression_outliers.tsv` | `sample_id gene_id direction log2_fc z_resid sd_resid_log2 expected_mean expected_before expected_after realised_count cohort_median_count tracer` (`z_resid`: OUTRIDER-style residual z on the NB noise at the confounder-adjusted mean) |
 | `truth_event_expression.tsv` | `sample_id gene_id event_id kind expected_mean expected_before realised_count log2_fc_realised z_resid_realised cohort_median_count` — expression effect of each private event |
 | `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
 
-Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites) apart from
-`[[sample_event]]` causal variants; the GTF given to
-the aligner is the full simulated annotation; `truth_counts` count fragments by gene of origin (no
+Limits: without `genotype_vcf` all cohort samples share one diploid genotype (variants, ASE priors,
+editing sites) apart from `[[sample_event]]` causal variants; with it, ASE priors of non-eQTL genes and the
+editing sites stay shared, variants outside the VCF regions (e.g. intronic, seen by pre-mRNA reads) are
+absent, and GTEx sQTL magnitudes are drawn (GTEx gives normalised slopes, see H16); `transcripts.gtf` is the full simulated annotation
+(give aligners `aligner.gtf`, above); `truth_counts` count fragments by gene of origin (no
 strand-unaware overlap resolution).
 
 ## Architecture

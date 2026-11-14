@@ -10,18 +10,19 @@ use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
     CohortDesign, DrnaChemistry, HifiQualityBins, ObservedDistributions, ReadMode, RunPlan,
     ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable, build_synthetic_reference,
-    compare_distributions, format_cigar, learn_profile_from_alignments, plan_cohort, plan_run,
-    simulate_run,
+    compare_distributions, format_cigar, learn_profile_from_alignments, plan_cohort_with_qtl,
+    plan_run, simulate_run,
 };
 use sim_io::{
-    io_err, load_cohort_design, load_config_file, load_events_file, load_external_reference,
-    load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file, prehash_inputs,
-    read_fastq_file, read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only,
-    simulate_cohort_to_dir, simulate_to_dir, write_profile_file, write_realism_outputs,
+    io_err, load_cohort_design, load_cohort_genotypes, load_config_file, load_events_file,
+    load_external_reference, load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file,
+    prehash_inputs, read_fastq_file, read_primary_alignments, read_sam_or_bam,
+    simulate_cohort_counts_only, simulate_cohort_to_dir, simulate_to_dir, write_profile_file,
+    write_realism_outputs,
 };
 use sim_score::{
-    CallFormat, score_counts, score_from_paths, score_junction_counts, score_outliers,
-    write_score_report,
+    CallFormat, score_counts, score_from_paths, score_fusions, score_junction_counts,
+    score_outliers, write_score_report,
 };
 
 fn main() -> ExitCode {
@@ -48,7 +49,9 @@ fn dispatch(args: &[String]) -> Result<String, SimError> {
         "cohort" => run_cohort(&args[1..]),
         "learn-profile" => run_learn_profile(&args[1..]),
         "score" => run_score(&args[1..]),
-        "score-outliers" | "score-counts" | "score-junction-counts" => run_cohort_score(args),
+        "score-outliers" | "score-counts" | "score-junction-counts" | "score-fusions" => {
+            run_cohort_score(args)
+        }
         "realism" => run_realism(&args[1..]),
         "export-fixtures" => run_export_fixtures(&args[1..]),
         "-h" | "--help" | "help" => Ok(usage_text()),
@@ -67,7 +70,7 @@ fn usage_text() -> String {
     String::from(
         "pulsar-sim\n\
          Usage:\n  \
-           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50]\n  \
+           pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50] [--aligner-gtf-hide-fraction <f64>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
            pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [--counts-only] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
@@ -75,6 +78,7 @@ fn usage_text() -> String {
            pulsar-sim score-outliers --truth <truth_*_outliers.tsv> --calls <tsv> [--format pulsar-fraser|outrider|generic] [--alpha <p>] [--out <json>]\n  \
            pulsar-sim score-counts --truth <cohort/truth_counts.tsv> --counts <pulsar --out-counts tsv> [--sample <id>] [--out <json>]\n  \
            pulsar-sim score-junction-counts --truth-dir <sample dir> --calls <pulsar --out-fraser tsv> [--outliers <cohort/truth_splicing_outliers.tsv>] [--out <json>]\n  \
+           pulsar-sim score-fusions --truth <truth_fusions.tsv> --calls <arriba | star-fusion | bedpe tsv> [--tolerance <bp, default 10>] [--out <json>]\n  \
            pulsar-sim realism (--real-bam <real.bam> | --real-fastq <real.fq.gz>) --mode sr|ont-cdna|ont-drna|hifi [--fasta <real_ref.fa[.gz]>] [--sim-dir <dir>] [--reads <n>] [--seed <u64>] [--max-reads <n>] [--out-json <path>] [--out-md <path>] [--git-sha <sha>]\n  \
            pulsar-sim export-fixtures --out-dir <dir>",
     )
@@ -187,6 +191,10 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
                 cfg.kinnex_truncation_rate = parse_num(val, "--kinnex-truncation-rate")?;
             }
             "--splice-noise" => cfg.splice_noise = parse_num(val, "--splice-noise")?,
+            "--aligner-gtf-hide-fraction" => {
+                cfg.aligner_gtf_hide_fraction =
+                    Some(parse_num(val, "--aligner-gtf-hide-fraction")?);
+            }
             other => {
                 return Err(SimError::InvalidInput(format!(
                     "unknown simulate flag '{other}'"
@@ -268,7 +276,9 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
     design.validate()?;
     let cfg = parse_simulate_config(&rest)?;
     let mut plan = load_plan(&cfg)?;
-    let cohort = plan_cohort(&cfg, &design, &plan.reference, load_tpm(&cfg)?.as_ref())?;
+    let genotypes = load_cohort_genotypes(&design)?;
+    let tpm = load_tpm(&cfg)?;
+    let cohort = plan_cohort_with_qtl(&cfg, &design, &plan.reference, tpm.as_ref(), genotypes)?;
     if counts_only {
         simulate_cohort_counts_only(&cfg, &cohort)?;
     } else {
@@ -349,7 +359,7 @@ fn run_score(args: &[String]) -> Result<String, SimError> {
     serde_json::to_string_pretty(&report).map_err(|e| SimError::Serialization(e.to_string()))
 }
 
-/// `score-outliers`, `score-counts`, `score-junction-counts`: `--flag value` pairs, JSON to stdout (+ `--out`).
+/// `score-outliers`, `score-counts`, `score-junction-counts`, `score-fusions`: `--flag value` pairs, JSON to stdout (+ `--out`).
 fn run_cohort_score(args: &[String]) -> Result<String, SimError> {
     let mut opts: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
     for pair in args[1..].chunks(2) {
@@ -378,6 +388,12 @@ fn run_cohort_score(args: &[String]) -> Result<String, SimError> {
                 alpha,
             )?)
         }
+        "score-fusions" => serde_json::to_string_pretty(&score_fusions(
+            &req("--truth")?,
+            &req("--calls")?,
+            opts.get("--tolerance")
+                .map_or(Ok(10), |v| parse_num(v, "--tolerance"))?,
+        )?),
         "score-counts" => serde_json::to_string_pretty(&score_counts(
             &req("--truth")?,
             &req("--counts")?,

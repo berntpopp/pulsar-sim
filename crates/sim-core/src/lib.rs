@@ -1,9 +1,11 @@
 //! `sim-core` — Pure, synchronous, zero-I/O RNA-seq simulation engine and invariant verifier.
 
+pub mod aligner_annotation;
 pub mod cigar;
 pub mod cohort;
 pub mod cohort_model;
 mod cohort_outliers;
+pub mod cohort_qtl;
 #[cfg(test)]
 mod cohort_tests;
 pub mod config;
@@ -13,12 +15,17 @@ mod event_ops;
 mod event_siblings;
 pub mod events;
 pub mod expression;
+mod fusion;
+mod fusion_lift;
+#[cfg(test)]
+mod fusion_tests;
 pub mod genome;
 pub mod haplotype;
 pub mod library;
 pub mod long_read;
 pub mod math;
 pub mod molecules;
+mod poison_exon;
 pub mod profile;
 mod pseudoexon_sites;
 pub mod quality;
@@ -32,6 +39,7 @@ mod trace_window;
 #[cfg(test)]
 mod event_tests;
 
+pub use aligner_annotation::{KnownSplicing, in_aligner_gtf, is_hidden};
 pub use cigar::{
     AlignmentMeta, CigarOp, ReadBaseStep, ReplayEdit, TruthAlignment, cigar_read_len,
     cigar_ref_span, compose_and_verify_alignment, extract_cigar_introns, format_cigar, parse_cigar,
@@ -40,9 +48,10 @@ pub use cigar::{
 pub use cohort::{build_de_truth, build_gene_ase_priors};
 pub use cohort_model::{
     CohortDesign, CohortGene, CohortPlan, CohortSample, ExpressionOutlier, FIT, FittedParams,
-    Residuals, SampleEvent, plan_cohort,
+    Residuals, SampleEvent, plan_cohort, plan_cohort_with_qtl,
 };
 pub use cohort_outliers::{SplicingOutlier, residual_sd_log2};
+pub use cohort_qtl::{CohortGenotypes, Qtl, QtlKind};
 pub use config::{
     DrnaChemistry, HifiQualityBins, ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed,
     hex_encode,
@@ -55,6 +64,7 @@ pub use events::{
     AltSite, DogTruth, EventKind, EventSpec, EventTruth, merge_causal_variants, parse_events_toml,
 };
 pub use expression::{ExprUnits, ExpressionPlan, TpmTable};
+pub use fusion::{Breakend, FusionClass, FusionFrame, FusionModel, FusionTruth};
 pub use genome::{
     Chrom, Exon, ReferenceData, SpliceEventKind, Strand, Transcript, build_synthetic_reference,
 };

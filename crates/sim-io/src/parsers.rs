@@ -1,6 +1,6 @@
 //! Parsers and writers for FASTA, GTF, VCF, and FASTQ/FASTQ.gz files.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
@@ -11,8 +11,8 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use rayon::prelude::*;
 use sim_core::{
-    Chrom, Exon, FastqRecord, PhasedVariant, ReferenceData, SimError, SpliceEventKind, Strand,
-    Transcript, derive_rng_seed,
+    Chrom, Exon, FastqRecord, FusionTruth, PhasedVariant, ReferenceData, SimError, SpliceEventKind,
+    Strand, Transcript, derive_rng_seed,
 };
 
 use crate::bam::{is_bgzf_header, read_bgzf_batch};
@@ -378,7 +378,10 @@ fn extract_gtf_ids(attrs: &str) -> (String, String) {
 }
 
 /// Write transcripts to a GTF file.
-pub fn write_gtf_file(path: impl AsRef<Path>, transcripts: &[Transcript]) -> Result<(), SimError> {
+pub fn write_gtf_file<'a>(
+    path: impl AsRef<Path>,
+    transcripts: impl IntoIterator<Item = &'a Transcript>,
+) -> Result<(), SimError> {
     let p = path.as_ref();
     let write = || -> std::io::Result<()> {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(p)?);
@@ -413,7 +416,7 @@ pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimE
             .par_lines()
             .map(|l| {
                 let mut v = Vec::new();
-                vcf_line(l, &mut v).map(|()| v)
+                vcf_line(l, 9, &mut v).map(|()| v)
             })
             .collect();
         for row in rows {
@@ -430,35 +433,51 @@ pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimE
 /// haplotype by a deterministic hash of `(CHROM, POS)` and get their own phase set (`POS`).
 /// Multi-allelic records emit one variant per carried ALT; symbolic / missing alleles are skipped.
 pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
+    parse_vcf_column(raw, None)
+}
+
+/// Parse the `sample` column of a multi-sample VCF (`None`: the first sample) as [`parse_vcf_str`].
+pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVariant>, SimError> {
+    let mut col = 9;
     let mut out = Vec::new();
     for line in raw.lines() {
-        vcf_line(line, &mut out)?;
+        if let Some(head) = line.trim().strip_prefix("#CHROM") {
+            if let Some(name) = sample {
+                col = head
+                    .split('\t')
+                    .position(|c| c == name)
+                    .ok_or_else(|| SimError::InvalidInput(format!("VCF has no sample '{name}'")))?;
+            }
+            continue;
+        }
+        vcf_line(line, col, &mut out)?;
     }
     Ok(out)
 }
 
-fn vcf_line(line: &str, out: &mut Vec<PhasedVariant>) -> Result<(), SimError> {
+fn vcf_line(line: &str, col: usize, out: &mut Vec<PhasedVariant>) -> Result<(), SimError> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return Ok(());
     }
     let cols: Vec<&str> = trimmed.split('\t').collect();
-    if cols.len() < 10 {
+    if cols.len() <= col {
         return Err(SimError::InvalidInput(format!(
             "invalid VCF line: {trimmed}"
         )));
     }
     if matches!(cols[6], "PASS" | ".") {
-        out.extend(parse_vcf_record(&cols));
+        out.extend(parse_vcf_record(&cols, col));
     }
     Ok(())
 }
 
-fn parse_vcf_record(cols: &[&str]) -> Vec<PhasedVariant> {
+/// The variants sample column `col` carries in one VCF record.
+pub(crate) fn parse_vcf_record(cols: &[&str], col: usize) -> Vec<PhasedVariant> {
     let pos_1b: usize = cols[1].parse().unwrap_or(1);
     let field = |key: &str| {
         let i = cols[8].split(':').position(|k| k == key)?;
-        cols[9].split(':').nth(i)
+        cols.get(col)?.split(':').nth(i)
     };
     let gt = field("GT").unwrap_or("0|1");
     let phased = !gt.contains('/');
@@ -509,16 +528,30 @@ pub fn write_vcf_file(
     path: impl AsRef<Path>,
     sample_id: &str,
     variants: &[PhasedVariant],
+    fusions: &[FusionTruth],
 ) -> Result<(), SimError> {
     let mut out = String::from("##fileformat=VCFv4.3\n##source=pulsar-sim\n");
     out.push_str("##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n");
+    if !fusions.is_empty() {
+        out.push_str(
+            "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n",
+        );
+        out.push_str(
+            "##INFO=<ID=MATEID,Number=.,Type=String,Description=\"ID of mate breakend\">\n",
+        );
+    }
     out.push_str("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n");
     out.push_str("##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n");
     let _ = writeln!(
         out,
         "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}"
     );
-    for v in variants {
+    let mut bnds = bnd_lines(variants, fusions);
+    bnds.reverse();
+    for (i, v) in variants.iter().enumerate() {
+        while let Some((_, line)) = bnds.pop_if(|b| b.0 <= i) {
+            out.push_str(&line);
+        }
         let gt = format!("{}|{}", u8::from(v.h1_alt), u8::from(v.h2_alt));
         let (id, info) = v.event_id.as_ref().map_or((".", String::from(".")), |e| {
             (e.as_str(), format!("EVENT={e}"))
@@ -534,7 +567,40 @@ pub fn write_vcf_file(
             v.phase_set
         );
     }
+    bnds.into_iter()
+        .rev()
+        .for_each(|(_, line)| out.push_str(&line));
     std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
+}
+
+/// VCF 4.3 `BND` lines of each fusion's causal SV with the index of the first variant they precede
+/// (same chromosome, larger position; else after that chromosome's last variant), sorted.
+fn bnd_lines(variants: &[PhasedVariant], fusions: &[FusionTruth]) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for f in fusions {
+        let gt = if f.haplotype == 2 { "0|1" } else { "1|0" };
+        let ids = [format!("{}_5", f.event_id), format!("{}_3", f.event_id)];
+        for (k, (chrom, pos_0b, ref_b, alt)) in f.bnd_records().into_iter().enumerate() {
+            let same = |v: &PhasedVariant| v.chrom == chrom;
+            let at = variants
+                .iter()
+                .position(|v| same(v) && v.pos_0b > pos_0b)
+                .or_else(|| variants.iter().rposition(same).map(|i| i + 1))
+                .unwrap_or(variants.len());
+            let line = format!(
+                "{chrom}\t{}\t{}\t{}\t{alt}\t60\tPASS\tSVTYPE=BND;MATEID={};EVENT={}\tGT:PS\t{gt}:{}\n",
+                pos_0b + 1,
+                ids[k],
+                char::from(ref_b),
+                ids[1 - k],
+                f.event_id,
+                pos_0b + 1
+            );
+            out.push((at, line));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Write FASTQ records to `.fq` or `.fq.gz` (automatically detected from extension).
@@ -572,81 +638,32 @@ pub fn load_external_reference(
     gtf_path: &Path,
 ) -> Result<ReferenceData, SimError> {
     let chroms = parse_fasta_file(fasta_path)?;
-    let transcripts = parse_gtf_file(gtf_path)?;
+    let gtf = read_text_file(gtf_path)?;
     Ok(ReferenceData {
         chroms,
-        transcripts,
+        transcripts: parse_gtf_str(&gtf)?,
+        cds: parse_gtf_cds(&gtf),
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gencode_tags_set_isoform_weights() {
-        let row = |tx: &str, extra: &str| {
-            format!(
-                "c\tsrc\texon\t1\t10\t.\t+\t.\tgene_id \"G\"; transcript_id \"{tx}\"; {extra}\n"
-            )
-        };
-        let gtf = [
-            row(
-                "CANON",
-                "gene_type \"protein_coding\"; tag \"Ensembl_canonical\";",
-            ),
-            row(
-                "RI",
-                "gene_type \"protein_coding\"; transcript_type \"retained_intron\";",
-            ),
-            row("PLAIN", ""),
-            row("SNO", "gene_type \"snoRNA\"; tag \"Ensembl_canonical\";"),
-        ]
-        .concat();
-        let w: Vec<f64> = parse_gtf_str(&gtf)
-            .expect("parse")
-            .iter()
-            .map(|t| t.baseline_psi)
-            .collect();
-        assert_eq!(w, vec![10.0, 0.3, 1.0, 0.01]);
-    }
-
-    #[test]
-    fn bgzf_input_parses_like_plain_text_across_block_and_batch_edges() {
-        let mut vcf = String::from(
-            "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n",
-        );
-        let mut fa = String::new();
-        for i in 1..12_000 {
-            let _ = writeln!(
-                vcf,
-                "chr{}\t{i}\t.\tA\tG\t50\tPASS\tDP={i}\tGT:PS\t0|1:{i}",
-                i % 3
-            );
-            if i % 2000 == 1 {
-                let _ = writeln!(fa, ">c{i} desc");
-            }
-            fa.push_str("acgtnACGTacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgtacgt\n");
+/// Genomic CDS span `[start_0b, end_0b)` per `transcript_id` from GTF `CDS` lines.
+#[must_use]
+pub fn parse_gtf_cds(raw: &str) -> BTreeMap<String, (usize, usize)> {
+    let mut cds: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for cols in raw.lines().map(|l| l.split('\t').collect::<Vec<_>>()) {
+        if cols.len() < 9 || cols[2] != "CDS" {
+            continue;
         }
-        let dir = std::env::temp_dir().join(format!("pulsar_sim_bgzf_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let bgzf = |name: &str, text: &str| {
-            let mut out = Vec::new();
-            crate::bam::write_bgzf_blocks(&mut out, text.as_bytes()).expect("bgzf");
-            out.extend_from_slice(&crate::bam::BGZF_EOF);
-            let path = dir.join(name);
-            std::fs::write(&path, out).expect("write");
-            path
+        let (Ok(s), Ok(e)) = (cols[3].parse::<usize>(), cols[4].parse::<usize>()) else {
+            continue;
         };
-        assert!(
-            vcf.len() > 5 * (1 << 16),
-            "spans several blocks and batches"
-        );
-        let vars = parse_vcf_file(bgzf("t.vcf.gz", &vcf)).expect("vcf");
-        assert_eq!(vars, parse_vcf_str(&vcf).expect("vcf"));
-        assert_eq!(vars.len(), 11_999);
-        let chroms = parse_fasta_file(bgzf("t.fa.gz", &fa)).expect("fa");
-        assert_eq!(chroms, parse_fasta_str(&fa).expect("fa"));
-        let _ = std::fs::remove_dir_all(&dir);
+        let (_, tx) = extract_gtf_ids(cols[8]);
+        let span = cds.entry(tx).or_insert((usize::MAX, 0));
+        *span = (span.0.min(s.saturating_sub(1)), span.1.max(e));
     }
+    cds
 }
+
+#[cfg(test)]
+#[path = "parsers_tests.rs"]
+mod tests;

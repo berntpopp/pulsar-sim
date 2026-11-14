@@ -304,3 +304,61 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   sbatch --array=1-22 scripts/cluster/h14_fetch_1kgp.sh <out> <individuals.txt> <genes_merged.bed>
   python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
   ```
+
+## `H16` — Per-Sample Cohort Genotypes: 1000G Haplotypes, GTEx eQTL aFC and sQTL Effects vs Real Geuvadis (pre-registered 2026-11-13, before any H16 simulation, alignment or metric)
+
+- **Hypothesis:** giving each cohort sample its own phased 1000G haplotypes plus genotype-driven cis-eQTL (aFC model, Mohammadi et al. 2017) and sQTL effects makes simulated controls match real LCL RNA-seq of the same individuals in heterozygous-site ASE and eQTL effects, and gives outlier callers a genotype-driven false-call background closer to real than the shared-genotype model.
+- **Code:** pulsar-sim `feat/cohort-genotypes` `a9b989f` (`genotype_vcf`, `genotype_samples`, `qtl_tsv`). PULSAR `fix/outrider-calibration` `d6cfcab` for every alignment (`--primary-only --low-mem`, as pulsar-analyses) and for `pulsar outrider`; junction caller `h14_jcal.CHOSEN` (`bb_a0.05_m3`).
+- **Individuals (no fitting on them):** 80 Geuvadis individuals in the 1000G 30x NYGC panel (61 EUR, 19 YRI), drawn with seed 16 (`scripts/cluster/h16_prep.py`). The other 371 Geuvadis individuals (fit set) are used only for the baseline TPM (mean PULSAR TPM of the full-depth pulsar-analyses run). NB noise parameters are the H12 GTEx fit; QTL effects come from GTEx v8 LCL (other donors). Nothing is tuned on the 80.
+- **QTLs:** GTEx v8 *Cells - EBV-transformed lymphocytes* eGenes q <= 0.05 with uncapped `log2_aFC` (4,742) and sGenes q <= 0.05 whose intron is an intron of some but not all GENCODE v46 transcripts (1,704); sQTL |ΔΨ| per alt allele drawn 80 % U(0.05, 0.2) / 20 % U(0.2, 0.5) with the GTEx slope sign (GTEx sQTL slopes are on normalised ratios, no open ΔΨ table).
+- **Arms (each 80 samples, null cohorts: no injected expression / splicing outliers, no DE):** *real* = first 6M read pairs of each individual's Geuvadis run (ENA ERP001942); *sim-G* = `pulsar-sim cohort` with the panel subset (the 80 individuals, GENCODE exons + QTL lead variants, SNVs/indels) as `genotype_vcf`; *sim-S* = same design, one shared HG002 genotype (`--vcf`, as H7c). Both: GRCh38 + GENCODE v46, `--expression-tsv` fit-set TPM, depth 5M molecules, `--read-len 75 --frag-mean 185 --frag-sd 90 --strandedness unstranded` (H13 Geuvadis setting), seed 42, `--mode sr` defaults.
+- **Metrics and gates:**
+  1. Unset keys are a no-op: sha256 of every output of a 2-sample GRCh38 read cohort and a 20-sample counts-only GRCh38 cohort identical between `4a7bca7` and `a9b989f`.
+  2. Heterozygous expressed SNVs per sample (panel het SNVs with >= 10 reads, `bcftools mpileup` on the PULSAR BAM): median over individuals of sim-G / real within [0.67, 1.5] and Spearman across individuals >= 0.5.
+  3. Reference-allele ratio at het SNVs with >= 20 reads: |median(sim-G) − median(real)| <= 0.02 (KS reported).
+  4. ASE concordance: per (individual, gene) phased `log((h1 + 0.5) / (h2 + 0.5))` summed over het SNVs (>= 20 reads in both arms); Spearman sim-G vs real over pairs whose individual is heterozygous at the gene's GTEx lead eQTL >= 0.3 and above the 99th percentile of 200 individual-label permutations (all pairs also reported).
+  5. eQTL effect recovery: per eGene `log2 aFC` re-estimated in each arm from PULSAR gene counts (size-factor-normalised, least squares of log(count + 1) under the aFC model over a grid) for eGenes with >= 5 alt carriers, >= 5 reference homozygotes and mean count >= 10: Spearman(sim-G, real) >= 0.5 and |Spearman(sim-S, real)| <= 0.1; Spearman(GTEx, real) and (GTEx, sim-G) reported.
+  6. False-outlier background (no outliers injected, so every call is background): calls per sample of `pulsar outrider` and of the H14 junction caller. Gates, for both callers: sim-G mean > sim-S mean, and |log2(sim-G / real)| < |log2(sim-S / real)| on mean calls per sample. Reported: share of sim-G expression calls in eGenes, junction calls in sGenes.
+- **Verification (bih-hpc, `$SCR/geno`):** `scripts/cluster/h16_*.{sh,py}`; summary `results/H16_cohort_genotypes.md`.
+
+## `H17` — Gene Fusions: Chimeric Truth That Real Fusion Callers Recover (pre-registered 2026-11-13, before any H17 whole-genome run)
+
+- **Hypothesis:** `[[event]] kind = "fusion"` produces fusion reads whose per-segment truth records verify, whose panel coordinates match GENCODE v46, that established fusion callers detect like real fusions, and whose split-read / spanning-pair balance matches a real fusion-positive sample.
+- **Design:** GRCh38 + GENCODE v46 + HG002 phased VCF, seed 42. Panel A = the 16 two-gene fusions of the Seraseq Fusion RNA Mix v4 technical spreadsheet (MKT-00482; hg19 breakpoints lifted to GRCh38 with the UCSC chain) + BCR-ABL1 e14a2; panel B = 7 further known partner pairs with synthetic intra-exonic / intronic breakpoints (retained intronic sequence). `fraction = 0.5` of the carrier haplotype, haplotype alternating. Platforms: `sr` 2x150 (30 M pairs), `hifi` (2 M reads), `ont-cdna` (2 M reads). Callers (black boxes): STAR 2.7.11b chimeric mode + Arriba 2.5.1 (blacklist only, no known-fusion list), STAR-Fusion 1.15.1 (CTAT GRCh38 GENCODE v44 lib) for `sr`; CTAT-LR-Fusion for long reads; PULSAR v0.18.1 long-read split detector where its API exposes it. Scoring: `pulsar-sim score-fusions`, ±10 bp.
+- **Gates:**
+  1. *Truth integrity:* every whole-genome run completes (every segment of every fusion read passes the per-read invariant; a failure aborts the run), `samtools quickcheck` passes, truth scored against itself gives recall = precision = 1; default outputs byte-identical without fusion events (sha256 of all outputs, 5 configurations).
+  2. *Coordinates:* >= 15 of the 16 lifted Seraseq breakpoint pairs fall exactly on exon boundaries of a GENCODE v46 transcript of the named genes, and every coding fusion is computed `in-frame` from the GTF CDS.
+  3. *Detectability:* Arriba recall >= 0.8 on truth fusions with >= 3 junction reads (split + spanning) in `sr`; CTAT-LR-Fusion recall >= 0.8 on truth fusions with >= 3 split reads in `hifi`. Precision is reported, not gated (background ligation chimeras and caller false positives are not truth fusions).
+  4. *Realism:* the Arriba split-read / discordant-mate ratio of BCR-ABL1 on real K562 (SG-NEx `K562_Illumina_replicate4_run1`) and on a simulated K562-like sample (matched read length and insert size) agree within a factor of 2.
+- **Verification Command (bih-hpc):**
+  ```bash
+  python3 -I scripts/cluster/h17_panel.py <gencode.v46.gtf> <lifted.bed> > events.toml   # gate 2 table on stderr
+  sbatch scripts/cluster/h17_sim.sh <out> <mode> <reads> events.toml
+  sbatch scripts/cluster/h17_arriba.sh <sim_dir|real fastq pair> <out>
+  pulsar-sim score-fusions --truth <sim>/truth_fusions.tsv --calls <caller.tsv> --tolerance 10
+  ```
+- **Result (2026-11-14):** gates 1-3 pass; gate 4 passes only with a quantile-matched insert model (the first, moment-matched estimate fails by 9x). Details: `results/H17_fusions.md`.
+
+## `H18` — Aligner Annotation That Is Not the Truth: Hidden Isoforms and Novelty Classes (pre-registered 2026-11-13, before any H18 run)
+
+- **Why:** until now every aligner got `transcripts.gtf`, the full simulated annotation including event isoforms (README Limits), so "novel" junction recall was only measurable with an external reduced GTF (H13b gap 5, SQANTI-SIM). `aligner_gtf_hide_fraction` (`--aligner-gtf-hide-fraction`) writes `aligner.gtf`: annotated isoforms minus a seeded fraction of multi-exon ones (Bernoulli per transcript id, so every cohort sample hides the same isoforms), never event-derived or unannotated isoforms. Truth: `truth_hidden_transcripts.tsv` and `truth_junction_novelty.tsv` (`annotated` / `novel_in_catalog` = both splice sites are sites of `aligner.gtf` introns / `novel_not_in_catalog`; coordinates, strand-agnostic). Default off: no new files, config TOML unchanged.
+- **Design:** `pulsar-sim` (`feat/aligner-gtf-poison`) `simulate`, GRCh38 + GENCODE v46, 2M pairs 2x150 (default `sr` model), `--aligner-gtf-hide-fraction 0.1`, seed 42. Every aligner gets only `aligner.gtf`: PULSAR `0c0b7a1` an index built on it, STAR 2.7.11b 2-pass with it as sjdb (`--sjdbOverhang 149`), HISAT2 2.2.1 a plain GRCh38 index plus its splice sites. Scored by `simbench_score.py` (H13 rules) against `aligner.gtf`, split by novelty class.
+- **Quantitative Gates:**
+  1. Default outputs byte-identical to `4a7bca7` (sha256 of every file of 4 synthetic runs: `simulate` sr / with events / `hifi`, `cohort` with a private event); with the option on, `--threads 1` and `--threads 4` byte-identical.
+  2. Realised hidden fraction of annotated multi-exon transcripts within 4 binomial SE of 0.1.
+  3. The scorer's classes (from `aligner.gtf` alone) equal `truth_junction_novelty.tsv` for 100% of truth junctions with reads.
+  4. At least 200 truth junctions with reads in each novel class (NIC, NNC), so per-class recall has SE <= 0.035.
+- **Reported, not gated:** novel read-junction recall, novel junction-set recall and false novel junctions per class and aligner (H13b gap 5 found STAR / HISAT2 ahead of PULSAR on recall, PULSAR ahead on false novel junctions).
+- **Verification Command (bih-hpc):** `scripts/cluster/annot_bench.sh simA | normA | index <pulsar|star|hisat2> | align <a> | score <a>` (header of the script has the `sbatch` lines).
+
+## `H19` — Poison-Exon Event: Observed Ψ and Gene-Count Reduction on GRCh38 (pre-registered 2026-11-13, before any H19 run)
+
+- **Model:** `kind = "poison_exon"` splices the exon into every annotated isoform whose intron contains it, moving share `Ψ_h` of each onto an inclusion copy; a copy whose first in-frame stop (frame of the isoform's longest ATG ORF) is a new PTC > 55 nt upstream of its last exon junction survives NMD with `r` (`1` with `--nmd-inhibition`). Expected: observed Ψ = `Ψ r / (Ψ r + 1 − Ψ)`, gene molecules scale by `1 − Ψ (1 − r) m_h` (`m_h` = NMD-target share of the gene's isoform weight). Exons that create no NMD-eligible PTC in any isoform are rejected.
+- **Design:** preset `presets/poison_exon_scn1a.toml` (SCN1A 20N, chr2:166007230-166007293, Ψ_H1 0.4, Ψ_H2 0.1, r 0.2) and a Ψ = 0 copy as baseline; GRCh38 + GENCODE v46, 4M pairs 2x150, SCN1A set to 2000 TPM on the H18 baseline draw, `--pre-mrna 0 --splice-noise 0` (pre-mRNA / noise molecules count toward the gene but not the event isoforms), seed 42. PULSAR `0c0b7a1` (full GENCODE v46 index) on both runs: `--out-fraser`, `--out-counts`.
+- **Quantitative Gates:**
+  1. Unit tests: Ψ / gene-scale arithmetic, PTC detection on both strands, rejection of in-frame / exonic exons, and a streamed two-gene run where observed share and gene-count ratio match the model (`cargo test`).
+  2. The preset applies (`nmd_targets >= 1`).
+  3. Observed share of SCN1A molecules from inclusion copies within the 99% binomial CI of `expected_obs_share`; per haplotype, Ψ among the target isoform families (copies / (copies + parents), `truth_reads.tsv`) within the 99% binomial CI of `psi_obs_h`.
+  4. Per haplotype, SCN1A molecules Ψ-run / baseline within the 99% CI (Poisson, log-ratio) of `gene_scale_h`.
+  5. PULSAR FRASER-style counts show the event: reads on each 20N junction within 10% of truth `read_count`, and 20N inclusion (mean of the two 20N junctions / (that + skip junction)) higher in the Ψ run than the baseline with non-overlapping 99% binomial CIs; PULSAR SCN1A gene-count ratio within the 99% CI of the truth ratio.
+- **Verification Command (bih-hpc):** `scripts/cluster/annot_bench.sh simB 0|1`, `alignB 0|1`, then `python3 -I scripts/cluster/annot_poison_check.py $SCR/annot`.

@@ -386,3 +386,82 @@ sha256 = "7d3a28e06a1fc815ef79533dded53fcbc96c9cc785acfe0fd06452a6b3bb0fff"
 bytes = 423201
 license = "EMBL-EBI BioStudies / ArrayExpress public metadata"
 citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531)"
+
+# H16 (scripts/cluster/h16_prep.py): GTEx v8 single-tissue cis-QTLs; only the Cells - EBV-transformed lymphocytes
+# eGenes (log2_aFC, Mohammadi et al. 2017) and sGenes tables are extracted (bulk on bih-hpc `$SCR/geno/data`).
+# Genotypes: the 1000G 30x panel above (chr1-22), subset to the 80 H16 individuals. Real reads: Geuvadis ERP001942
+# (first 6M pairs per run, streamed, not kept).
+
+[[datasets]]
+id = "gtex_v8_eqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-eQTL tar (eGenes with log2_aFC per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.egenes.txt.gz (sha256 c7517c0a1a3f64fc858639866a76fce31349c6751eaca5c4f2fc62478acc3307, 2,473,814 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_eQTL.tar"
+sha256 = "c61ac336daf86a92f1596ee59de7dd5e60d451a507a6d7a15d8b030a0266ac5d"
+bytes = 1562828800
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776); aFC: Mohammadi et al., Genome Res 2017 (doi:10.1101/gr.216747.116)"
+
+[[datasets]]
+id = "gtex_v8_sqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-sQTL tar (leafcutter sGenes per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.sgenes.txt.gz (sha256 a4a1b5d6d76340735fdad9a754f75cc9b82d1979b44546f0e25574054c55b354, 1,341,321 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_sQTL.tar"
+sha256 = "52644af9de3156c83cdc3b3553900256d44bdce5b50e4803c55dd0dd37d2296a"
+bytes = 569169920
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
+
+# H17 gene fusions (results/H17_fusions.md); files on bih-hpc under $SCR/fusion/dl.
+
+[[datasets]]
+id = "seraseq_fusion_rna_mix_v4_technical_spreadsheet"
+description = "SeraCare Seraseq Fusion RNA Mix v4 technical spreadsheet MKT-00482 Rev 1 (fusion partners, exons, GRCh37 5' last / 3' first breakpoint bases); only the published coordinates are used (h17_panel.py)"
+url = "https://cdn.shopify.com/s/files/1/0377/2163/6908/files/mkt-00482_seraseq-fusion-rna-v4_technical-spreadsheet.pdf"
+sha256 = "26f96f668b87ea511812b24d2d1d90a26e03d85cd857f8362b8c9a3cbd7c0d02"
+bytes = 99231
+license = "SeraCare product literature (public; factual coordinates only)"
+citation = "SeraCare Life Sciences, Seraseq Fusion RNA Mix v4 (0710-0497), MKT-00482 Rev 1, 2019"
+
+[[datasets]]
+id = "ucsc_hg19_to_hg38_chain"
+description = "UCSC liftOver chain hg19 -> hg38 (CrossMap lift of the Seraseq breakpoints)"
+url = "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/hg19ToHg38.over.chain.gz"
+sha256 = "5c0598e500ceb5a78c73086929e8ef993aec309bcafb595139b53d440b125a1d"
+bytes = 227698
+license = "UCSC Genome Browser downloads: free for all uses"
+citation = "Kent et al., Genome Res 2002 (doi:10.1101/gr.229102)"
+
+[[datasets]]
+id = "sgnex_k562_illumina_replicate4_run1_r1"
+description = "SG-NEx K562 (BCR-ABL1 e14a2 positive) Illumina 2x151 RNA-seq, R1 (H17 realism: Arriba split / discordant ratio)"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_illumina/fastq/SGNex_K562_Illumina_replicate4_run1/SGNex_K562_Illumina_replicate4_run1_R1.fastq.gz"
+sha256 = "350d674a1dad66c1f95b1009fc324747367b896e695e68068de3ac65065219c3"
+bytes = 4603971288
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "sgnex_k562_illumina_replicate4_run1_r2"
+description = "SG-NEx K562 Illumina 2x151 RNA-seq, R2"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_illumina/fastq/SGNex_K562_Illumina_replicate4_run1/SGNex_K562_Illumina_replicate4_run1_R2.fastq.gz"
+sha256 = "4d743b7e9e617b4dfb531072e6759e677b3a31b56f2afe088ba583cb678cf09c"
+bytes = 5074387151
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "sgnex_k562_directcdna_replicate1_run2"
+description = "SG-NEx K562 ONT direct cDNA reads (H17: long-read BCR-ABL1 support, CTAT-LR-Fusion)"
+url = "https://sg-nex-data.s3.amazonaws.com/data/sequencing_data_ont/fastq/SGNex_K562_directcDNA_replicate1_run2/SGNex_K562_directcDNA_replicate1_run2.fastq.gz"
+sha256 = "87c9f1daef03284a243cc8ce99b08c9a05c89c8f16795ee909d04c5661df80ef"
+bytes = 3240890058
+license = "CC-BY-4.0"
+citation = "Chen et al., Nature Methods 2025 (doi:10.1038/s41592-025-02623-y)"
+
+[[datasets]]
+id = "ctat_grch38_gencode_v44_plug_n_play"
+description = "Trinity CTAT genome lib GRCh38 GENCODE v44 (Oct 2023) plug-n-play, for STAR-Fusion 1.15.1 and CTAT-LR-Fusion (black-box callers)"
+url = "https://data.broadinstitute.org/Trinity/CTAT_RESOURCE_LIB/GRCh38_gencode_v44_CTAT_lib_Oct292023.plug-n-play.tar.gz"
+sha256 = "8ff8b4c50af27e271664ce5dacaf83d35749d8906d0ab8222df158d74171f895"
+bytes = 38827012032
+license = "Trinity CTAT resource (BSD-3-Clause tools; GENCODE open annotation)"
+citation = "Haas et al., Genome Biol 2019 (doi:10.1186/s13059-019-1842-9)"
