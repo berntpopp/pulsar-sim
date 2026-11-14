@@ -47,6 +47,8 @@ pub enum AllelicRegime {
     Monoallelic,
     /// Post-transcriptional allelic depletion via `H1` toxic pseudoexon / PTC + NMD.
     NmdDepleted,
+    /// Allelic ratio from the sample's genotype at cohort eQTLs (`cohort/truth_qtl.tsv`).
+    GenotypeEqtl,
 }
 
 impl AllelicRegime {
@@ -58,6 +60,7 @@ impl AllelicRegime {
             Self::CisEqtl => "cis_eqtl",
             Self::Monoallelic => "monoallelic",
             Self::NmdDepleted => "nmd_depleted",
+            Self::GenotypeEqtl => "genotype_eqtl",
         }
     }
 
@@ -68,6 +71,7 @@ impl AllelicRegime {
             "cis_eqtl" => Self::CisEqtl,
             "monoallelic" => Self::Monoallelic,
             "nmd_depleted" => Self::NmdDepleted,
+            "genotype_eqtl" => Self::GenotypeEqtl,
             _ => Self::Balanced,
         }
     }

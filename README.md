@@ -32,6 +32,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | junction-outlier caller: beta-binomial benchmark caller; matched-budget comparison and Rust screen ablation for the PULSAR CLI (keep the shipped screen, N ≥ 100) | [H14](results/H14_junction_threshold.md) |
+| H16 | per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis: eQTL recovery ρ 0.69, ASE at het lead eQTLs ρ 0.37, ref ratio matched; no added OUTRIDER background (4/6 gates) | [H16](results/H16_cohort_genotypes.md) |
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 
@@ -210,6 +211,31 @@ haplotype = 2
 nmd_escape = 0.2
 ```
 
+**Per-sample genotypes (population cohorts).** With `genotype_vcf` each sample gets the phased
+haplotypes of its `genotype_samples` entry (one per sample, in sample order) instead of the shared
+`--vcf` / synthetic genotype; `qtl_tsv` adds genotype-driven cis-QTLs. The VCF is re-read for one sample
+at a time and applied as a variant overlay on a fork of the shared plan (no genome copy); RNA editing
+sites at a sample's own variants are dropped. Unset, every output is byte-identical to before.
+
+```toml
+genotype_vcf = "panel.vcf.gz"        # multi-sample phased VCF, e.g. 1000G 30x subset to exons + QTL sites
+genotype_samples = ["HG00096", "NA18486"]
+qtl_tsv = "qtl.tsv"                  # header, then: kind gene_id variant_id effect tx_id
+```
+
+- `eqtl` rows (`variant_id` = `chrom_pos_ref_alt`, GTEx style, `effect` = `log2` aFC, `tx_id` `.`): haplotype
+  `h` expresses `e_h = 2^(sum aFC x alt_h)`; the gene's NB mean is scaled by `(e_1 + e_2) / 2` over its cohort
+  mean (so the baseline stays the cohort average) and its H1 allelic ratio is `e_1 / (e_1 + e_2)`
+  (allelic fold change model, Mohammadi et al. 2017). `truth_ase.tsv` marks these genes `genotype_eqtl`.
+- `sqtl` rows (`effect` = isoform-share change per alt allele on `tx_id`): the isoform's share on
+  haplotype `h` is `p0 + (alt_h - AF) x effect` (`AF` = cohort alt frequency), applied as an `sqtl` event
+  `sQTL:<gene>:<variant>` in the sample's `truth_events.tsv` (not in `cohort/truth_sample_events.tsv`).
+- QTLs whose variant is not in the VCF, eQTLs of genes not simulated and sQTL targets without an
+  expressed sibling isoform are dropped. `cohort/truth_qtl.tsv` lists the applied ones
+  (`kind gene_id variant_id effect tx_id <sample_1> ...`, phased `H1|H2` alt dosage per sample) and
+  `samples.tsv` gains a `genotype_sample` column. `[[sample_event]]`s still apply on top.
+  `scripts/cluster/h16_prep.py` builds such a table from GTEx v8 LCL eGenes / sGenes (H16).
+
 The sample's `truth_events.tsv` and `truth_variants.vcf` hold shared + private events / variants;
 `cohort/truth_sample_events.tsv` lists every private event as simulated
 (`sample_id event_id kind gene_id chrom start_0b end_0b haplotype expected_aaf expected_obs_share
@@ -219,15 +245,18 @@ shared annotation (private event isoforms are not in it).
 
 | File | Columns |
 |---|---|
-| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q` |
+| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q [genotype_sample]` |
+| `truth_qtl.tsv` | `kind gene_id variant_id effect tx_id <sample_1> ... <sample_N>` (genotype cohorts only; `H1\|H2` alt dosage) |
 | `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realised molecules (fragments) per gene, from the streamed tally |
 | `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
 | `truth_expression_outliers.tsv` | `sample_id gene_id direction log2_fc z_resid sd_resid_log2 expected_mean expected_before expected_after realised_count cohort_median_count tracer` (`z_resid`: OUTRIDER-style residual z on the NB noise at the confounder-adjusted mean) |
 | `truth_event_expression.tsv` | `sample_id gene_id event_id kind expected_mean expected_before realised_count log2_fc_realised z_resid_realised cohort_median_count` — expression effect of each private event |
 | `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
 
-Limits: all cohort samples share one diploid genotype (variants, ASE priors, editing sites) apart from
-`[[sample_event]]` causal variants; `transcripts.gtf` is the full simulated annotation
+Limits: without `genotype_vcf` all cohort samples share one diploid genotype (variants, ASE priors,
+editing sites) apart from `[[sample_event]]` causal variants; with it, ASE priors of non-eQTL genes and the
+editing sites stay shared, variants outside the VCF regions (e.g. intronic, seen by pre-mRNA reads) are
+absent, and GTEx sQTL magnitudes are drawn (GTEx gives normalised slopes, see H16); `transcripts.gtf` is the full simulated annotation
 (give aligners `aligner.gtf`, above); `truth_counts` count fragments by gene of origin (no
 strand-unaware overlap resolution).
 

@@ -5,6 +5,7 @@ pub mod cigar;
 pub mod cohort;
 pub mod cohort_model;
 mod cohort_outliers;
+pub mod cohort_qtl;
 #[cfg(test)]
 mod cohort_tests;
 pub mod config;
@@ -42,9 +43,10 @@ pub use cigar::{
 pub use cohort::{build_de_truth, build_gene_ase_priors};
 pub use cohort_model::{
     CohortDesign, CohortGene, CohortPlan, CohortSample, ExpressionOutlier, FIT, FittedParams,
-    Residuals, SampleEvent, plan_cohort,
+    Residuals, SampleEvent, plan_cohort, plan_cohort_with_qtl,
 };
 pub use cohort_outliers::{SplicingOutlier, residual_sd_log2};
+pub use cohort_qtl::{CohortGenotypes, Qtl, QtlKind};
 pub use config::{
     DrnaChemistry, HifiQualityBins, ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed,
     hex_encode,

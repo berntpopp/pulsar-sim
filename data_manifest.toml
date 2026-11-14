@@ -386,3 +386,26 @@ sha256 = "7d3a28e06a1fc815ef79533dded53fcbc96c9cc785acfe0fd06452a6b3bb0fff"
 bytes = 423201
 license = "EMBL-EBI BioStudies / ArrayExpress public metadata"
 citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531)"
+
+# H16 (scripts/cluster/h16_prep.py): GTEx v8 single-tissue cis-QTLs; only the Cells - EBV-transformed lymphocytes
+# eGenes (log2_aFC, Mohammadi et al. 2017) and sGenes tables are extracted (bulk on slurm-hpc `$SCR/geno/data`).
+# Genotypes: the 1000G 30x panel above (chr1-22), subset to the 80 H16 individuals. Real reads: Geuvadis ERP001942
+# (first 6M pairs per run, streamed, not kept).
+
+[[datasets]]
+id = "gtex_v8_eqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-eQTL tar (eGenes with log2_aFC per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.egenes.txt.gz (sha256 c7517c0a1a3f64fc858639866a76fce31349c6751eaca5c4f2fc62478acc3307, 2,473,814 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_eQTL.tar"
+sha256 = "c61ac336daf86a92f1596ee59de7dd5e60d451a507a6d7a15d8b030a0266ac5d"
+bytes = 1562828800
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776); aFC: Mohammadi et al., Genome Res 2017 (doi:10.1101/gr.216747.116)"
+
+[[datasets]]
+id = "gtex_v8_sqtl_single_tissue"
+description = "GTEx v8 single-tissue cis-sQTL tar (leafcutter sGenes per tissue); H16 uses Cells_EBV-transformed_lymphocytes.v8.sgenes.txt.gz (sha256 a4a1b5d6d76340735fdad9a754f75cc9b82d1979b44546f0e25574054c55b354, 1,341,321 bytes)"
+url = "https://storage.googleapis.com/adult-gtex/bulk-qtl/v8/single-tissue-cis-qtl/GTEx_Analysis_v8_sQTL.tar"
+sha256 = "52644af9de3156c83cdc3b3553900256d44bdce5b50e4803c55dd0dd37d2296a"
+bytes = 569169920
+license = "GTEx Portal open access (dbGaP phs000424 public tier)"
+citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"

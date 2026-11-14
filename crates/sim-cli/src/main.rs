@@ -10,14 +10,14 @@ use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
     CohortDesign, DrnaChemistry, HifiQualityBins, ObservedDistributions, ReadMode, RunPlan,
     ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable, build_synthetic_reference,
-    compare_distributions, format_cigar, learn_profile_from_alignments, plan_cohort, plan_run,
-    simulate_run,
+    compare_distributions, format_cigar, learn_profile_from_alignments, plan_cohort_with_qtl,
+    plan_run, simulate_run,
 };
 use sim_io::{
-    io_err, load_cohort_design, load_config_file, load_events_file, load_external_reference,
-    load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file, read_fastq_file,
-    read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_to_dir,
-    simulate_to_dir, write_profile_file, write_realism_outputs,
+    io_err, load_cohort_design, load_cohort_genotypes, load_config_file, load_events_file,
+    load_external_reference, load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file,
+    read_fastq_file, read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only,
+    simulate_cohort_to_dir, simulate_to_dir, write_profile_file, write_realism_outputs,
 };
 use sim_score::{
     CallFormat, score_counts, score_from_paths, score_junction_counts, score_outliers,
@@ -270,7 +270,9 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
     design.validate()?;
     let cfg = parse_simulate_config(&rest)?;
     let mut plan = load_plan(&cfg)?;
-    let cohort = plan_cohort(&cfg, &design, &plan.reference, load_tpm(&cfg)?.as_ref())?;
+    let genotypes = load_cohort_genotypes(&design)?;
+    let tpm = load_tpm(&cfg)?;
+    let cohort = plan_cohort_with_qtl(&cfg, &design, &plan.reference, tpm.as_ref(), genotypes)?;
     if counts_only {
         simulate_cohort_counts_only(&cfg, &cohort)?;
     } else {
