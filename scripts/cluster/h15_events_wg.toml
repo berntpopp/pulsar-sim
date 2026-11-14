@@ -1,0 +1,19 @@
+[[event]]
+id = "SCN1A_20N"
+kind = "poison_exon"
+gene = "ENSG00000144285"
+start = 166007230
+end = 166007293
+psi_h1 = 0.4
+psi_h2 = 0.1
+nmd_escape = 0.2
+
+[[event]]
+id = "EML4-ALK"
+kind = "fusion"
+tx = "ENST00000318522.10"
+exon = 13
+partner_tx = "ENST00000389048.8"
+partner_exon = 20
+fraction = 0.5
+haplotype = 1

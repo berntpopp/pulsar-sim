@@ -16,8 +16,9 @@ use sim_core::{
 use sim_io::{
     io_err, load_cohort_design, load_cohort_genotypes, load_config_file, load_events_file,
     load_external_reference, load_profile_file, parse_fasta_file, parse_tpm_table, parse_vcf_file,
-    read_fastq_file, read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only,
-    simulate_cohort_to_dir, simulate_to_dir, write_profile_file, write_realism_outputs,
+    prehash_inputs, read_fastq_file, read_primary_alignments, read_sam_or_bam,
+    simulate_cohort_counts_only, simulate_cohort_to_dir, simulate_to_dir, write_profile_file,
+    write_realism_outputs,
 };
 use sim_score::{
     CallFormat, score_counts, score_from_paths, score_fusions, score_junction_counts,
@@ -98,6 +99,7 @@ fn load_tpm(cfg: &SimConfig) -> Result<Option<TpmTable>, SimError> {
 /// Validate `cfg`, load external FASTA/GTF/VCF/TPM inputs, and build the run plan.
 fn load_plan(cfg: &SimConfig) -> Result<RunPlan, SimError> {
     cfg.validate()?;
+    prehash_inputs(cfg);
     let ext_ref = match (&cfg.fasta_path, &cfg.gtf_path) {
         (Some(fa), Some(gtf)) => Some(load_external_reference(fa, gtf)?),
         _ => None,
@@ -207,6 +209,7 @@ fn apply_simulate_overrides(cfg: &mut SimConfig, args: &[String]) -> Result<(), 
 fn run_matched(args: &[String]) -> Result<String, SimError> {
     let cfg = parse_simulate_config(args)?;
     cfg.validate()?;
+    prehash_inputs(&cfg);
     let reference = match (&cfg.fasta_path, &cfg.gtf_path) {
         (Some(fa), Some(gtf)) => load_external_reference(fa, gtf)?,
         _ => build_synthetic_reference(&cfg),

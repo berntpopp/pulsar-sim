@@ -3,16 +3,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use flate2::Compression;
+use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
+use rayon::prelude::*;
 use sim_core::{
     Chrom, Exon, FastqRecord, FusionTruth, PhasedVariant, ReferenceData, SimError, SpliceEventKind,
     Strand, Transcript, derive_rng_seed,
 };
 
+use crate::bam::{is_bgzf_header, read_bgzf_batch};
 use crate::io_err;
 
 /// Read a text file, transparently decompressing gzip / BGZF (detected by magic bytes).
@@ -21,7 +24,7 @@ pub fn read_text_file(path: impl AsRef<Path>) -> Result<String, SimError> {
     let bytes = std::fs::read(p).map_err(|e| io_err(p, e))?;
     if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut out = String::new();
-        flate2::read::MultiGzDecoder::new(bytes.as_slice())
+        MultiGzDecoder::new(bytes.as_slice())
             .read_to_string(&mut out)
             .map_err(|e| io_err(p, e))?;
         return Ok(out);
@@ -30,9 +33,78 @@ pub fn read_text_file(path: impl AsRef<Path>) -> Result<String, SimError> {
         .map_err(|e| SimError::InvalidInput(format!("{} is not UTF-8 text: {e}", p.display())))
 }
 
+/// Bytes of whole lines handed to the callback of [`for_each_chunk`] at a time (small in tests,
+/// so blocks without a FASTA header and block edges are exercised).
+const CHUNK_BYTES: usize = if cfg!(test) { 4096 } else { 8 << 20 };
+
+/// Call `f` on consecutive ~8 MiB blocks of whole lines of a text file (gzip / BGZF detected by
+/// magic bytes), so the whole file is never held in memory; `block.lines()` over all blocks yields
+/// the same lines as `str::lines` over the whole file.
+fn for_each_chunk(
+    p: &Path,
+    mut f: impl FnMut(&str) -> Result<(), SimError>,
+) -> Result<(), SimError> {
+    let mut file = BufReader::with_capacity(1 << 20, File::open(p).map_err(|e| io_err(p, e))?);
+    let head = file.fill_buf().map_err(|e| io_err(p, e))?;
+    if is_bgzf_header(head) {
+        return bgzf_chunks(p, file, f);
+    }
+    let gz = head.starts_with(&[0x1f, 0x8b]);
+    let mut rd: Box<dyn BufRead> = if gz {
+        Box::new(BufReader::with_capacity(1 << 20, MultiGzDecoder::new(file)))
+    } else {
+        Box::new(file)
+    };
+    let mut block = String::with_capacity(CHUNK_BYTES + (1 << 16));
+    loop {
+        block.clear();
+        while block.len() < CHUNK_BYTES && rd.read_line(&mut block).map_err(|e| io_err(p, e))? > 0 {
+        }
+        if block.is_empty() {
+            return Ok(());
+        }
+        f(&block)?;
+    }
+}
+
+/// [`for_each_chunk`] for BGZF input: batches of blocks are inflated in parallel, then handed
+/// on in whole lines. `ponytail:` a block whose extra field holds more than `BC` is rejected.
+fn bgzf_chunks(
+    p: &Path,
+    mut file: impl Read,
+    mut f: impl FnMut(&str) -> Result<(), SimError>,
+) -> Result<(), SimError> {
+    let mut text: Vec<u8> = Vec::new();
+    loop {
+        let batch = read_bgzf_batch(&mut file).map_err(|e| io_err(p, e))?;
+        let done = batch.is_empty();
+        text.extend_from_slice(&batch);
+        let cut = if done {
+            text.len()
+        } else {
+            text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
+        };
+        let block = std::str::from_utf8(&text[..cut]).map_err(|e| {
+            SimError::InvalidInput(format!("{} is not UTF-8 text: {e}", p.display()))
+        })?;
+        if !block.is_empty() {
+            f(block)?;
+        }
+        text.drain(..cut);
+        if done {
+            return Ok(());
+        }
+    }
+}
+
 /// Parse a FASTA (or `.fa.gz`) file from disk into `Vec<Chrom>`.
 pub fn parse_fasta_file(path: impl AsRef<Path>) -> Result<Vec<Chrom>, SimError> {
-    parse_fasta_str(&read_text_file(path)?)
+    let mut fa = FastaBuilder::default();
+    for_each_chunk(path.as_ref(), |block| {
+        fa.block(block);
+        Ok(())
+    })?;
+    fa.finish()
 }
 
 /// Parse a FASTQ(.gz) file (4-line records) into `Vec<FastqRecord>`.
@@ -62,112 +134,198 @@ pub fn read_fastq_file(path: impl AsRef<Path>) -> Result<Vec<FastqRecord>, SimEr
 
 /// Parse FASTA text into `Vec<Chrom>`.
 pub fn parse_fasta_str(raw: &str) -> Result<Vec<Chrom>, SimError> {
-    let mut chroms = Vec::new();
-    let mut curr_name = String::new();
-    let mut curr_seq = Vec::new();
+    let mut fa = FastaBuilder::default();
+    raw.lines().for_each(|l| fa.line(l));
+    fa.finish()
+}
 
-    for line in raw.lines() {
+#[derive(Default)]
+struct FastaBuilder {
+    chroms: Vec<Chrom>,
+    name: String,
+    seq: Vec<u8>,
+}
+
+impl FastaBuilder {
+    fn line(&mut self, line: &str) {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            continue;
+            return;
         }
         if let Some(header) = trimmed.strip_prefix('>') {
-            if !curr_name.is_empty() {
-                chroms.push(Chrom {
-                    name: std::mem::take(&mut curr_name),
-                    seq: std::mem::take(&mut curr_seq),
-                });
-            }
-            curr_name = String::from(header.split_whitespace().next().unwrap_or("chr1"));
+            self.flush();
+            self.name = String::from(header.split_whitespace().next().unwrap_or("chr1"));
         } else {
-            curr_seq.extend(trimmed.bytes().map(|b| b.to_ascii_uppercase()));
+            self.seq
+                .extend(trimmed.bytes().map(|b| b.to_ascii_uppercase()));
         }
     }
-    if !curr_name.is_empty() {
-        chroms.push(Chrom {
-            name: curr_name,
-            seq: curr_seq,
-        });
+
+    /// Same as `line` on every line; header-free blocks are uppercased in parallel pieces.
+    fn block(&mut self, block: &str) {
+        if block.contains('>') {
+            block.lines().for_each(|l| self.line(l));
+            return;
+        }
+        let pieces: Vec<Vec<u8>> = block
+            .par_lines()
+            .fold(Vec::new, |mut seq, l| {
+                seq.extend(l.trim().bytes().map(|b| b.to_ascii_uppercase()));
+                seq
+            })
+            .collect();
+        for piece in pieces {
+            self.seq.extend_from_slice(&piece);
+        }
     }
-    if chroms.is_empty() {
-        return Err(SimError::InvalidInput(String::from("empty FASTA input")));
+
+    fn flush(&mut self) {
+        if !self.name.is_empty() {
+            self.chroms.push(Chrom {
+                name: std::mem::take(&mut self.name),
+                seq: std::mem::take(&mut self.seq),
+            });
+        }
     }
-    Ok(chroms)
+
+    fn finish(mut self) -> Result<Vec<Chrom>, SimError> {
+        self.flush();
+        if self.chroms.is_empty() {
+            return Err(SimError::InvalidInput(String::from("empty FASTA input")));
+        }
+        Ok(self.chroms)
+    }
 }
 
 /// Write `Chrom` records to a FASTA file.
 pub fn write_fasta_file(path: impl AsRef<Path>, chroms: &[Chrom]) -> Result<(), SimError> {
-    let mut out = String::new();
-    for c in chroms {
-        let _ = writeln!(out, ">{}", c.name);
-        for chunk in c.seq.chunks(80) {
-            out.push_str(&String::from_utf8_lossy(chunk));
-            out.push('\n');
+    let p = path.as_ref();
+    let write = || -> std::io::Result<()> {
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(p)?);
+        for c in chroms {
+            writeln!(out, ">{}", c.name)?;
+            for chunk in c.seq.chunks(80) {
+                out.write_all(String::from_utf8_lossy(chunk).as_bytes())?;
+                out.write_all(b"\n")?;
+            }
         }
-    }
-    std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
+        out.flush()
+    };
+    write().map_err(|e| io_err(p, e))
 }
 
 /// Parse a GTF (or `.gtf.gz`) file into `Vec<Transcript>`.
 pub fn parse_gtf_file(path: impl AsRef<Path>) -> Result<Vec<Transcript>, SimError> {
-    parse_gtf_str(&read_text_file(path)?)
+    let mut gtf = GtfBuilder::default();
+    for_each_chunk(path.as_ref(), |block| {
+        gtf.block(block);
+        Ok(())
+    })?;
+    gtf.finish()
 }
 
 /// Parse GTF exon lines into `Vec<Transcript>` (input transcript order, exons sorted ascending).
 pub fn parse_gtf_str(raw: &str) -> Result<Vec<Transcript>, SimError> {
-    let mut txs: Vec<Transcript> = Vec::new();
-    let mut by_id: HashMap<String, usize> = HashMap::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed.split('\t').collect();
-        if cols.len() < 9 || cols[2] != "exon" {
-            continue;
-        }
-        let start_1b: usize = cols[3].parse().unwrap_or(1);
-        let end_1b: usize = cols[4].parse().unwrap_or(start_1b);
-        let strand = if cols[6] == "-" {
-            Strand::Minus
-        } else {
-            Strand::Plus
-        };
-        let (gene_id, tx_id) = extract_gtf_ids(cols[8]);
-        let exon = Exon {
+    let mut gtf = GtfBuilder::default();
+    raw.lines().for_each(|l| gtf.line(l));
+    gtf.finish()
+}
+
+#[derive(Default)]
+struct GtfBuilder {
+    txs: Vec<Transcript>,
+    by_id: HashMap<String, usize>,
+}
+
+/// One GTF exon line, parsed without touching the builder state.
+struct GtfExon<'a> {
+    chrom: &'a str,
+    strand: Strand,
+    exon: Exon,
+    gene_id: String,
+    tx_id: String,
+    attrs: &'a str,
+}
+
+fn parse_gtf_exon(line: &str) -> Option<GtfExon<'_>> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let cols: Vec<&str> = trimmed.split('\t').collect();
+    if cols.len() < 9 || cols[2] != "exon" {
+        return None;
+    }
+    let start_1b: usize = cols[3].parse().unwrap_or(1);
+    let end_1b: usize = cols[4].parse().unwrap_or(start_1b);
+    let strand = if cols[6] == "-" {
+        Strand::Minus
+    } else {
+        Strand::Plus
+    };
+    let (gene_id, tx_id) = extract_gtf_ids(cols[8]);
+    Some(GtfExon {
+        chrom: cols[0],
+        strand,
+        exon: Exon {
             start_0b: start_1b.saturating_sub(1),
             end_0b: end_1b,
-        };
-        if let Some(&i) = by_id.get(&tx_id) {
-            txs[i].exons.push(exon);
-        } else {
-            by_id.insert(tx_id.clone(), txs.len());
-            let w = isoform_weight(cols[8]);
-            txs.push(Transcript {
-                tx_id,
-                gene_id,
-                chrom: String::from(cols[0]),
-                strand,
-                exons: vec![exon],
-                event_kind: SpliceEventKind::Annotated,
-                baseline_psi: w,
-                psi_h1: w,
-                psi_h2: w,
-                nmd_survival: 1.0,
-                hap_survival: (1.0, 1.0),
-                is_annotated: true,
-            });
+        },
+        gene_id,
+        tx_id,
+        attrs: cols[8],
+    })
+}
+
+impl GtfBuilder {
+    fn line(&mut self, line: &str) {
+        if let Some(row) = parse_gtf_exon(line) {
+            self.push(row);
         }
     }
-    for tx in &mut txs {
-        tx.exons.sort_by_key(|e| e.start_0b);
+
+    /// Parse a block of lines in parallel, then add them in file order.
+    fn block(&mut self, block: &str) {
+        let rows: Vec<Option<GtfExon<'_>>> = block.par_lines().map(parse_gtf_exon).collect();
+        for row in rows.into_iter().flatten() {
+            self.push(row);
+        }
     }
-    if txs.is_empty() {
-        return Err(SimError::InvalidInput(String::from(
-            "GTF contains no exon records",
-        )));
+
+    fn push(&mut self, row: GtfExon<'_>) {
+        if let Some(&i) = self.by_id.get(&row.tx_id) {
+            self.txs[i].exons.push(row.exon);
+            return;
+        }
+        self.by_id.insert(row.tx_id.clone(), self.txs.len());
+        let w = isoform_weight(row.attrs);
+        self.txs.push(Transcript {
+            tx_id: row.tx_id,
+            gene_id: row.gene_id,
+            chrom: String::from(row.chrom),
+            strand: row.strand,
+            exons: vec![row.exon],
+            event_kind: SpliceEventKind::Annotated,
+            baseline_psi: w,
+            psi_h1: w,
+            psi_h2: w,
+            nmd_survival: 1.0,
+            hap_survival: (1.0, 1.0),
+            is_annotated: true,
+        });
     }
-    Ok(txs)
+
+    fn finish(mut self) -> Result<Vec<Transcript>, SimError> {
+        for tx in &mut self.txs {
+            tx.exons.sort_by_key(|e| e.start_0b);
+        }
+        if self.txs.is_empty() {
+            return Err(SimError::InvalidInput(String::from(
+                "GTF contains no exon records",
+            )));
+        }
+        Ok(self.txs)
+    }
 }
 
 /// Gene types that are not poly(A)+ and are depleted from poly(A)-selected libraries.
@@ -224,29 +382,49 @@ pub fn write_gtf_file<'a>(
     path: impl AsRef<Path>,
     transcripts: impl IntoIterator<Item = &'a Transcript>,
 ) -> Result<(), SimError> {
-    let mut out = String::from("#!gtf-version 2.2\n");
-    for tx in transcripts {
-        for (idx, exon) in tx.exons.iter().enumerate() {
-            let _ = writeln!(
-                out,
-                "{}\tpulsar-sim\texon\t{}\t{}\t.\t{}\t.\tgene_id \"{}\"; transcript_id \"{}\"; exon_number \"{}\"; event_kind \"{}\";",
-                tx.chrom,
-                exon.start_0b + 1,
-                exon.end_0b,
-                tx.strand.as_char(),
-                tx.gene_id,
-                tx.tx_id,
-                idx + 1,
-                tx.event_kind.as_str()
-            );
+    let p = path.as_ref();
+    let write = || -> std::io::Result<()> {
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(p)?);
+        out.write_all(b"#!gtf-version 2.2\n")?;
+        for tx in transcripts {
+            for (idx, exon) in tx.exons.iter().enumerate() {
+                writeln!(
+                    out,
+                    "{}\tpulsar-sim\texon\t{}\t{}\t.\t{}\t.\tgene_id \"{}\"; transcript_id \"{}\"; exon_number \"{}\"; event_kind \"{}\";",
+                    tx.chrom,
+                    exon.start_0b + 1,
+                    exon.end_0b,
+                    tx.strand.as_char(),
+                    tx.gene_id,
+                    tx.tx_id,
+                    idx + 1,
+                    tx.event_kind.as_str()
+                )?;
+            }
         }
-    }
-    std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
+        out.flush()
+    };
+    write().map_err(|e| io_err(p, e))
 }
 
 /// Parse a phased VCF (or `.vcf.gz`) file into `Vec<PhasedVariant>`.
 pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimError> {
-    parse_vcf_str(&read_text_file(path)?)
+    let mut out = Vec::new();
+    for_each_chunk(path.as_ref(), |block| {
+        // Parse lines in parallel; report the first bad line in file order.
+        let rows: Vec<Result<Vec<PhasedVariant>, SimError>> = block
+            .par_lines()
+            .map(|l| {
+                let mut v = Vec::new();
+                vcf_line(l, 9, &mut v).map(|()| v)
+            })
+            .collect();
+        for row in rows {
+            out.extend(row?);
+        }
+        Ok(())
+    })?;
+    Ok(out)
 }
 
 /// Parse single-sample VCF lines into `Vec<PhasedVariant>`.
@@ -263,8 +441,7 @@ pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVar
     let mut col = 9;
     let mut out = Vec::new();
     for line in raw.lines() {
-        let trimmed = line.trim();
-        if let Some(head) = trimmed.strip_prefix("#CHROM") {
+        if let Some(head) = line.trim().strip_prefix("#CHROM") {
             if let Some(name) = sample {
                 col = head
                     .split('\t')
@@ -273,20 +450,26 @@ pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVar
             }
             continue;
         }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let cols: Vec<&str> = trimmed.split('\t').collect();
-        if cols.len() <= col {
-            return Err(SimError::InvalidInput(format!(
-                "invalid VCF line: {trimmed}"
-            )));
-        }
-        if matches!(cols[6], "PASS" | ".") {
-            out.extend(parse_vcf_record(&cols, col));
-        }
+        vcf_line(line, col, &mut out)?;
     }
     Ok(out)
+}
+
+fn vcf_line(line: &str, col: usize, out: &mut Vec<PhasedVariant>) -> Result<(), SimError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return Ok(());
+    }
+    let cols: Vec<&str> = trimmed.split('\t').collect();
+    if cols.len() <= col {
+        return Err(SimError::InvalidInput(format!(
+            "invalid VCF line: {trimmed}"
+        )));
+    }
+    if matches!(cols[6], "PASS" | ".") {
+        out.extend(parse_vcf_record(&cols, col));
+    }
+    Ok(())
 }
 
 /// The variants sample column `col` carries in one VCF record.
@@ -482,106 +665,5 @@ pub fn parse_gtf_cds(raw: &str) -> BTreeMap<String, (usize, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gencode_tags_set_isoform_weights() {
-        let row = |tx: &str, extra: &str| {
-            format!(
-                "c\tsrc\texon\t1\t10\t.\t+\t.\tgene_id \"G\"; transcript_id \"{tx}\"; {extra}\n"
-            )
-        };
-        let gtf = [
-            row(
-                "CANON",
-                "gene_type \"protein_coding\"; tag \"Ensembl_canonical\";",
-            ),
-            row(
-                "RI",
-                "gene_type \"protein_coding\"; transcript_type \"retained_intron\";",
-            ),
-            row("PLAIN", ""),
-            row("SNO", "gene_type \"snoRNA\"; tag \"Ensembl_canonical\";"),
-        ]
-        .concat();
-        let w: Vec<f64> = parse_gtf_str(&gtf)
-            .expect("parse")
-            .iter()
-            .map(|t| t.baseline_psi)
-            .collect();
-        assert_eq!(w, vec![10.0, 0.3, 1.0, 0.01]);
-    }
-
-    #[test]
-    fn gtf_cds_spans_cover_all_cds_lines_of_a_transcript() {
-        let gtf = "c\ts\tCDS\t200\t300\t.\t+\t0\tgene_id \"G\"; transcript_id \"T\";\n\
-                   c\ts\tCDS\t50\t90\t.\t+\t0\tgene_id \"G\"; transcript_id \"T\";\n\
-                   c\ts\texon\t1\t400\t.\t+\t.\tgene_id \"G\"; transcript_id \"U\";\n";
-        assert_eq!(
-            parse_gtf_cds(gtf),
-            BTreeMap::from([(String::from("T"), (49, 300))])
-        );
-    }
-
-    #[test]
-    fn bnd_records_are_placed_in_variant_order() {
-        let var = |chrom: &str, pos_0b| PhasedVariant {
-            chrom: String::from(chrom),
-            pos_0b,
-            ref_bases: b"A".to_vec(),
-            alt_bases: b"G".to_vec(),
-            h1_alt: true,
-            h2_alt: false,
-            phase_set: 1,
-            event_id: None,
-        };
-        let end = |chrom: &str, strand, dna_0b| sim_core::Breakend {
-            gene_id: String::from("G"),
-            tx_id: String::from("T"),
-            chrom: String::from(chrom),
-            strand,
-            junction_0b: dna_0b,
-            dna_0b,
-            dna_ref: b'C',
-        };
-        let fusion = FusionTruth {
-            event_id: String::from("F"),
-            tx_id: String::from("T.F"),
-            class: sim_core::FusionClass::Translocation,
-            frame: sim_core::FusionFrame::Unknown,
-            haplotype: 2,
-            fraction: 0.5,
-            five: end("chr1", Strand::Plus, 1445),
-            three: end("chr2", Strand::Plus, 6045),
-            sequence: Vec::new(),
-            expected_molecules: 0.0,
-            molecules: (0, 0),
-            split_reads: 0,
-            spanning_pairs: 0,
-        };
-        let variants = [var("chr1", 100), var("chr1", 2000), var("chr2", 50)];
-        let dir = std::env::temp_dir().join("pulsar_sim_bnd_vcf");
-        std::fs::create_dir_all(&dir).expect("dir");
-        let path = dir.join("v.vcf");
-        write_vcf_file(&path, "S", &variants, std::slice::from_ref(&fusion)).expect("vcf");
-        let text = std::fs::read_to_string(&path).expect("read");
-        let body: Vec<(&str, &str)> = text
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(|l| {
-                let c: Vec<&str> = l.split('\t').collect();
-                (c[1], c[4])
-            })
-            .collect();
-        let want = [
-            ("101", "G"),
-            ("1446", "C[chr2:6046["),
-            ("2001", "G"),
-            ("51", "G"),
-            ("6046", "]chr1:1446]C"),
-        ];
-        assert_eq!(body, want);
-        assert!(text.contains("SVTYPE=BND;MATEID=F_3;EVENT=F\tGT:PS\t0|1:1446"));
-    }
-}
+#[path = "parsers_tests.rs"]
+mod tests;
