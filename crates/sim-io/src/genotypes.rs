@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use sim_core::{CohortDesign, CohortGenotypes, CohortPlan, PhasedVariant, Qtl, QtlKind, SimError};
+use sim_core::{
+    CohortDesign, CohortGenotypes, CohortPlan, PhasedVariant, Qtl, QtlKind, SimError,
+    winners_curse_z,
+};
 
 use crate::parsers::{parse_vcf_column, parse_vcf_record, read_text_file};
 
@@ -32,7 +35,9 @@ fn variant_key(id: &str) -> Option<(String, usize, String, String)> {
 }
 
 /// Parse a QTL table: header line, then `kind gene_id variant_id effect tx_id` (`tx_id` `.` for eQTLs).
-pub fn parse_qtl_tsv(raw: &str) -> Result<Vec<Qtl>, SimError> {
+/// With `winners_curse`, eQTL rows also need `z` and `z_threshold` (selection `|z| >= z_threshold`) and
+/// their effect is scaled by `winners_curse_z(z, z_threshold) / z`.
+pub fn parse_qtl_tsv(raw: &str, winners_curse: bool) -> Result<Vec<Qtl>, SimError> {
     let bad = |m: String| SimError::InvalidInput(format!("qtl_tsv: {m}"));
     let mut out = Vec::new();
     for line in raw.lines().skip(1).filter(|l| !l.trim().is_empty()) {
@@ -45,9 +50,13 @@ pub fn parse_qtl_tsv(raw: &str) -> Result<Vec<Qtl>, SimError> {
             "sqtl" => QtlKind::Sqtl,
             k => return Err(bad(format!("kind must be eqtl or sqtl, got '{k}'"))),
         };
-        let effect: f64 = effect
+        let mut effect: f64 = effect
             .parse()
             .map_err(|_| bad(format!("bad effect '{effect}'")))?;
+        if winners_curse && kind == QtlKind::Eqtl {
+            effect *=
+                shrink_factor(&c).ok_or_else(|| bad(format!("need z, z_threshold: '{line}'")))?;
+        }
         let tx_id = (tx != ".").then(|| tx.to_owned());
         let ok = effect.is_finite()
             && variant_key(var).is_some()
@@ -71,6 +80,14 @@ pub fn parse_qtl_tsv(raw: &str) -> Result<Vec<Qtl>, SimError> {
     Ok(out)
 }
 
+/// `winners_curse_z(z, c) / z` from columns 6-7 (`z`, `z_threshold`); `None` when missing or invalid.
+fn shrink_factor(c: &[&str]) -> Option<f64> {
+    let z: f64 = c.get(5)?.trim().parse().ok()?;
+    let thr: f64 = c.get(6)?.trim().parse().ok()?;
+    (z.is_finite() && z != 0.0 && thr.is_finite() && thr >= 0.0)
+        .then(|| winners_curse_z(z, thr) / z)
+}
+
 /// QTL genotypes of every cohort sample (`None` without `genotype_vcf`). QTLs whose lead variant is
 /// not in the VCF are dropped (absent is not the same as homozygous reference).
 pub fn load_cohort_genotypes(design: &CohortDesign) -> Result<Option<CohortGenotypes>, SimError> {
@@ -78,7 +95,7 @@ pub fn load_cohort_genotypes(design: &CohortDesign) -> Result<Option<CohortGenot
         return Ok(None);
     };
     let mut qtls = match &design.qtl_tsv {
-        Some(p) => parse_qtl_tsv(&read_text_file(p)?)?,
+        Some(p) => parse_qtl_tsv(&read_text_file(p)?, design.eqtl_winners_curse)?,
         None => Vec::new(),
     };
     let raw = read_text_file(vcf)?;
