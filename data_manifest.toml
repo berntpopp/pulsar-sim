@@ -410,6 +410,10 @@ bytes = 569169920
 license = "GTEx Portal open access (dbGaP phs000424 public tier)"
 citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
 
+# H21 (scripts/cluster/h21_prep.py): reuses gtex_v8_eqtl_single_tissue (LCL eGenes: slope, slope_se,
+# pval_nominal_threshold for eqtl_winners_curse) and Geuvadis ERP001942 (first 6M pairs of 80 further runs, streamed,
+# not kept); presets/technical_geuvadis_lcl.tsv is derived from those 80 runs.
+
 # H17 gene fusions (results/H17_fusions.md); files on bih-hpc under $SCR/fusion/dl.
 
 [[datasets]]
