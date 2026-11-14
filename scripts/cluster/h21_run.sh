@@ -12,6 +12,7 @@
 #   sbatch --array=1-80 -c 16 --mem 48G -t 4:00:00 h21_run.sh real fit|eval
 #   sbatch --array=1-5 -c 16 --mem 64G -t 4:00:00 h21_run.sh pilot
 #   sbatch --array=1-80 -c 2 --mem 8G h21_run.sh qc real_fit|real_eval|aln_B|aln_C      (pilot runs its own QC)
+#   sbatch --array=1-80 -c 2 --mem 8G h21_run.sh dups real_eval|aln_B|aln_C   (reported, not gated)
 #   sbatch -c 2 --mem 8G h21_run.sh fit
 #   sbatch -p medium -t 24:00:00 -c 32 --mem 96G h21_run.sh sim B|C
 #   sbatch --array=1-80 -c 16 --mem 48G -t 4:00:00 h21_run.sh align B|C
@@ -67,7 +68,7 @@ case ${1:?step} in
     [[ -s $a.genes.tsv ]] && exit 0
     for m in 1 2; do
       url=$(cut -f$((3 + m)) <<<"$row")
-      (curl -fsS --retry 5 "$url" || true) | (zcat 2>/dev/null || true) | head -n 24000000 | gzip -1 >"$a.R$m.fq.gz"
+      (curl -fsS --retry 5 --retry-connrefused --retry-delay 30 "$url" || true) | (zcat 2>/dev/null || true) | head -n 24000000 | gzip -1 >"$a.R$m.fq.gz"
     done
     [[ $(zcat "$a.R1.fq.gz" | wc -l) == 24000000 && $(zcat "$a.R2.fq.gz" | wc -l) == 24000000 ]] || { echo "short $n" >&2; exit 3; }
     cut -f1 <<<"$row" >"$a.run"
@@ -85,6 +86,9 @@ case ${1:?step} in
   qc)
     d=${2:?dir} && n=$(ind "$d") && mkdir -p "qc_${d#*_}"
     "$PY" -I code/h21_qc.py "$d/$n.bam" prep "$SAMTOOLS" "qc_${d#*_}/$n.json" ;;
+  dups) # reported only (added after pre-registration): positional duplicate-set sizes
+    d=${2:?dir} && n=$(ind "$d") && mkdir -p "dups_${d#*_}"
+    "$PY" -I code/h21_dups.py "$d/$n.bam" "dups_${d#*_}/$n.json" ;;
   fit)
     "$PY" -I code/h21_fit.py "$C" technical.tsv fit.json ;;
   sim)

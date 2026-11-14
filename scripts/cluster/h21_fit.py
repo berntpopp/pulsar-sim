@@ -37,7 +37,7 @@ def main(a):
     par = pd.DataFrame([pd.read_csv(p / "technical.tsv", sep="\t").iloc[0] for p in pilots])
     qc = pd.DataFrame([json.loads((p / "qc.json").read_text()) for p in pilots])
     mol = [pd.read_csv(p / "out/cohort/samples.tsv", sep="\t").realised_molecules[0] for p in pilots]
-    ids = (root / "fit_ids.txt").read_text().split()
+    ids = (root / "prep/fit_ids.txt").read_text().split()
     real = pd.DataFrame([json.loads((root / "qc_fit" / f"{i}.json").read_text()) for i in ids], index=ids)
     tab = pd.DataFrame({"fit_sample": ids})
     for col, metric in MAP.items():
