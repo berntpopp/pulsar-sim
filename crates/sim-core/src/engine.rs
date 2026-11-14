@@ -1,6 +1,6 @@
 //! Single streaming simulation engine: plan once, emit molecules in ordered parallel chunks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -103,12 +103,14 @@ impl RunPlan {
     /// Fork a plan with `specs` (a sample's private `[[event]]`s) applied on top of this plan's
     /// events. The chromosome sequences are *moved* into the fork (no genome copy) and must be
     /// returned with [`RunPlan::rejoin`]; transcripts untouched by the private events and their
-    /// causal variants reuse their prepared entries. Call [`RunPlan::set_expression`] before
-    /// streaming the fork.
+    /// causal variants reuse their prepared entries. `genotype` (a cohort sample's own phased
+    /// variants) replaces the plan's germline variants: editing sites on them are dropped and every
+    /// transcript is re-prepared. Call [`RunPlan::set_expression`] before streaming the fork.
     pub fn fork_with_events(
         &mut self,
         cfg: &SimConfig,
         specs: &[EventSpec],
+        genotype: Option<Vec<PhasedVariant>>,
     ) -> Result<Self, SimError> {
         let mut reference = ReferenceData {
             chroms: std::mem::take(&mut self.reference.chroms),
@@ -125,24 +127,24 @@ impl RunPlan {
                 return Err(e);
             }
         };
-        let variants = merge_causal_variants(self.variants.clone(), &private.causal);
-        let hit = |chrom: &str, pos: usize| {
-            private
-                .causal
-                .iter()
-                .any(|c| c.chrom == chrom && c.pos_0b == pos)
-        };
-        let editing_sites: Vec<RnaEditingSite> = self
-            .editing_sites
-            .iter()
-            .filter(|e| !hit(&e.chrom, e.pos_0b))
-            .cloned()
-            .collect();
+        let regenotyped = genotype.is_some();
+        let (variants, editing_sites) = self.fork_sites(genotype, &private.causal);
         let site_index = SiteIndex::new(&variants, &editing_sites);
         let mut ase_truth = self.ase_truth.clone();
         private.override_ase(&mut ase_truth);
         let sites = (&*variants, &*editing_sites, &site_index);
-        let mut prepared = self.reprepare(&reference, &private.causal, sites);
+        let prepared = if regenotyped {
+            prepare_transcripts(&reference, sites)
+        } else {
+            Ok(self.reprepare(&reference, &private.causal, sites))
+        };
+        let mut prepared = match prepared {
+            Ok(p) => p,
+            Err(e) => {
+                self.reference.chroms = reference.chroms;
+                return Err(e);
+            }
+        };
         let events = self.events.extended(private);
         for p in &mut prepared {
             p.dog_decay_len = events.dog_decay(&p.tx.tx_id);
@@ -159,6 +161,31 @@ impl RunPlan {
             site_index,
             chrom_idx: self.chrom_idx.clone(),
         })
+    }
+
+    /// A fork's variants (`genotype`, else this plan's, plus every causal variant) and the editing
+    /// sites not at a new variant (a private causal one, or any of `genotype`).
+    fn fork_sites(
+        &self,
+        genotype: Option<Vec<PhasedVariant>>,
+        causal: &[PhasedVariant],
+    ) -> (Vec<PhasedVariant>, Vec<RnaEditingSite>) {
+        let regenotyped = genotype.is_some();
+        let base = genotype.map_or_else(
+            || self.variants.clone(),
+            |g| merge_causal_variants(g, &self.events.causal),
+        );
+        let variants = merge_causal_variants(base, causal);
+        let new = if regenotyped { &variants } else { causal };
+        let blocked: HashSet<(&str, usize)> =
+            new.iter().map(|v| (v.chrom.as_str(), v.pos_0b)).collect();
+        let editing_sites = self
+            .editing_sites
+            .iter()
+            .filter(|e| !blocked.contains(&(e.chrom.as_str(), e.pos_0b)))
+            .cloned()
+            .collect();
+        (variants, editing_sites)
     }
 
     /// Take back the chromosome sequences lent to a [`RunPlan::fork_with_events`] fork.
