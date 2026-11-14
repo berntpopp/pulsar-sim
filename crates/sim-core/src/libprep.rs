@@ -45,8 +45,10 @@ pub struct LibPrep {
     /// Unique template molecules entering PCR (library complexity).
     pub pcr_library_size: f64,
     /// Concentration `c` of the per-molecule efficiency `Beta(c mu, c (1 - mu))` (`0` = one efficiency).
+    #[serde(skip_serializing_if = "is_zero")]
     pub pcr_efficiency_concentration: f64,
     /// SD of the per-sample log exponent on the read-start weights (`w^exp(sd z)`, `z` from the sample id).
+    #[serde(skip_serializing_if = "is_zero")]
     pub start_bias_sample_sd: f64,
     /// UMI length in bases (`0` = no UMIs).
     pub umi_len: usize,
@@ -54,6 +56,12 @@ pub struct LibPrep {
     pub umi_error_rate: f64,
     /// Read name suffix or FASTQ comment.
     pub umi_location: UmiLocation,
+}
+
+/// Keys added after H20 stay out of saved configs while unset (config sidecars unchanged).
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde skip_serializing_if signature")]
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// Candidate fragments drawn per molecule for importance resampling of start / GC bias.
