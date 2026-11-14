@@ -169,6 +169,11 @@ fn draw_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
     trace: &T,
 ) -> Fragment {
     let trace_len = trace.trace_len();
+    if let Some(k) = mol.hotspot {
+        let (start, len) = crate::loci::hotspot_fragment(cfg, &p_tx.tx.tx_id, trace_len, k);
+        let r1_sense = cfg.strandedness.read1_is_sense(rng, cfg.antisense_rate);
+        return (start, start + len, r1_sense);
+    }
     let frag_len = draw_frag_len(rng, cfg, trace_len);
     let start_max = trace_len.saturating_sub(frag_len);
     let frag_start = (start_max * usize::from(mol.rel_start_permille)).div_euclid(1000);

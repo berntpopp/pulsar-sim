@@ -56,6 +56,12 @@ pub struct LibPrep {
     pub umi_error_rate: f64,
     /// Read name suffix or FASTQ comment.
     pub umi_location: UmiLocation,
+    /// Contamination loci and fragment hot spots (`[[loci]]`, [`crate::loci`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loci: Vec<crate::loci::Locus>,
+    /// Log SD of the per-sample factor on every locus share.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub loci_share_sdlog: f64,
 }
 
 /// Keys added after H20 stay out of saved configs while unset (config sidecars unchanged).
@@ -131,9 +137,10 @@ impl LibPrep {
         if !(0.0..=1.0).contains(&self.umi_error_rate) || self.umi_len > 64 {
             return bad("umi_error_rate must be in [0, 1] and umi_len <= 64");
         }
-        let sr_only = self.umi_len > 0 || self.biases_fragments();
+        crate::loci::validate(&self.loci, self.loci_share_sdlog).or_else(|m| bad(&m))?;
+        let sr_only = self.umi_len > 0 || self.biases_fragments() || !self.loci.is_empty();
         if sr_only && cfg.read_mode != ReadMode::Sr {
-            return bad("UMIs and fragment biases need --mode sr");
+            return bad("UMIs, fragment biases and loci need --mode sr");
         }
         Ok(())
     }
@@ -440,7 +447,7 @@ fn gc_weight(curve: &[f64], frag: &[TxBase]) -> f64 {
 }
 
 /// Per-sample exponent `exp(sd z)` (`1` when `sd` is 0); `z` from `(seed, stage, sample_id)`.
-fn sample_exponent(cfg: &SimConfig, stage: &str, sd: f64) -> f64 {
+pub(crate) fn sample_exponent(cfg: &SimConfig, stage: &str, sd: f64) -> f64 {
     if sd <= 0.0 {
         return 1.0;
     }

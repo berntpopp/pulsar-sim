@@ -34,6 +34,8 @@ pub struct SampledMolecule {
     pub chimera_partner_tx_idx: Option<usize>,
     /// Shared 5' start position quantile in permille (`0..=1000`) for PCR duplicate & multi-platform reuse.
     pub rel_start_permille: u16,
+    /// Locus hot-spot fragment (`[[loci]]` `theta`; `None` = drawn as usual).
+    pub hotspot: Option<u32>,
 }
 
 /// Compute GC fraction in `[0.0, 1.0]` for a transcript trace.
@@ -126,6 +128,7 @@ fn draw_biological(
         is_chimera,
         chimera_partner_tx_idx,
         rel_start_permille,
+        hotspot: None,
     }
 }
 

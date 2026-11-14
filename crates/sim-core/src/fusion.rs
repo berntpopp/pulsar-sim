@@ -4,9 +4,12 @@
 //! sequenced on a virtual sense-strand contig (head then tail, each in transcript orientation);
 //! [`crate::fusion_lift`] lifts every read back to verified per-locus truth records.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::config::SimError;
+use crate::config::{SimConfig, SimError};
+use crate::engine::{RunPlan, RunTally};
 use crate::event_apply::{base_row, derived_tx};
 use crate::event_ops::{bad, genomic_to_spliced, psi_mass, resolve_tx, tx_order};
 use crate::events::{EventOutcome, EventSpec};
@@ -598,4 +601,32 @@ fn add_fusion(
     reference.transcripts.push(tx);
     out.truth.push(row);
     Ok(())
+}
+/// Fusion truth rows with observed molecules, junction support and expected molecules.
+pub(crate) fn finalize_fusions(
+    cfg: &SimConfig,
+    plan: &RunPlan,
+    tally: &RunTally,
+) -> Vec<FusionTruth> {
+    let get = |m: &HashMap<String, (usize, usize)>, k: &str| m.get(k).copied().unwrap_or_default();
+    plan.events
+        .fusions
+        .iter()
+        .map(|m| {
+            let tx = m.truth.tx_id.as_str();
+            let (split_reads, spanning_pairs) = get(&tally.fusion_support, tx);
+            let expected_molecules = plan
+                .prepared
+                .iter()
+                .position(|p| p.tx.tx_id == tx)
+                .map_or(0.0, |i| plan.expected_molecules(cfg, i));
+            FusionTruth {
+                molecules: get(&tally.tx_hap, tx),
+                split_reads,
+                spanning_pairs,
+                expected_molecules,
+                ..m.truth.clone()
+            }
+        })
+        .collect()
 }

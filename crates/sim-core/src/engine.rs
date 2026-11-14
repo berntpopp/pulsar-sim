@@ -26,6 +26,7 @@ use crate::haplotype::{
 };
 use crate::libprep::PcrFamilies;
 use crate::library::{sequence_molecule, sequence_short};
+use crate::loci::LociPlan;
 use crate::math::usize_to_f64;
 use crate::molecules::{SampledMolecule, build_dog_window, build_pre_mrna_window, sample_molecule};
 use crate::read_gen::{MoleculeResult, PreparedTx, SimRunOutput, prepare_one, prepare_transcripts};
@@ -55,6 +56,7 @@ pub struct RunPlan {
     pub(crate) cdf: Vec<f64>,
     pub(crate) site_index: SiteIndex,
     chrom_idx: HashMap<String, usize>,
+    pub(crate) loci: LociPlan,
 }
 
 impl RunPlan {
@@ -98,6 +100,7 @@ impl RunPlan {
             p.hap_prob_h1 = hp;
         }
         self.cdf = cdf;
+        self.loci.apply(cfg, &self.prepared, &mut self.cdf);
         self.events
             .set_expectations(&self.prepared, &self.cdf, &mut self.ase_truth);
     }
@@ -164,6 +167,7 @@ impl RunPlan {
             cdf: Vec::new(),
             site_index,
             chrom_idx: self.chrom_idx.clone(),
+            loci: self.loci.fork(),
         })
     }
 
@@ -292,6 +296,7 @@ pub fn plan_run(
         cdf: Vec::new(),
         site_index,
         chrom_idx,
+        loci: LociPlan::new(cfg),
     };
     plan.set_expression(cfg, &expr);
     Ok(plan)
@@ -306,12 +311,12 @@ pub struct RunTally {
     pub alignments: usize,
     editing: Vec<(usize, usize)>,
     gene_hap: HashMap<String, (usize, usize)>,
-    tx_hap: HashMap<String, (usize, usize)>,
+    pub(crate) tx_hap: HashMap<String, (usize, usize)>,
     junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
     /// Junctions seen in splicing-noise molecules -> `(gene_id, tx_id, strand)`.
     noise_jx: HashMap<(String, usize, usize), (String, String, crate::genome::Strand)>,
     /// Fusion transcript -> `(split reads, spanning pairs)`.
-    fusion_support: HashMap<String, (usize, usize)>,
+    pub(crate) fusion_support: HashMap<String, (usize, usize)>,
 }
 
 impl RunTally {
@@ -446,6 +451,7 @@ fn simulate_molecule(
         } else {
             moved = SampledMolecule {
                 rel_start_permille: rng.gen_range(0..=1000),
+                hotspot: None,
                 ..mol.clone()
             };
             &moved
@@ -464,7 +470,7 @@ fn simulate_molecule_once(
     mol: &SampledMolecule,
     rng: &mut ChaCha8Rng,
 ) -> Result<MoleculeResult, SimError> {
-    let base_ptx = &plan.prepared[mol.tx_idx.min(plan.prepared.len() - 1)];
+    let base_ptx = plan.ptx(mol.tx_idx);
     let partner = mol
         .chimera_partner_tx_idx
         .and_then(|i| plan.prepared.get(i))
@@ -482,7 +488,7 @@ fn simulate_molecule_once(
     let active = if let Some(decay_len) = base_ptx.dog_decay_len {
         pre_ptx = build_dog_window(cfg, base_ptx, mol, decay_len);
         &pre_ptx
-    } else if mol.is_pre_mrna {
+    } else if mol.is_pre_mrna && mol.hotspot.is_none() {
         pre_ptx = build_pre_mrna_window(cfg, base_ptx, mol, chrom_seq.len());
         &pre_ptx
     } else if let Some(noisy) = noisy_tx(
@@ -562,7 +568,7 @@ where
                 simulate_molecule(
                     cfg,
                     plan,
-                    &sample_molecule(cfg, &plan.cdf, &plan.prepared, idx),
+                    &plan.with_hotspot(cfg, sample_molecule(cfg, &plan.cdf, &plan.prepared, idx)),
                 )
             })
             .collect()
@@ -621,7 +627,7 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
     RunTruth {
         event_truth,
         dog_truth,
-        fusion_truth: finalize_fusions(cfg, plan, tally),
+        fusion_truth: crate::fusion::finalize_fusions(cfg, plan, tally),
         editing_sites,
         ase_truth,
         asj_truth: asj_rows,
@@ -629,30 +635,6 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
         // Outliers are a cohort concept: rows live in `cohort/truth_*_outliers.tsv`, never per sample.
         outlier_truth: Vec::new(),
     }
-}
-
-fn finalize_fusions(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> Vec<FusionTruth> {
-    let get = |m: &HashMap<String, (usize, usize)>, k: &str| m.get(k).copied().unwrap_or_default();
-    plan.events
-        .fusions
-        .iter()
-        .map(|m| {
-            let tx = m.truth.tx_id.as_str();
-            let (split_reads, spanning_pairs) = get(&tally.fusion_support, tx);
-            let expected_molecules = plan
-                .prepared
-                .iter()
-                .position(|p| p.tx.tx_id == tx)
-                .map_or(0.0, |i| plan.expected_molecules(cfg, i));
-            FusionTruth {
-                molecules: get(&tally.tx_hap, tx),
-                split_reads,
-                spanning_pairs,
-                expected_molecules,
-                ..m.truth.clone()
-            }
-        })
-        .collect()
 }
 
 /// Execute a complete simulation run in memory (small runs, tests, scoring fixtures).
