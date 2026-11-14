@@ -39,6 +39,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 | H20 | opt-in library prep (`[libprep]`) fitted on 4 Geuvadis runs vs 4 held-out: GC curve r 0.975 (default 0.18), duplicate fraction and library size within the real spread, start composition 3.2x closer but above the floor on 3/4, duplicate-set tail too light (3/5 gates) | [H20](results/H20_library_prep.md) |
 | H20b | per-molecule Beta PCR efficiency for the duplicate-set tail: shape improves (JSD 0.039 -> 0.033) but stays 3x the floor; the real tail sits at rRNA / chrM / IG / ACTB / EEF1A1 loci, not in PCR skew (2/4 gates) | [H20b](results/H20b_dup_tail.md) |
+| H22 | `[[loci]]` rRNA / chrM contamination + Dirichlet-process fragment hot spots, cohort `exact_library_size`, junction-tail diagnosis vs held-out Geuvadis: sets >= 5 7x closer (0.0025 -> 0.018, real 0.032) and set-size JSD 3x lower, library size matched (KS 0.83 -> 0.21); the 8,309-call sample was an H21 calibration artefact (fixed); the train-mean rDNA share overshoots held-out runs and inflates rRNA / intronic / junction calls (1/5 gates) | [H22](results/H22_rrna_loci.md) |
 
 ### Defaults
 
@@ -174,7 +175,9 @@ coordinate, strand-agnostic, as an aligner sees them (SQANTI-SIM's FSM / NIC / N
 
 Opt-in `sr` library artefacts, as a `[libprep]` table in `--config` or bare keys in `--libprep <file>`
 (`simulate` and `cohort`). Unset keys change no output byte (H20 gate 1). `presets/libprep_geuvadis.toml` is
-fitted on four Geuvadis TruSeq 2x75 libraries (`results/H20_library_prep.md`).
+fitted on four Geuvadis TruSeq 2x75 libraries (`results/H20_library_prep.md`); since H22 it also holds GRCh38
+`[[loci]]` (a share locus must exist on the reference) whose rDNA share (5.8 %, a train mean) is above most
+held-out libraries (`results/H22_rrna_loci.md`).
 
 ```toml
 start_bias_r1 = [[0.47, 1.63, 1.28, 0.66], ...]  # per read position: A, C, G, T weight (random-hexamer priming)
@@ -189,6 +192,13 @@ start_bias_sample_sd = 0.049                     # per-sample exponent on the st
 umi_len = 8                                      # UMIs: 0 = off
 umi_error_rate = 0.001                           # per-base UMI substitution rate per read
 umi_location = "name"                            # "name" (qname_UMI) | "comment" (FASTQ `RX:Z:UMI`)
+loci_share_sdlog = 0.0                           # per-sample factor exp(sd z) on every locus share
+[[loci]]                                         # repeatable; `[[libprep.loci]]` inside --config
+chrom = "chr21"                                  # 0-based half-open [start, end)
+start = 8_205_000
+end = 8_213_000
+share = 0.01                                     # library share of unspliced genomic fragments (residual rRNA)
+theta = 5000.0                                   # Dirichlet-process concentration of the locus' fragments; 0 = uniform
 ```
 
 - **Start / GC bias:** each fragment is chosen among 32 candidate (start, length) draws with probability
@@ -199,6 +209,12 @@ umi_location = "name"                            # "name" (qname_UMI) | "comment
   (BAM flag `0x400` on all but the first; families never exceed 1024 reads). A duplicate copies its original's
   molecule, fragment and strand and has its own sequencing errors (also with the older `pcr_dup_rate`, which
   before this release gave duplicates `frag_len_mean` instead of the original's length).
+- **Loci (H22):** `share` adds unspliced genomic fragments of the locus (truth `event_kind` `contamination`,
+  gene id `locus_<chrom>_<start>_<end>`; read on `+`); every other molecule keeps `1 - sum share`. With `theta`,
+  the fragments of molecules in the locus (its own and those of overlapping transcripts) are draws from a
+  Dirichlet process (stick-breaking hot spots seeded per transcript): `n` molecules hold
+  `theta ln(1 + n / theta)` distinct fragments (Ewens / Antoniak), so positional duplicate sets appear at highly
+  covered loci without PCR. `theta` is split among a locus' transcripts by expected molecules.
 - **UMIs:** one random UMI per family, read with independent errors; `truth_umi.tsv`
   (`qname family umi_true umi_read`, `family` = the original's read name).
 
@@ -215,6 +231,7 @@ pulsar-sim cohort --samples 12 --cases 6 --design cohort.toml --out-dir out/coho
 # cohort.toml (all keys optional; defaults shown = GTEx v8 LCL fit, results/H12_expression_model.md)
 depth = 1000000.0            # mean library size (molecules); s_i ~ LogNormal(ln depth, depth_sdlog)
 depth_sdlog = 0.262
+exact_library_size = false   # true: rescale each sample's expected molecules to s_i (effects change composition only)
 batches = 1                  # round-robin; gamma_gb ~ N(0, batch_sd^2) when > 1
 batch_sd = 0.0               # batch effects are absorbed by the latent factors
 latent_factors = 20          # h_i ~ N(0, I_q), W_gk ~ N(0, (latent_sd * latent_decay^(k-1))^2)
