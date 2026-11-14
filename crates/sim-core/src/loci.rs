@@ -19,9 +19,9 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::config::{SimConfig, derive_rng_seed};
+use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::engine::RunPlan;
-use crate::genome::{Exon, SpliceEventKind, Strand, Transcript};
+use crate::genome::{Exon, ReferenceData, SpliceEventKind, Strand, Transcript};
 use crate::library::draw_frag_len;
 use crate::molecules::SampledMolecule;
 use crate::read_gen::PreparedTx;
@@ -77,21 +77,31 @@ pub struct LociPlan {
 }
 
 impl LociPlan {
-    /// One unspliced pseudo-transcript per locus with a share.
-    #[must_use]
-    pub fn new(cfg: &SimConfig) -> Self {
-        let ptx = cfg
+    /// One unspliced pseudo-transcript per locus with a share; such a locus must start on a reference
+    /// sequence (a preset fitted on another genome fails here, not mid-run) and is clipped to its end.
+    pub fn new(cfg: &SimConfig, reference: &ReferenceData) -> Result<Self, SimError> {
+        let mut ptx = Vec::new();
+        for (i, l) in cfg
             .libprep
             .loci
             .iter()
             .enumerate()
             .filter(|(_, l)| l.share > 0.0)
-            .map(|(i, l)| (locus_tx(l), i))
-            .collect();
-        Self {
+        {
+            let len = reference.chrom_seq(&l.chrom).map_or(0, <[u8]>::len);
+            if l.start >= len {
+                return Err(SimError::InvalidInput(format!(
+                    "libprep locus {}:{}-{} is not on the reference",
+                    l.chrom, l.start, l.end
+                )));
+            }
+            let end = l.end.min(len); // 1-kb fitted windows may run past a contig end (chrM)
+            ptx.push((locus_tx(&Locus { end, ..l.clone() }), i));
+        }
+        Ok(Self {
             ptx,
             sticks: HashMap::new(),
-        }
+        })
     }
 
     /// Copy for a forked plan (hot spots are rebuilt by its `set_expression`).

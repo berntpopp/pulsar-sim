@@ -285,6 +285,7 @@ pub fn plan_run(
             .collect(),
         tx_scale,
     };
+    let loci = LociPlan::new(cfg, &reference)?;
     let mut plan = RunPlan {
         reference,
         variants,
@@ -296,7 +297,7 @@ pub fn plan_run(
         cdf: Vec::new(),
         site_index,
         chrom_idx,
-        loci: LociPlan::new(cfg),
+        loci,
     };
     plan.set_expression(cfg, &expr);
     Ok(plan)
