@@ -28,7 +28,8 @@ use sim_core::{
 };
 
 pub use cohort_io::{
-    load_cohort_design, parse_tpm_table, simulate_cohort_counts_only, simulate_cohort_to_dir,
+    load_cohort_design, load_cohort_technical, parse_tpm_table, simulate_cohort_counts_only,
+    simulate_cohort_to_dir,
 };
 pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
 pub use parsers::{

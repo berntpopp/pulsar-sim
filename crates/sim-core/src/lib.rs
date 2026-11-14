@@ -3,9 +3,11 @@
 pub mod aligner_annotation;
 pub mod cigar;
 pub mod cohort;
+mod cohort_fit;
 pub mod cohort_model;
 mod cohort_outliers;
 pub mod cohort_qtl;
+pub mod cohort_technical;
 #[cfg(test)]
 mod cohort_tests;
 pub mod config;
@@ -52,7 +54,8 @@ pub use cohort_model::{
     Residuals, SampleEvent, plan_cohort, plan_cohort_with_qtl,
 };
 pub use cohort_outliers::{SplicingOutlier, residual_sd_log2};
-pub use cohort_qtl::{CohortGenotypes, Qtl, QtlKind};
+pub use cohort_qtl::{CohortGenotypes, Qtl, QtlKind, winners_curse_z};
+pub use cohort_technical::{Composition, TECHNICAL_COLUMNS, Technical, TechnicalTable};
 pub use config::{
     DrnaChemistry, HifiQualityBins, ReadMode, ScenarioPreset, SimConfig, SimError, derive_rng_seed,
     hex_encode,

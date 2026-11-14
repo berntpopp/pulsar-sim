@@ -414,6 +414,9 @@ citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
 # Geuvadis ERP001942 runs above (first 6M pairs; train HG00285/ERR188083, HG00380/ERR188314, HG00180/ERR188146,
 # NA12399/ERR188350; held-out NA20758/ERR188276, HG00315/ERR188023, HG00123/ERR188035, NA19117/ERR188365),
 # copied to slurm-hpc $SCR/libprep/real.
+# H21 (scripts/cluster/h21_prep.py): reuses gtex_v8_eqtl_single_tissue (LCL eGenes: slope, slope_se,
+# pval_nominal_threshold for eqtl_winners_curse) and Geuvadis ERP001942 (first 6M pairs of 80 further runs, streamed,
+# not kept); presets/technical_geuvadis_lcl.tsv is derived from those 80 runs.
 
 # H17 gene fusions (results/H17_fusions.md); files on slurm-hpc under $SCR/fusion/dl.
 
