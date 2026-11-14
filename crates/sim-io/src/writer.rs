@@ -293,7 +293,7 @@ pub(crate) fn input_sha256(cfg: &SimConfig) -> Result<BTreeMap<String, String>, 
 }
 
 /// Start hashing the input files in background threads, so provenance does not wait for them
-/// later (hashing the `GRCh38` FASTA and GENCODE GTF takes ~20 s); [`input_sha256`] then reuses the digests.
+/// later (hashing the `GRCh38` FASTA and GENCODE GTF takes ~20 s); provenance then reuses the digests.
 pub fn prehash_inputs(cfg: &SimConfig) {
     for path in input_paths(cfg).into_iter().filter_map(|(_, p)| p.cloned()) {
         std::thread::spawn(move || file_sha256(&path));
