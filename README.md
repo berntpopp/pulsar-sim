@@ -37,6 +37,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
 | H20 | opt-in library prep (`[libprep]`) fitted on 4 Geuvadis runs vs 4 held-out: GC curve r 0.975 (default 0.18), duplicate fraction and library size within the real spread, start composition 3.2x closer but above the floor on 3/4, duplicate-set tail too light (3/5 gates) | [H20](results/H20_library_prep.md) |
+| H20b | per-molecule Beta PCR efficiency for the duplicate-set tail: shape improves (JSD 0.039 -> 0.033) but stays 3x the floor; the real tail sits at rRNA / chrM / IG / ACTB / EEF1A1 loci, not in PCR skew (2/4 gates) | [H20b](results/H20b_dup_tail.md) |
 
 ### Defaults
 
@@ -180,8 +181,10 @@ start_bias_r2 = [...]                             # same for R2 (paired-end)
 frag_gc_curve = [1.0, ..., 0.66]                 # fragment-GC weight at GC 0, 1/n, ..., 1 (alpine-style)
 frag_gc_sample_sd = 0.0                          # per-sample exponent a = exp(sd z) on the curve (cohorts vary)
 pcr_cycles = 15                                  # branching-process PCR: 0 = off
-pcr_efficiency = 0.9                             # per-cycle copy probability
-pcr_library_size = 26700000                      # unique molecules entering PCR (library complexity)
+pcr_efficiency = 0.5                             # mean per-cycle copy probability
+pcr_library_size = 62870000                      # unique molecules entering PCR (library complexity)
+pcr_efficiency_concentration = 20.0              # per-molecule efficiency ~ Beta(c mu, c (1 - mu)); 0 = one efficiency
+start_bias_sample_sd = 0.049                     # per-sample exponent on the start weights (bias strength varies)
 umi_len = 8                                      # UMIs: 0 = off
 umi_error_rate = 0.001                           # per-base UMI substitution rate per read
 umi_location = "name"                            # "name" (qname_UMI) | "comment" (FASTQ `RX:Z:UMI`)
