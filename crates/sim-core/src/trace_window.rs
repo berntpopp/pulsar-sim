@@ -4,6 +4,7 @@
 //! [`LazyTrace`] gives the trace length and any sub-range, equal to slicing
 //! [`build_haplotype_transcript`](crate::haplotype::build_haplotype_transcript).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::genome::Transcript;
@@ -22,6 +23,32 @@ impl Seg<'_> {
             Seg::Ref(a, b) => b - a,
             Seg::Alt(v) => v.alt_bases.len(),
         }
+    }
+}
+
+/// A haplotype trace a short read windows into: a full trace slice, or a [`LazyTrace`].
+pub(crate) trait TraceView {
+    /// Total trace length.
+    fn trace_len(&self) -> usize;
+    /// Bases `[range]` of the trace.
+    fn bases(&self, range: Range<usize>) -> Cow<'_, [TxBase]>;
+}
+
+impl TraceView for [TxBase] {
+    fn trace_len(&self) -> usize {
+        self.len()
+    }
+    fn bases(&self, range: Range<usize>) -> Cow<'_, [TxBase]> {
+        Cow::Borrowed(&self[range])
+    }
+}
+
+impl TraceView for LazyTrace<'_> {
+    fn trace_len(&self) -> usize {
+        self.len
+    }
+    fn bases(&self, range: Range<usize>) -> Cow<'_, [TxBase]> {
+        Cow::Owned(self.window(range))
     }
 }
 

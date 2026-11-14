@@ -55,6 +55,10 @@ pub fn render_sam_record(aln: &TruthAlignment, out: &mut String) {
         aln.tx_id,
         aln.gene_id
     );
+    if !aln.sa.is_empty() {
+        out.pop();
+        let _ = writeln!(out, "\tSA:Z:{}", aln.sa);
+    }
 }
 
 /// Format the complete SAM text header and alignment records into a `String`.
@@ -211,6 +215,7 @@ fn parse_sam_line(line: &str) -> Result<Option<TruthAlignment>, SimError> {
         tx_id,
         gene_id,
         replay_edits: Vec::new(),
+        sa: String::new(),
     }))
 }
 

@@ -1,9 +1,13 @@
 //! `sim-io` — Filesystem I/O for FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSVs, and provenance sidecars.
 
+mod aligner_gtf;
 pub mod bam;
+#[cfg(test)]
+mod cohort_geno_tests;
 pub mod cohort_io;
 #[cfg(test)]
 mod cohort_private_tests;
+pub mod genotypes;
 pub mod parsers;
 pub mod sam_bam;
 pub mod truth_events;
@@ -26,16 +30,17 @@ use sim_core::{
 pub use cohort_io::{
     load_cohort_design, parse_tpm_table, simulate_cohort_counts_only, simulate_cohort_to_dir,
 };
+pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file, write_fasta_file,
-    write_fastq_file, write_gtf_file, write_vcf_file,
+    parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file,
+    write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
     parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
     write_sam_file,
 };
-pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv};
+pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv, write_fusions};
 pub use writer::{RunWriter, prehash_inputs};
 
 /// Provenance sidecar manifest written to `<out>.prov.json`.
@@ -164,8 +169,8 @@ pub(crate) fn stream_sample_to_dir(
 ) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
     let (streamed, copied) = std::thread::scope(|s| {
         // The reference copy does not depend on the reads: write it while they stream.
-        let copy =
-            standalone.then(|| s.spawn(|| write_reference_files(&cfg.out_dir, &plan.reference)));
+        let copy = standalone
+            .then(|| s.spawn(|| write_reference_files(cfg, &cfg.out_dir, &plan.reference)));
         let streamed = RunWriter::create(cfg, &plan.reference).and_then(|mut writer| {
             let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
             Ok((tally, writer.finish()?))
@@ -184,32 +189,37 @@ pub(crate) fn stream_sample_to_dir(
     let truth = finalize_truth(cfg, plan, &tally);
     let de = standalone.then_some(plan.de_truth.as_slice());
     write_tables(cfg, &plan.variants, &truth, de)?;
+    aligner_gtf::write_junction_novelty(cfg, &plan.reference.transcripts, &truth.junction_truth)?;
     let manifest = write_sidecars(cfg, digests, tally.alignments)?;
     Ok((manifest, tally, truth.event_truth))
 }
 
 /// Write reference, annotation, and all non-read truth tables for a run.
 pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), SimError> {
-    write_reference_files(&cfg.out_dir, &run.reference)?;
+    write_reference_files(cfg, &cfg.out_dir, &run.reference)?;
     let truth = RunTruth {
         event_truth: run.event_truth.clone(),
         dog_truth: run.dog_truth.clone(),
+        fusion_truth: run.fusion_truth.clone(),
         editing_sites: run.editing_sites.clone(),
         ase_truth: run.ase_truth.clone(),
         asj_truth: run.asj_truth.clone(),
         junction_truth: run.junction_truth.clone(),
         outlier_truth: run.outlier_truth.clone(),
     };
-    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))
+    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))?;
+    aligner_gtf::write_junction_novelty(cfg, &run.reference.transcripts, &truth.junction_truth)
 }
 
 pub(crate) fn write_reference_files(
+    cfg: &SimConfig,
     out_dir: &Path,
     reference: &ReferenceData,
 ) -> Result<(), SimError> {
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
     write_fasta_file(out_dir.join("reference.fa"), &reference.chroms)?;
-    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)
+    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)?;
+    aligner_gtf::write_aligner_annotation(cfg, out_dir, &reference.transcripts)
 }
 
 type TableJob<'a> = Box<dyn Fn() -> Result<(), SimError> + Send + Sync + 'a>;
@@ -224,8 +234,19 @@ fn write_tables(
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
     let p = |name: &str| out_dir.join(name);
     // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
-    let jobs: [TableJob<'_>; 9] = [
-        Box::new(|| write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants)),
+    let jobs: [TableJob<'_>; 10] = [
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants, fusions)
+        }),
+        Box::new(|| {
+            let fusions = &truth.fusion_truth;
+            if fusions.is_empty() {
+                Ok(())
+            } else {
+                write_fusions(out_dir, fusions)
+            }
+        }),
         Box::new(|| write_editing_tsv(&p("truth_editing.tsv"), &truth.editing_sites)),
         Box::new(|| write_ase_tsv(&p("truth_ase.tsv"), &truth.ase_truth)),
         Box::new(|| write_asj_tsv(&p("truth_asj.tsv"), &truth.asj_truth)),

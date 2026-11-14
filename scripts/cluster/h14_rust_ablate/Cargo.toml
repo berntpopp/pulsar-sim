@@ -1,0 +1,16 @@
+[package]
+name = "h14-rust-ablate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# PULSAR pulsar-core for types and stats only (the screen itself is vendored in src/screen.rs, from
+# integration/v0.19 e9d5372 = 4ce17be for this file). Cluster: $SCR/jcal/src/PULSAR-gh-vcf.
+pulsar-core = { path = "../PULSAR-gh-vcf/crates/pulsar-core" }
+rayon = "1.12"
+
+[profile.release]
+debug = false
+
+[workspace]

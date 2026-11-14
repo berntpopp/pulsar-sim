@@ -19,7 +19,13 @@ pub(crate) struct Tsv {
 
 impl Tsv {
     pub(crate) fn read(path: &Path) -> Result<Self, SimError> {
-        let raw = fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+        Ok(Self::parse(
+            &fs::read_to_string(path).map_err(|e| io_err(path, e))?,
+        ))
+    }
+
+    /// Header line first; later `#` lines are comments.
+    pub(crate) fn parse(raw: &str) -> Self {
         let mut lines = raw.lines().filter(|l| !l.is_empty() && !l.starts_with('#'));
         let head = lines.next().unwrap_or_default();
         let cols = head
@@ -34,7 +40,7 @@ impl Tsv {
                     .collect()
             })
             .collect();
-        Ok(Self { cols, rows })
+        Self { cols, rows }
     }
 
     pub(crate) fn col(&self, name: &str) -> Result<usize, SimError> {

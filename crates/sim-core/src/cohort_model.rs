@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::cohort_outliers::{
     SplicingOutlier, inject_expression_outliers, inject_tracers, plan_splicing_outliers,
 };
+use crate::cohort_qtl::CohortGenotypes;
 use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::events::{EventSpec, validate_specs};
 use crate::expression::{
@@ -103,6 +104,15 @@ pub struct CohortDesign {
     pub splicing_delta_min: f64,
     /// Maximum `|Delta Psi|`.
     pub splicing_delta_max: f64,
+    /// Multi-sample phased VCF: each sample gets the haplotypes of its `genotype_samples` entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub genotype_vcf: Option<std::path::PathBuf>,
+    /// Panel sample of each cohort sample, in sample order (`CTRL_01..`, then `CASE_01..`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub genotype_samples: Vec<String>,
+    /// cis-QTL table (`kind gene_id variant_id effect tx_id`) driven by the `genotype_vcf` genotypes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qtl_tsv: Option<std::path::PathBuf>,
     /// Proband-private events (`[[sample_event]]`), each applied to one sample only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sample_event: Vec<SampleEvent>,
@@ -163,6 +173,9 @@ impl Default for CohortDesign {
             splicing_outlier_freq: 1e-3,
             splicing_delta_min: 0.2,
             splicing_delta_max: 0.8,
+            genotype_vcf: None,
+            genotype_samples: Vec::new(),
+            qtl_tsv: None,
             sample_event: Vec::new(),
         }
     }
@@ -285,6 +298,14 @@ impl CohortDesign {
         {
             return bad("need 0 < splicing_delta_min <= splicing_delta_max <= 1");
         }
+        let geno = self.genotype_vcf.is_some();
+        if (geno && self.genotype_samples.len() != self.samples)
+            || (!geno && (self.qtl_tsv.is_some() || !self.genotype_samples.is_empty()))
+        {
+            return bad(
+                "genotype_vcf needs one genotype_samples entry per sample; qtl_tsv needs genotype_vcf",
+            );
+        }
         self.validate_sample_events()
     }
 
@@ -349,6 +370,8 @@ pub struct CohortSample {
     pub latent: Vec<f64>,
     /// Sex covariate (`delta_g` applies when `true`).
     pub is_female: bool,
+    /// eQTL genotype effects `gene -> (ln mean multiplier, H1 allelic ratio)` (empty without genotypes).
+    pub cis: BTreeMap<String, (f64, f64)>,
 }
 
 /// Per-gene cohort parameters (`truth_de.tsv`).
@@ -394,7 +417,8 @@ impl CohortGene {
             .map(|(w, h)| w * h)
             .sum::<f64>()
             .clamp(-MAX_LATENT_SHIFT, MAX_LATENT_SHIFT);
-        sample.library_size * self.q * (de + batch + latent).exp()
+        let cis = sample.cis.get(&self.gene_id).map_or(0.0, |c| c.0);
+        sample.library_size * self.q * (de + batch + latent + cis).exp()
     }
 }
 
@@ -413,6 +437,8 @@ pub struct CohortPlan {
     pub expression_outliers: Vec<ExpressionOutlier>,
     /// Injected splicing outliers.
     pub splicing_outliers: Vec<SplicingOutlier>,
+    /// Per-sample QTL genotypes (`genotype_vcf` cohorts).
+    pub genotypes: Option<CohortGenotypes>,
     base_tx_scale: HashMap<String, f64>,
 }
 
@@ -477,12 +503,30 @@ pub fn plan_cohort(
     reference: &ReferenceData,
     table: Option<&TpmTable>,
 ) -> Result<CohortPlan, SimError> {
+    plan_cohort_with_qtl(cfg, design, reference, table, None)
+}
+
+/// [`plan_cohort`] with per-sample QTL genotypes: eQTLs scale each sample's NB mean.
+pub fn plan_cohort_with_qtl(
+    cfg: &SimConfig,
+    design: &CohortDesign,
+    reference: &ReferenceData,
+    table: Option<&TpmTable>,
+    genotypes: Option<CohortGenotypes>,
+) -> Result<CohortPlan, SimError> {
     design.validate()?;
     design.validate_sample_events_against(&cfg.event)?;
     let (tpm, base_tx_scale) = baseline_expression(cfg, reference, table);
     let eff = gene_mean_effective_length(cfg, reference, &base_tx_scale);
     let genes = draw_genes(cfg, design, &tpm, &eff);
-    let samples = draw_samples(cfg, design);
+    let mut samples = draw_samples(cfg, design);
+    let genotypes = genotypes.map(|g| g.applicable(reference, &genes));
+    for (s, cis) in samples
+        .iter_mut()
+        .zip(genotypes.iter().flat_map(CohortGenotypes::eqtl_effects))
+    {
+        s.cis = cis;
+    }
     let mut lambda: Vec<Vec<f64>> = samples
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
@@ -499,6 +543,7 @@ pub fn plan_cohort(
         lambda,
         expression_outliers,
         splicing_outliers,
+        genotypes,
         base_tx_scale,
     })
 }
@@ -588,6 +633,7 @@ fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
                 library_size,
                 latent,
                 is_female,
+                cis: BTreeMap::new(),
             }
         })
         .collect()

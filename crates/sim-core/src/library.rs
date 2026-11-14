@@ -15,7 +15,7 @@ use crate::read_gen::{
     FastqRecord, MoleculeResult, PreparedTx, ReadArtifact, append_polya_soft_clip,
     build_pair_truth_row, make_aln_meta, mutate_slice_to_steps,
 };
-use crate::trace_window::LazyTrace;
+use crate::trace_window::TraceView;
 
 /// `TruSeq` R1 / R2 3' adapter sequences read when the insert is shorter than the read.
 const TRUSEQ_R1_ADAPTER: &[u8] = b"AGATCGGAAGAGCACACGTCTGAACTCCAGTCA";
@@ -61,7 +61,27 @@ impl Strandedness {
     }
 }
 
-pub(crate) fn sequence_long<R: Rng + ?Sized>(
+/// Sequence one sampled molecule's full haplotype trace on the configured platform.
+pub(crate) fn sequence_molecule<R: Rng + ?Sized>(
+    rng: &mut R,
+    cfg: &SimConfig,
+    p_tx: &PreparedTx,
+    chrom_seq: &[u8],
+    ctx: (
+        &SampledMolecule,
+        &[TxBase],
+        Option<&[TxBase]>,
+        &[RnaEditingSite],
+    ),
+) -> Result<MoleculeResult, SimError> {
+    if cfg.read_mode == ReadMode::Sr {
+        let (mol, trace, _, editing_sites) = ctx;
+        return sequence_short(rng, cfg, p_tx, chrom_seq, (mol, trace, editing_sites));
+    }
+    sequence_long(rng, cfg, p_tx, chrom_seq, ctx)
+}
+
+fn sequence_long<R: Rng + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
@@ -118,15 +138,15 @@ pub(crate) fn sequence_long<R: Rng + ?Sized>(
     })
 }
 
-pub(crate) fn sequence_short<R: Rng + ?Sized>(
+pub(crate) fn sequence_short<R: Rng + ?Sized, T: TraceView + ?Sized>(
     rng: &mut R,
     cfg: &SimConfig,
     p_tx: &PreparedTx,
     chrom_seq: &[u8],
-    ctx: (&SampledMolecule, &LazyTrace<'_>, &[RnaEditingSite]),
+    ctx: (&SampledMolecule, &T, &[RnaEditingSite]),
 ) -> Result<MoleculeResult, SimError> {
     let (mol, trace, editing_sites) = ctx;
-    let trace_len = trace.len;
+    let trace_len = trace.trace_len();
     let qname = format!("{}:R{:06}", cfg.sample_id, mol.mol_idx + 1);
     let rlen = cfg.read_len.min(trace_len.div_euclid(2).max(30));
     let frag_len = sample_fragment_len(rng, cfg, mol).clamp(MIN_INSERT.min(trace_len), trace_len);
@@ -144,8 +164,8 @@ pub(crate) fn sequence_short<R: Rng + ?Sized>(
         ReadArtifact::None
     };
     let mut ed_hits = Vec::new();
-    let window = trace.window(frag_start..frag_end);
-    let frag = (window.as_slice(), editing_sites);
+    let window = trace.bases(frag_start..frag_end);
+    let frag = (&*window, editing_sites);
     let mut read = |rev: bool, mate2: bool, hits: &mut Vec<(usize, bool)>| {
         sequence_mate(rng, cfg, frag, (ins, rlen, rev, mate2), hits)
     };
@@ -298,7 +318,7 @@ fn append_adapter_readthrough<R: Rng + ?Sized>(
     }
 }
 
-const fn complement(b: u8) -> u8 {
+pub(crate) const fn complement(b: u8) -> u8 {
     match b {
         b'A' => b'T',
         b'T' => b'A',

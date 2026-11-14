@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod cohort_score;
+mod fusion_score;
 mod junction_score;
 mod junction_set;
 mod perturb;
@@ -13,6 +14,7 @@ use junction_set::{eval_junctions, eval_read_junctions};
 pub use cohort_score::{
     CallFormat, CountAgreement, CountScore, OutlierScore, score_counts, score_outliers,
 };
+pub use fusion_score::{FusionRecall, FusionScore, score_fusions};
 pub use junction_score::{
     JunctionClassScore, JunctionCountScore, score_junction_counts, true_junction_counts,
 };
@@ -106,18 +108,31 @@ pub fn score_bundle(
 ) -> ScoreReport {
     let mapped_cand = build_mapped_lookup(cand_alns);
     let vars_by_chrom = build_vars_by_chrom(cand_vars.unwrap_or(&truth.variants));
+    // Per-read metrics use primary records; fusion reads also carry supplementary segments.
+    let primary: Vec<TruthAlignment>;
+    let per_read = if truth.alignments.iter().any(|a| a.flag & 0x800 != 0) {
+        primary = truth
+            .alignments
+            .iter()
+            .filter(|a| a.flag & 0x900 == 0)
+            .cloned()
+            .collect();
+        &primary
+    } else {
+        &truth.alignments
+    };
     let (mapping_precision, mapping_recall, mapping_f1, base_cigar_accuracy, edit_diff) =
-        eval_mapping_and_cigar(&truth.alignments, &mapped_cand);
+        eval_mapping_and_cigar(per_read, &mapped_cand);
     let (exact_junc_f1, tolerant_junc_f1) = eval_junctions(&truth.alignments, cand_alns);
     let (read_junction_recall_0bp, read_junction_precision_0bp) =
-        eval_read_junctions(&truth.alignments, &mapped_cand);
+        eval_read_junctions(per_read, &mapped_cand);
     let (snp_f1, indel_f1) = cand_vars
         .map(|cv| eval_variants(&truth.variants, cv))
         .unzip();
-    let cigar_indel_recall = cigar_indel_recall(&truth.alignments, &mapped_cand);
+    let cigar_indel_recall = cigar_indel_recall(per_read, &mapped_cand);
     let editing_fpr = cand_vars.map(|cv| eval_editing_fpr(&truth.editing_sites, cv));
     let (mec_switch_error, phase_block_n50) =
-        eval_phasing(&truth.alignments, cand_alns, &mapped_cand, &vars_by_chrom);
+        eval_phasing(per_read, cand_alns, &mapped_cand, &vars_by_chrom);
     let (ase_spearman_r, asj_f1) = eval_ase_and_asj(truth, cand_alns, &vars_by_chrom);
 
     ScoreReport {
