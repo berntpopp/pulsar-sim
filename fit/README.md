@@ -16,5 +16,5 @@ To re-fit parameters from an arbitrary empirical BAM/FASTQ dataset (e.g., Geuvad
    - **Homopolymer contraction/expansion:** Conditional indel length distribution stratified by reference run length $k \in \{4, 5, \dots, 10\}$.
 3. Write the resulting parameters into a `sim.toml` file and verify realism gates via:
    ```bash
-   cargo run --release -- realism --out-json results/raw/SIM_realism.json --out-md results/realism.md
+   cargo run --release -- realism --mode <mode> --real-bam <real.bam> --fasta <ref.fa.gz> --sim-dir <sim_out>
    ```

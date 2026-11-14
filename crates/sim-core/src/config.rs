@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::events::{EventSpec, validate_specs};
+use crate::libprep::LibPrep;
+use crate::library::Strandedness;
+
 /// Errors arising during configuration validation, simulation, or scoring.
 #[derive(Debug, Error)]
 pub enum SimError {
@@ -31,6 +35,10 @@ pub enum SimError {
         /// Detailed invariant failure message.
         detail: String,
     },
+    /// A sampled read has no reference-anchored base (e.g. it lies wholly inside a haplotype
+    /// insertion); the engine redraws such molecules instead of aborting.
+    #[error("read {0} has no reference-mapped bases")]
+    UnanchoredRead(String),
 }
 
 /// Supported sequencing read simulation modes.
@@ -80,6 +88,72 @@ impl ReadMode {
             Self::Sr => "ILLUMINA",
             Self::OntCdna | Self::OntDrna => "ONT",
             Self::Hifi => "PACBIO",
+        }
+    }
+}
+
+/// Oxford Nanopore direct-RNA chemistry selecting the `ont-drna` error and quality model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum DrnaChemistry {
+    /// `SQK-RNA002` (R9.4.1 pore), fitted on `SG-NEx`.
+    Rna002,
+    /// `SQK-RNA004` (`RNA` pore), fitted on ONT open data `UHRR_HG002_2026.06` (Dorado HAC). Other
+    /// labs' basecaller setups differ from it by more than the simulator error (`H4b`).
+    #[default]
+    Rna004,
+}
+
+/// `PacBio` Revio quality binning regime (a run/software property, `H4b`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum HifiQualityBins {
+    /// Bins up to `Q40` (2 of 3 public Kinnex Revio runs; default by leave-one-out).
+    #[default]
+    RevioQ40,
+    /// Bins up to `Q50` (the HG002 Kinnex Revio run).
+    RevioQ50,
+}
+
+impl HifiQualityBins {
+    /// Parse `revio-q40` / `revio-q50`.
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "revio-q40" => Ok(Self::RevioQ40),
+            "revio-q50" => Ok(Self::RevioQ50),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown hifi_quality_bins '{other}', expected revio-q40|revio-q50"
+            ))),
+        }
+    }
+}
+
+impl DrnaChemistry {
+    /// Parse `rna002` / `rna004`.
+    pub fn parse_str(raw: &str) -> Result<Self, SimError> {
+        match raw.trim() {
+            "rna002" => Ok(Self::Rna002),
+            "rna004" => Ok(Self::Rna004),
+            other => Err(SimError::InvalidInput(format!(
+                "unknown drna_chemistry '{other}', expected rna002|rna004"
+            ))),
+        }
+    }
+}
+
+impl DrnaChemistry {
+    /// Per-aligned-base `[sub, ins, del]` event rates, deletion multiplier at homopolymer
+    /// length `>= 6`, and supplementary/primary (internal-adapter chimera) rate, minimap2-aligned.
+    const fn error_model(self) -> [f64; 5] {
+        match self {
+            // SG-NEx `K562_directRNA_replicate6.bam` (RNA002, chr22): deletion bases > mismatches
+            // > insertions; p_del 2.75x at hp >= 6; 2.6% supplementary/primary.
+            Self::Rna002 => [0.044, 0.019, 0.038, 2.75, 0.026],
+            // ONT open data `HG002_RNA004_PolyA_1` (Dorado HAC, minimap2 `-ax splice -uf -k14`,
+            // GRCh38, 25k fit-half reads): 0.72% sub (incl. ~0.05% HG002 germline), 0.31% ins,
+            // 0.74% del events; p_del at hp 1..>=6 = 0.55/0.62/0.88/1.43/2.23/4.26% (linear LSQ
+            // multiplier 5.7 on the hp-1 rate); 0.44% supplementary/primary.
+            Self::Rna004 => [0.0067, 0.0031, 0.0055, 5.7, 0.0044],
         }
     }
 }
@@ -165,6 +239,7 @@ impl ScenarioPreset {
 /// Complete deterministic configuration for a `pulsar-sim` run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
+#[allow(clippy::struct_excessive_bools, reason = "flat serde TOML schema")]
 pub struct SimConfig {
     /// Master deterministic PRNG seed.
     pub seed: u64,
@@ -178,8 +253,12 @@ pub struct SimConfig {
     pub scenario: Option<ScenarioPreset>,
     /// Total number of RNA molecules (fragments or long reads) to simulate.
     pub read_count: usize,
-    /// Read length in bases for short-read paired-end mode (`2 x read_len`).
+    /// Read length in bases for short-read mode (`2 x read_len` when `paired`).
     pub read_len: usize,
+    /// Paired-end (`true`) or single-end (`false`) short-read library.
+    pub paired: bool,
+    /// Library strand protocol (`reverse` = dUTP, `forward`, `unstranded`).
+    pub strandedness: Strandedness,
     /// Mean cDNA fragment length for paired-end short reads.
     pub frag_len_mean: f64,
     /// Standard deviation of cDNA fragment length for paired-end short reads.
@@ -190,8 +269,14 @@ pub struct SimConfig {
     pub gtf_path: Option<PathBuf>,
     /// Optional path to a phased VCF file.
     pub vcf_path: Option<PathBuf>,
+    /// Optional baseline abundance table (`gene_id`/`tx_id` + `TPM`; salmon `quant.sf`, RSEM).
+    pub expression_tsv: Option<PathBuf>,
     /// Output directory where FASTQ and ground-truth files are written.
     pub out_dir: PathBuf,
+    /// Write `R1.fq.gz`/`R2.fq.gz` (parallel BGZF) instead of plain `R1.fq`/`R2.fq`.
+    pub fastq_gz: bool,
+    /// Also write the uncompressed `truth.sam` next to `truth.bam`.
+    pub write_sam: bool,
     /// Whether to generate a built-in synthetic multi-gene genome and GTF.
     pub synthetic_genome: bool,
     /// Number of heterozygous SNPs to synthesize when no VCF is supplied.
@@ -226,10 +311,6 @@ pub struct SimConfig {
     pub apobec_ctou_rate: f64,
     /// Emit `U` instead of `T` in FASTQ sequences for direct RNA (`ont-drna`) when enabled.
     pub uracil_alphabet: bool,
-    /// Number of cohort samples to simulate for `FRASER 2.0`-style outlier tables.
-    pub cohort_samples: usize,
-    /// Number of outlier splice events injected across the cohort.
-    pub cohort_outlier_count: usize,
     /// Disable nonsense-mediated decay (`NMD`) degradation (e.g. cycloheximide mode).
     pub nmd_inhibition: bool,
     /// Number of genes regulated under parental imprinting / monoallelic expression.
@@ -238,14 +319,39 @@ pub struct SimConfig {
     pub de_gene_count: usize,
     /// Fraction of molecules originating from unspliced nascent pre-mRNA (`CAMPAREE`/`BEERS2`).
     pub pre_mrna_fraction: f64,
-    /// Fraction of molecules forming in-vitro cDNA ligation chimeras (`Badread`/`TKSM`).
+    /// Fraction of chimeric molecules: cDNA ligation chimeras (`ont-cdna`/`sr`), internal-adapter
+    /// read-through (`ont-drna`), or Kinnex/MAS-seq unsplit segments (`hifi`).
     pub chimera_rate: f64,
     /// Fraction of reads that are PCR duplicates of preceding fragments (`BEERS2`/`TKSM`).
     pub pcr_dup_rate: f64,
     /// Quadratic fragment/isoform GC survival curve strength around `GC = 0.50` (`Polyester`).
     pub gc_bias_strength: f64,
-    /// Number of latent rank-`q` sequencing-center batch confounders in cohort mode (`FRASER 2.0`).
-    pub cohort_batch_factors: usize,
+    /// Illumina `RTA3` (`NovaSeq`) 4-level quality binning (`Q2/Q12/Q23/Q37`) in `sr` mode.
+    pub quality_binning: bool,
+    /// 2-colour SBS chemistry (NovaSeq/NextSeq): adapter read-through ends in poly-G (no signal = G).
+    pub two_colour_chemistry: bool,
+    /// dUTP second-strand leakage: probability a `reverse`-stranded fragment reads sense.
+    pub antisense_rate: f64,
+    /// `ont-cdna` oligo-dT internal priming probability at A-rich transcript stretches.
+    pub internal_priming_rate: f64,
+    /// `hifi` Kinnex/MAS-seq truncated-array rate (segment loses its 3' end and poly(A)).
+    pub kinnex_truncation_rate: f64,
+    /// Splicing-noise scale (`splice_noise`): `1.0` = the platform rate fitted on real data, `0` = off.
+    pub splice_noise: f64,
+    /// `ont-drna` chemistry (`rna002` | `rna004`); selects error rates and the quality profile.
+    pub drna_chemistry: DrnaChemistry,
+    /// `hifi` Revio quality binning (`revio-q40` | `revio-q50`); selects the quality profile.
+    pub hifi_quality_bins: HifiQualityBins,
+    /// Spec-driven biological events (`[[event]]` tables), applied in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub event: Vec<EventSpec>,
+    /// Write `aligner.gtf` without event isoforms and with this fraction of multi-exon isoforms hidden.
+    pub aligner_gtf_hide_fraction: Option<f64>,
+    /// Opt-in library-prep artefacts (`[libprep]`): start / GC bias, PCR families, UMIs.
+    #[serde(skip_serializing_if = "LibPrep::is_off")]
+    pub libprep: LibPrep,
+    /// RNA degradation before poly(A) capture (`sr`): fragment-start density `exp(-k d)`, `d` kb from the 3' end.
+    pub degradation_per_kb: Option<f64>,
 }
 
 impl Default for SimConfig {
@@ -258,18 +364,25 @@ impl Default for SimConfig {
             scenario: None,
             read_count: 200,
             read_len: 150,
+            paired: true,
+            strandedness: Strandedness::Reverse,
             frag_len_mean: 320.0,
             frag_len_sd: 35.0,
             fasta_path: None,
             gtf_path: None,
             vcf_path: None,
+            expression_tsv: None,
             out_dir: PathBuf::from("sim_out"),
+            fastq_gz: false,
+            write_sam: true,
             synthetic_genome: true,
             synthetic_snp_count: 24,
             synthetic_indel_count: 8,
+            // `sr` substitutions follow the emitted quality; indels fitted on ERR188383 (STAR):
+            // 0 insertions and 10 deletions in 5.9e5 aligned bases.
             sub_rate: 0.002,
-            ins_rate: 0.0005,
-            del_rate: 0.0005,
+            ins_rate: 0.000_01,
+            del_rate: 0.000_02,
             homopolymer_indel_multiplier: 3.0,
             ase_skew_fraction: 0.30,
             exon_skip_count: 2,
@@ -278,11 +391,11 @@ impl Default for SimConfig {
             novel_canonical_count: 2,
             cryptic_pseudoexon_count: 2,
             intron_retention_count: 2,
-            adar_atoi_rate: 0.015,
-            apobec_ctou_rate: 0.005,
+            // Per exonic base; ~1e-4 matches thousands of detectable mRNA editing sites per
+            // sample (REDIportal-scale), not the old 1.5% of all exonic bases.
+            adar_atoi_rate: 2e-4,
+            apobec_ctou_rate: 2e-5,
             uracil_alphabet: false,
-            cohort_samples: 6,
-            cohort_outlier_count: 2,
             nmd_inhibition: false,
             monoallelic_gene_count: 1,
             de_gene_count: 2,
@@ -290,7 +403,18 @@ impl Default for SimConfig {
             chimera_rate: 0.0,
             pcr_dup_rate: 0.0,
             gc_bias_strength: 0.0,
-            cohort_batch_factors: 0,
+            quality_binning: false,
+            two_colour_chemistry: false,
+            antisense_rate: 0.01,
+            internal_priming_rate: 0.0,
+            kinnex_truncation_rate: 0.0,
+            splice_noise: 0.0,
+            drna_chemistry: DrnaChemistry::Rna004,
+            hifi_quality_bins: HifiQualityBins::RevioQ40,
+            event: Vec::new(),
+            aligner_gtf_hide_fraction: None,
+            libprep: LibPrep::default(),
+            degradation_per_kb: None,
         }
     }
 }
@@ -301,30 +425,94 @@ impl SimConfig {
     pub fn for_mode(mode: ReadMode) -> Self {
         let mut cfg = Self {
             read_mode: mode,
+            splice_noise: crate::splice_noise::DEFAULT_SPLICE_NOISE,
             ..Self::default()
+        };
+        cfg.strandedness = match mode {
+            ReadMode::Sr => Strandedness::Reverse,
+            ReadMode::OntCdna => Strandedness::Unstranded,
+            ReadMode::OntDrna | ReadMode::Hifi => Strandedness::Forward,
+        };
+        // Nascent pre-mRNA share fitted on the H13 training runs' intronic read share (Geuvadis 3.1%, SG-NEx
+        // cDNA 4.0%; `simbench_premrna_fit.sh`); RNA004 and HiFi fits were rejected on held-out runs.
+        cfg.pre_mrna_fraction = match mode {
+            ReadMode::Sr => 0.0472,
+            ReadMode::OntCdna => 0.0654,
+            ReadMode::OntDrna | ReadMode::Hifi => 0.0,
         };
         match mode {
             ReadMode::Sr => {}
+            // SG-NEx `K562_directcDNA_replicate4.bam` (minimap2, chr22): per aligned base 3.6% sub,
+            // 1.9% ins, 2.9% del events; p_del rises 3.9x from homopolymer length 1 to >= 6;
+            // 15.9% supplementary/primary (chimeras); 1.7% excess A-rich 3' ends (internal priming).
             ReadMode::OntCdna => {
-                cfg.sub_rate = 0.010;
-                cfg.ins_rate = 0.005;
-                cfg.del_rate = 0.007;
-                cfg.homopolymer_indel_multiplier = 3.5;
+                cfg.sub_rate = 0.034;
+                cfg.ins_rate = 0.016;
+                cfg.del_rate = 0.023;
+                cfg.homopolymer_indel_multiplier = 3.9;
+                cfg.chimera_rate = 0.159;
+                cfg.internal_priming_rate = 0.02;
             }
-            ReadMode::OntDrna => {
-                cfg.sub_rate = 0.012;
-                cfg.ins_rate = 0.006;
-                cfg.del_rate = 0.009;
-                cfg.homopolymer_indel_multiplier = 4.0;
-            }
+            ReadMode::OntDrna => cfg.set_drna_chemistry(DrnaChemistry::Rna004),
+            // PacBio Kinnex full-length RNA Revio FLNC (minimap2 `splice:hq`, GRCh38): HG002 0.106%
+            // mismatches of which ~0.06% are germline (`ponytail:` estimate, not VCF-masked).
+            // Indels are the equal-weight mean of 3 independent Revio runs (HG002, SCRI heart, UHRR;
+            // H4b leave-one-out beat the HG002-only fit): 0.066% ins, p_del at hp 1 = 0.0217%
+            // (curve in `read_gen::HIFI_HP_DEL`); HG002 alone deletes ~1.6x more. The linear
+            // multiplier (unused by the curve) stays 11.2; 2.1% supplementary/primary (HG002).
             ReadMode::Hifi => {
-                cfg.sub_rate = 0.001;
-                cfg.ins_rate = 0.0004;
-                cfg.del_rate = 0.0004;
-                cfg.homopolymer_indel_multiplier = 2.0;
+                cfg.sub_rate = 0.000_5;
+                cfg.ins_rate = 0.000_66;
+                cfg.del_rate = 0.000_217;
+                cfg.homopolymer_indel_multiplier = 11.2;
+                cfg.chimera_rate = 0.021;
             }
         }
         cfg
+    }
+
+    /// Select the `ont-drna` chemistry; in `ont-drna` mode also loads its fitted error rates.
+    pub const fn set_drna_chemistry(&mut self, chem: DrnaChemistry) {
+        self.drna_chemistry = chem;
+        if matches!(self.read_mode, ReadMode::OntDrna) {
+            let [sub, ins, del, hp, chimera] = chem.error_model();
+            self.sub_rate = sub;
+            self.ins_rate = ins;
+            self.del_rate = del;
+            self.homopolymer_indel_multiplier = hp;
+            self.chimera_rate = chimera;
+        }
+    }
+
+    /// Same biology and sample, re-targeted to `mode`'s platform error/length/strand defaults.
+    #[must_use]
+    pub fn with_platform(&self, mode: ReadMode) -> Self {
+        let mut p = Self::for_mode(mode);
+        p.set_drna_chemistry(self.drna_chemistry);
+        // Library artifact rates: a user override on the base config wins, else the platform's.
+        let base = Self::for_mode(self.read_mode);
+        let pick = |mine: f64, base_default: f64, platform: f64| {
+            if (mine - base_default).abs() < f64::EPSILON {
+                platform
+            } else {
+                mine
+            }
+        };
+        Self {
+            read_mode: mode,
+            strandedness: p.strandedness,
+            sub_rate: p.sub_rate,
+            ins_rate: p.ins_rate,
+            del_rate: p.del_rate,
+            homopolymer_indel_multiplier: p.homopolymer_indel_multiplier,
+            chimera_rate: pick(self.chimera_rate, base.chimera_rate, p.chimera_rate),
+            internal_priming_rate: pick(
+                self.internal_priming_rate,
+                base.internal_priming_rate,
+                p.internal_priming_rate,
+            ),
+            ..self.clone()
+        }
     }
 
     /// Construct a configuration for one of the 10 built-in adversarial presets.
@@ -336,6 +524,9 @@ impl SimConfig {
             | ScenarioPreset::LongNagnagRare => Self::for_mode(ReadMode::OntDrna),
             _ => Self::for_mode(ReadMode::Sr),
         };
+        // Adversarial presets are controlled cases: no background splicing noise or nascent RNA.
+        cfg.splice_noise = 0.0;
+        cfg.pre_mrna_fraction = 0.0;
         cfg.scenario = Some(preset);
         cfg.sample_id = format!("SIM_{}", preset.as_str().replace('-', "_"));
         apply_scenario_overrides(&mut cfg, preset);
@@ -354,6 +545,8 @@ impl SimConfig {
         let mut canonical = self.clone();
         canonical.threads = 1;
         canonical.out_dir = PathBuf::from("sim_out");
+        canonical.fastq_gz = false;
+        canonical.write_sam = true;
         toml::to_string_pretty(&canonical).map_err(|e| SimError::Serialization(e.to_string()))
     }
 
@@ -381,16 +574,12 @@ impl SimConfig {
 
     /// Validate numerical ranges in the configuration.
     pub fn validate(&self) -> Result<(), SimError> {
-        if self.threads == 0 || self.read_count == 0 || self.cohort_samples == 0 {
+        if self.threads == 0 || self.read_count == 0 || self.read_len < 30 {
             return Err(SimError::InvalidInput(String::from(
-                "threads, read_count, and cohort_samples must be >= 1",
+                "threads and read_count must be >= 1, read_len >= 30",
             )));
         }
-        if self.read_len < 30 {
-            return Err(SimError::InvalidInput(String::from(
-                "read_len must be >= 30",
-            )));
-        }
+        let hide = self.aligner_gtf_hide_fraction.unwrap_or(0.0);
         for (name, rate) in [
             ("sub_rate", self.sub_rate),
             ("ins_rate", self.ins_rate),
@@ -401,6 +590,10 @@ impl SimConfig {
             ("pre_mrna_fraction", self.pre_mrna_fraction),
             ("chimera_rate", self.chimera_rate),
             ("pcr_dup_rate", self.pcr_dup_rate),
+            ("antisense_rate", self.antisense_rate),
+            ("internal_priming_rate", self.internal_priming_rate),
+            ("kinnex_truncation_rate", self.kinnex_truncation_rate),
+            ("aligner_gtf_hide_fraction", hide),
         ] {
             if !(0.0..=1.0).contains(&rate) {
                 return Err(SimError::InvalidInput(format!(
@@ -408,12 +601,17 @@ impl SimConfig {
                 )));
             }
         }
-        if self.homopolymer_indel_multiplier < 0.0 || self.gc_bias_strength < 0.0 {
+        let k = self.degradation_per_kb.unwrap_or(0.0);
+        if self.homopolymer_indel_multiplier < 0.0
+            || self.gc_bias_strength < 0.0
+            || !(k.is_finite() && k >= 0.0)
+        {
             return Err(SimError::InvalidInput(String::from(
-                "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
+                "homopolymer_indel_multiplier, gc_bias_strength, degradation_per_kb must be >= 0.0",
             )));
         }
-        Ok(())
+        self.libprep.validate(self)?;
+        validate_specs(&self.event)
     }
 }
 
@@ -436,27 +634,19 @@ fn apply_scenario_overrides(cfg: &mut SimConfig, preset: ScenarioPreset) {
             cfg.micro_exon_count = 4;
             cfg.synthetic_indel_count = 14;
         }
-        ScenarioPreset::LongCassetteSkip => {
-            cfg.exon_skip_count = 4;
-        }
-        ScenarioPreset::LongNagnagRare => {
-            cfg.nagnag_count = 4;
-        }
+        ScenarioPreset::LongCassetteSkip => cfg.exon_skip_count = 4,
+        ScenarioPreset::LongNagnagRare => cfg.nagnag_count = 4,
         ScenarioPreset::AdarEditingStrand => {
             cfg.adar_atoi_rate = 0.045;
             cfg.apobec_ctou_rate = 0.015;
         }
-        ScenarioPreset::AseFdrNull => {
-            cfg.ase_skew_fraction = 0.0;
-        }
+        ScenarioPreset::AseFdrNull => cfg.ase_skew_fraction = 0.0,
         ScenarioPreset::MecHubPhase => {
             cfg.synthetic_snp_count = 48;
             cfg.synthetic_indel_count = 12;
         }
-        ScenarioPreset::CohortOutlier => {
-            cfg.cohort_samples = 8;
-            cfg.cohort_outlier_count = 3;
-        }
+        // Cohort outliers are injected by `pulsar-sim cohort` (`CohortDesign`), not per sample.
+        ScenarioPreset::CohortOutlier => {}
     }
 }
 

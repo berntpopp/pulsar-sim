@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use pulsar-sim, please cite it as below."
+title: "pulsar-sim: deterministic diploid RNA-seq read simulator and ground-truth scoring suite"
+type: software
+authors:
+  - family-names: Popp
+    given-names: Bernt
+version: 0.2.0
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/berntpopp/pulsar-sim"
+keywords:
+  - RNA-seq
+  - simulation
+  - long reads
+  - splicing
+  - benchmarking

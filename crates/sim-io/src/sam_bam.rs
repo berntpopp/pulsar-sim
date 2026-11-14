@@ -1,28 +1,23 @@
 //! SAM text and BGZF-compressed BAM (`BAM\x01`) readers and writers.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
-use flate2::Compression;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
+use flate2::read::MultiGzDecoder;
 use sim_core::{
     Chrom, CigarOp, ReadMode, SimError, Strand, TruthAlignment, format_cigar, parse_cigar,
 };
 
+use crate::bam::{BGZF_EOF, decode_bam, encode_bam_header, encode_bam_record, write_bgzf_blocks};
 use crate::io_err;
 
-/// Format the complete SAM text header and alignment records into a `String`.
+/// Format the SAM text header (`@HD`, `@SQ`, `@RG`, `@PG`).
 #[must_use]
-pub fn render_sam_string(
-    sample_id: &str,
-    mode: ReadMode,
-    chroms: &[Chrom],
-    alignments: &[TruthAlignment],
-) -> String {
-    let mut out = String::with_capacity(alignments.len() * 220 + 256);
+pub fn render_sam_header(sample_id: &str, mode: ReadMode, chroms: &[Chrom]) -> String {
+    let mut out = String::with_capacity(64 * chroms.len() + 256);
     out.push_str("@HD\tVN:1.6\tSO:unsorted\n");
     for c in chroms {
         let _ = writeln!(out, "@SQ\tSN:{}\tLN:{}", c.name, c.seq.len());
@@ -32,33 +27,52 @@ pub fn render_sam_string(
         "@RG\tID:{sample_id}\tSM:{sample_id}\tPL:{}",
         mode.sam_platform()
     );
-    out.push_str("@PG\tID:pulsar-sim\tPN:pulsar-sim\tVN:0.1.0\n");
+    out.push_str("@PG\tID:pulsar-sim\tPN:pulsar-sim\tVN:0.2.0\n");
+    out
+}
 
+/// Append one SAM text alignment line (with truth tags) to `out`.
+pub fn render_sam_record(aln: &TruthAlignment, out: &mut String) {
+    let pnext_1b = aln.pnext_0b.map_or(0, |p| p + 1);
+    let _ = writeln!(
+        out,
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tNM:i:{}\tXS:A:{}\tHP:i:{}\tPS:i:{}\tZT:Z:{}\tZG:Z:{}",
+        aln.qname,
+        aln.flag,
+        aln.chrom,
+        aln.pos_0b + 1,
+        aln.mapq,
+        format_cigar(&aln.cigar),
+        aln.rnext,
+        pnext_1b,
+        aln.tlen,
+        String::from_utf8_lossy(&aln.seq),
+        String::from_utf8_lossy(&aln.qual),
+        aln.nm,
+        aln.xs_strand.as_char(),
+        aln.hp,
+        aln.ps,
+        aln.tx_id,
+        aln.gene_id
+    );
+    if !aln.sa.is_empty() {
+        out.pop();
+        let _ = writeln!(out, "\tSA:Z:{}", aln.sa);
+    }
+}
+
+/// Format the complete SAM text header and alignment records into a `String`.
+#[must_use]
+pub fn render_sam_string(
+    sample_id: &str,
+    mode: ReadMode,
+    chroms: &[Chrom],
+    alignments: &[TruthAlignment],
+) -> String {
+    let mut out = render_sam_header(sample_id, mode, chroms);
+    out.reserve(alignments.len() * 220);
     for aln in alignments {
-        let pnext_1b = aln.pnext_0b.map_or(0, |p| p + 1);
-        let seq_str = String::from_utf8_lossy(&aln.seq);
-        let qual_str = String::from_utf8_lossy(&aln.qual);
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tNM:i:{}\tXS:A:{}\tHP:i:{}\tPS:i:{}\tZT:Z:{}\tZG:Z:{}",
-            aln.qname,
-            aln.flag,
-            aln.chrom,
-            aln.pos_0b + 1,
-            aln.mapq,
-            format_cigar(&aln.cigar),
-            aln.rnext,
-            pnext_1b,
-            aln.tlen,
-            seq_str,
-            qual_str,
-            aln.nm,
-            aln.xs_strand.as_char(),
-            aln.hp,
-            aln.ps,
-            aln.tx_id,
-            aln.gene_id
-        );
+        render_sam_record(aln, &mut out);
     }
     out
 }
@@ -75,7 +89,7 @@ pub fn write_sam_file(
     std::fs::write(path.as_ref(), text).map_err(|e| io_err(path, e))
 }
 
-/// Write a gzip/BGZF-compressed binary `BAM\x01` file containing the SAM payload.
+/// Write a spec-conformant BGZF-compressed BAM file.
 pub fn write_bam_file(
     path: impl AsRef<Path>,
     sample_id: &str,
@@ -83,17 +97,46 @@ pub fn write_bam_file(
     chroms: &[Chrom],
     alignments: &[TruthAlignment],
 ) -> Result<(), SimError> {
-    let sam_text = render_sam_string(sample_id, mode, chroms, alignments);
-    let file = File::create(path.as_ref()).map_err(|e| io_err(&path, e))?;
-    let mut gz = GzEncoder::new(file, Compression::default());
-    gz.write_all(b"BAM\x01").map_err(|e| io_err(&path, e))?;
-    let len_u32 = u32::try_from(sam_text.len()).unwrap_or(0);
-    gz.write_all(&len_u32.to_le_bytes())
-        .map_err(|e| io_err(&path, e))?;
-    gz.write_all(sam_text.as_bytes())
-        .map_err(|e| io_err(&path, e))?;
-    gz.finish().map_err(|e| io_err(&path, e))?;
-    Ok(())
+    let p = path.as_ref();
+    let ref_ids: HashMap<&str, i32> = chroms
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.name.as_str(), i32::try_from(i).unwrap_or(i32::MAX)))
+        .collect();
+    let mut data = encode_bam_header(&render_sam_header(sample_id, mode, chroms), chroms);
+    for aln in alignments {
+        encode_bam_record(aln, &ref_ids, &mut data)?;
+    }
+    let mut file = BufWriter::new(File::create(p).map_err(|e| io_err(p, e))?);
+    write_bgzf_blocks(&mut file, &data).map_err(|e| io_err(p, e))?;
+    file.write_all(&BGZF_EOF).map_err(|e| io_err(p, e))?;
+    file.flush().map_err(|e| io_err(p, e))
+}
+
+/// Stream the first `max_records` primary mapped records (`flag & 0x904 == 0`) of a SAM/BAM.
+pub fn read_primary_alignments(
+    path: impl AsRef<Path>,
+    max_records: usize,
+) -> Result<Vec<TruthAlignment>, SimError> {
+    let p = path.as_ref();
+    let primary = |a: &TruthAlignment| a.flag & 0x904 == 0;
+    if p.extension().is_some_and(|ext| ext == "bam") {
+        let file = File::open(p).map_err(|e| io_err(p, e))?;
+        let reader = BufReader::new(MultiGzDecoder::new(BufReader::new(file)));
+        return crate::bam::decode_bam_filtered(reader, max_records, primary);
+    }
+    let reader = BufReader::new(File::open(p).map_err(|e| io_err(p, e))?);
+    let mut out = Vec::new();
+    for line_res in reader.lines() {
+        if out.len() >= max_records {
+            break;
+        }
+        let line = line_res.map_err(|e| io_err(p, e))?;
+        if let Some(aln) = parse_sam_line(&line)?.filter(primary) {
+            out.push(aln);
+        }
+    }
+    Ok(out)
 }
 
 /// Read alignments from either a `.sam` text file or a `.bam` binary container.
@@ -101,17 +144,7 @@ pub fn read_sam_or_bam(path: impl AsRef<Path>) -> Result<Vec<TruthAlignment>, Si
     let p = path.as_ref();
     if p.extension().is_some_and(|ext| ext == "bam") {
         let file = File::open(p).map_err(|e| io_err(p, e))?;
-        let mut gz = GzDecoder::new(file);
-        let mut raw = Vec::new();
-        gz.read_to_end(&mut raw).map_err(|e| io_err(p, e))?;
-        if raw.len() >= 8 && &raw[0..4] == b"BAM\x01" {
-            let text_len = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
-            let end = (8 + text_len).min(raw.len());
-            let text = String::from_utf8_lossy(&raw[8..end]);
-            return parse_sam_str(&text);
-        }
-        let text = String::from_utf8_lossy(&raw);
-        return parse_sam_str(&text);
+        return decode_bam(BufReader::new(MultiGzDecoder::new(BufReader::new(file))));
     }
     let file = File::open(p).map_err(|e| io_err(p, e))?;
     let reader = BufReader::new(file);
@@ -182,6 +215,7 @@ fn parse_sam_line(line: &str) -> Result<Option<TruthAlignment>, SimError> {
         tx_id,
         gene_id,
         replay_edits: Vec::new(),
+        sa: String::new(),
     }))
 }
 

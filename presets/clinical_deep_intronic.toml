@@ -1,0 +1,20 @@
+# Clinical deep-intronic pseudoexon preset (GRCh38 + GENCODE v46), for `--events`.
+#
+# TIMMDC1 NM_016589.3:c.596+2146A>G = c.597-1340A>G (chr3:119515865 A>G, intron 5; ClinVar
+# VCV000429020; Kremer et al. 2017, Nat Commun 10.1038/ncomms15824). Coordinates checked against
+# Ensembl ENST00000494664 (exon 5 ends at 119513719 = c.596) and the GRCh38 sequence: the
+# pseudoexon 119515860-119515939 (80 bp, + strand) is flanked by reference `AG`/`GT` motifs, so
+# the variant (6th exonic base) strengthens a pre-existing cryptic exon rather than creating a
+# splice site. SpliceAI (public lookup, ENST00000494664.6): DS_AG 0.20 @ -5, DS_DG 0.07 @ +74.
+# Explicit `pos`/`alt` keeps these exact coordinates (no motif snapping).
+[[event]]
+id = "TIMMDC1_c596p2146AG"
+kind = "pseudoexon"
+gene = "ENSG00000113845"
+start = 119515860
+end = 119515939
+pos = 119515865
+alt = "G"
+haplotype = 1
+psi = 0.6
+nmd_escape = 0.3

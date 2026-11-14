@@ -1,0 +1,15 @@
+[package]
+name = "h14-rust-arm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# PULSAR fix/gh-vcf-splice-333-345 (4ce17be), checked out next to this crate (cluster: $SCR/jcal/src/).
+# Standalone (own [workspace]): not part of the pulsar-sim workspace.
+pulsar-core = { path = "../PULSAR-gh-vcf/crates/pulsar-core" }
+
+[profile.release]
+debug = false
+
+[workspace]
