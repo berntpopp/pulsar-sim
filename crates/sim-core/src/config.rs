@@ -346,6 +346,8 @@ pub struct SimConfig {
     pub event: Vec<EventSpec>,
     /// Write `aligner.gtf` without event isoforms and with this fraction of multi-exon isoforms hidden.
     pub aligner_gtf_hide_fraction: Option<f64>,
+    /// RNA degradation before poly(A) capture (`sr`): fragment-start density `exp(-k d)`, `d` kb from the 3' end.
+    pub degradation_per_kb: Option<f64>,
 }
 
 impl Default for SimConfig {
@@ -407,6 +409,7 @@ impl Default for SimConfig {
             hifi_quality_bins: HifiQualityBins::RevioQ40,
             event: Vec::new(),
             aligner_gtf_hide_fraction: None,
+            degradation_per_kb: None,
         }
     }
 }
@@ -566,14 +569,9 @@ impl SimConfig {
 
     /// Validate numerical ranges in the configuration.
     pub fn validate(&self) -> Result<(), SimError> {
-        if self.threads == 0 || self.read_count == 0 {
+        if self.threads == 0 || self.read_count == 0 || self.read_len < 30 {
             return Err(SimError::InvalidInput(String::from(
-                "threads and read_count must be >= 1",
-            )));
-        }
-        if self.read_len < 30 {
-            return Err(SimError::InvalidInput(String::from(
-                "read_len must be >= 30",
+                "threads and read_count must be >= 1, read_len >= 30",
             )));
         }
         let hide = self.aligner_gtf_hide_fraction.unwrap_or(0.0);
@@ -598,9 +596,13 @@ impl SimConfig {
                 )));
             }
         }
-        if self.homopolymer_indel_multiplier < 0.0 || self.gc_bias_strength < 0.0 {
+        let k = self.degradation_per_kb.unwrap_or(0.0);
+        if self.homopolymer_indel_multiplier < 0.0
+            || self.gc_bias_strength < 0.0
+            || !(k.is_finite() && k >= 0.0)
+        {
             return Err(SimError::InvalidInput(String::from(
-                "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
+                "homopolymer_indel_multiplier, gc_bias_strength, degradation_per_kb must be >= 0.0",
             )));
         }
         validate_specs(&self.event)
@@ -626,19 +628,13 @@ fn apply_scenario_overrides(cfg: &mut SimConfig, preset: ScenarioPreset) {
             cfg.micro_exon_count = 4;
             cfg.synthetic_indel_count = 14;
         }
-        ScenarioPreset::LongCassetteSkip => {
-            cfg.exon_skip_count = 4;
-        }
-        ScenarioPreset::LongNagnagRare => {
-            cfg.nagnag_count = 4;
-        }
+        ScenarioPreset::LongCassetteSkip => cfg.exon_skip_count = 4,
+        ScenarioPreset::LongNagnagRare => cfg.nagnag_count = 4,
         ScenarioPreset::AdarEditingStrand => {
             cfg.adar_atoi_rate = 0.045;
             cfg.apobec_ctou_rate = 0.015;
         }
-        ScenarioPreset::AseFdrNull => {
-            cfg.ase_skew_fraction = 0.0;
-        }
+        ScenarioPreset::AseFdrNull => cfg.ase_skew_fraction = 0.0,
         ScenarioPreset::MecHubPhase => {
             cfg.synthetic_snp_count = 48;
             cfg.synthetic_indel_count = 12;

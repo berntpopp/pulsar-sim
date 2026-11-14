@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cigar::ReadBaseStep;
 use crate::config::{ReadMode, SimConfig, derive_rng_seed};
-use crate::genome::{Exon, SpliceEventKind, Strand};
+use crate::genome::{Exon, SpliceEventKind, Strand, Transcript};
 use crate::haplotype::{Haplotype, TxBase};
 use crate::math::{f64_to_usize, usize_to_f64};
 use crate::read_gen::{FastqRecord, PreparedTx};
@@ -112,6 +112,12 @@ fn draw_biological(
     let is_pre_mrna = cfg.pre_mrna_fraction > 0.0 && rng.gen_bool(cfg.pre_mrna_fraction);
     let is_chimera = cfg.chimera_rate > 0.0 && rng.gen_bool(cfg.chimera_rate);
     let chimera_partner_tx_idx = is_chimera.then(|| draw_tx(&mut rng, cdf));
+    let rel_start_permille = match (cfg.degradation_per_kb, prepared.get(tx_idx)) {
+        (Some(k), Some(p)) if k > 0.0 && !is_pre_mrna && cfg.read_mode == ReadMode::Sr => {
+            degraded_start(rel_start_permille, k, &p.tx, cfg.frag_len_mean)
+        }
+        _ => rel_start_permille,
+    };
     SampledMolecule {
         mol_idx,
         tx_idx,
@@ -122,6 +128,22 @@ fn draw_biological(
         chimera_partner_tx_idx,
         rel_start_permille,
     }
+}
+
+/// Map a uniform fragment-start quantile to the degraded-RNA start density `exp(-k d)` (`d` = kb of
+/// the start-position span from the transcript 3' end; `cohort_technical`): inverse CDF of the truncated
+/// exponential, then flipped to the genomic-order trace (3' end = high index on `+`, low on `-`).
+pub(crate) fn degraded_start(u_permille: u16, per_kb: f64, tx: &Transcript, frag_mean: f64) -> u16 {
+    let len: usize = tx.exons.iter().map(|e| e.end_0b - e.start_0b).sum();
+    let a = per_kb * (usize_to_f64(len) - frag_mean).max(1.0) / 1000.0;
+    let u = f64::from(u_permille) / 1000.0;
+    let x = -(u * (-a).exp_m1()).ln_1p() / a;
+    let p = if tx.strand == Strand::Plus {
+        1.0 - x
+    } else {
+        x
+    };
+    u16::try_from(f64_to_usize((p.clamp(0.0, 1.0) * 1000.0).round())).unwrap_or(1000)
 }
 
 /// Unspliced window length: `4 x frag_len_mean` for short reads, `20 kb` for long reads.

@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use sim_core::{
-    CohortDesign, CohortPlan, EventTruth, RunPlan, RunTally, SimConfig, SimError, TpmTable,
-    residual_sd_log2,
+    CohortDesign, CohortPlan, EventTruth, RunPlan, RunTally, SimConfig, SimError, TechnicalTable,
+    TpmTable, residual_sd_log2,
 };
 
 use crate::genotypes::{parse_vcf_sample, truth_qtl_tsv};
@@ -19,6 +19,36 @@ use crate::{io_err, stream_sample_to_dir, write_reference_files};
 pub fn load_cohort_design(path: impl AsRef<Path>) -> Result<CohortDesign, SimError> {
     let raw = fs::read_to_string(path.as_ref()).map_err(|e| io_err(path, e))?;
     CohortDesign::parse_toml_str(&raw)
+}
+
+/// Load `technical_tsv` into `design.technical`; with `rrna_fraction`, also the `rRNA` /
+/// `rRNA_pseudogene` gene ids (GTF `gene_type`) of `gtf`.
+pub fn load_cohort_technical(
+    design: &mut CohortDesign,
+    gtf: Option<&Path>,
+) -> Result<(), SimError> {
+    let Some(p) = &design.technical_tsv else {
+        return Ok(());
+    };
+    let mut table = TechnicalTable::parse(&fs::read_to_string(p).map_err(|e| io_err(p, e))?)?;
+    if let (true, Some(g)) = (table.needs_rrna_genes(), gtf) {
+        let file = fs::File::open(g).map_err(|e| io_err(g, e))?;
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let line = line.map_err(|e| io_err(g, e))?;
+            let attrs = line.split('\t').nth(8).unwrap_or_default();
+            if attrs.contains("gene_type \"rRNA\"")
+                || attrs.contains("gene_type \"rRNA_pseudogene\"")
+            {
+                let id = attrs
+                    .split("gene_id \"")
+                    .nth(1)
+                    .and_then(|r| r.split('"').next());
+                table.rrna_genes.extend(id.map(String::from));
+            }
+        }
+    }
+    design.technical = table;
+    Ok(())
 }
 
 /// Parse an abundance table: first column = gene/transcript id, `TPM` column by header name
@@ -207,6 +237,12 @@ fn samples_tsv(cohort: &CohortPlan, real: &Realised) -> String {
     if !panel.is_empty() {
         out.push_str("\tgenotype_sample");
     }
+    let tech = !cohort.design.technical.rows.is_empty();
+    if tech {
+        out.push_str(
+            "\ttechnical_row\tpre_mrna_fraction\tdegradation_per_kb\tmt_share\trrna_share",
+        );
+    }
     out.push('\n');
     for (i, (s, m)) in cohort.samples.iter().zip(&real.molecules).enumerate() {
         let grp = if s.is_case { "case" } else { "control" };
@@ -221,6 +257,11 @@ fn samples_tsv(cohort: &CohortPlan, real: &Realised) -> String {
         }
         if let Some(p) = panel.get(i) {
             let _ = write!(out, "\t{p}");
+        }
+        if let (true, Some(t)) = (tech, s.technical) {
+            let v = |k: usize| t.values[k].map_or_else(|| String::from("."), |x| format!("{x:.6}"));
+            let (mt, rrna) = cohort.expected_composition(i);
+            let _ = write!(out, "\t{}\t{}\t{}\t{mt:.6}\t{rrna:.6}", t.row, v(0), v(1));
         }
         out.push('\n');
     }
