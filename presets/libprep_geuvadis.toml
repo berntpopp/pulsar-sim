@@ -37,6 +37,149 @@ start_bias_r2 = [
 frag_gc_curve = [1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 0.88899, 0.86984, 0.96829, 0.98766, 0.98363, 0.94394, 0.92268, 0.88088, 0.64082, 0.56752, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283]
 pcr_cycles = 15
 pcr_efficiency = 0.5
-pcr_library_size = 62870000
+pcr_library_size = 135780000
 pcr_efficiency_concentration = 20.0
 start_bias_sample_sd = 0.049
+# H22 (results/H22_rrna_loci.md): pcr_library_size 62870000 -> 135780000 by the pre-registered correction (check sim 602:
+# duplicate fraction 0.186 vs train 0.122; PCR 0.118 from the truth BAM). Loci (h22_loci.py fit; train runs only, top-20 bins ['chr21:82', 'chrM:0', 'chr6:735', 'chr7:55', 'chrX:129', 'chr1:6', 'chr12:65', 'chr9:1330', 'chr14:1058', 'chr15:447', 'chr6:332', 'chr9:193', 'chr2:888', 'chr19:494', 'chr12:561', 'chr1:1539', 'chr15:825', 'chr13:453', 'chr5:408', 'chr17:83']): contamination = rRNA-gene bins, excess over the baseline sim; theta from train (pairs, fragments), PCR fraction 0.1124 removed.
+loci_share_sdlog = 0.5334
+
+[[loci]]
+chrom = "chr21"
+start = 8209000
+end = 8219000
+share = 0.057721
+theta = 80852.03
+
+[[loci]]
+chrom = "chr21"
+start = 8254000
+end = 8256000
+share = 0.000188
+theta = 0.0
+
+[[loci]]
+chrom = "chr21"
+start = 8260000
+end = 8261000
+share = 0.0006941
+theta = 0.0
+
+[[loci]]
+chrom = "chrM"
+start = 0
+end = 17000
+share = 0.0348656
+theta = 306982.94
+
+[[loci]]
+chrom = "chr6"
+start = 73500000
+end = 73600000
+share = 0.0
+theta = 37213.17
+
+[[loci]]
+chrom = "chr7"
+start = 5500000
+end = 5600000
+share = 0.0
+theta = 42082.26
+
+[[loci]]
+chrom = "chrX"
+start = 12900000
+end = 13000000
+share = 0.0
+theta = 8680.08
+
+[[loci]]
+chrom = "chr1"
+start = 600000
+end = 700000
+share = 0.0
+theta = 18893.71
+
+[[loci]]
+chrom = "chr12"
+start = 6500000
+end = 6600000
+share = 0.0
+theta = 47688.62
+
+[[loci]]
+chrom = "chr9"
+start = 133000000
+end = 133100000
+share = 0.0
+theta = 17563.97
+
+[[loci]]
+chrom = "chr15"
+start = 44700000
+end = 44800000
+share = 0.0
+theta = 16910.28
+
+[[loci]]
+chrom = "chr6"
+start = 33200000
+end = 33300000
+share = 0.0
+theta = 11081.21
+
+[[loci]]
+chrom = "chr9"
+start = 19300000
+end = 19400000
+share = 0.0
+theta = 15656.27
+
+[[loci]]
+chrom = "chr19"
+start = 49400000
+end = 49500000
+share = 0.0
+theta = 32056.96
+
+[[loci]]
+chrom = "chr12"
+start = 56100000
+end = 56200000
+share = 0.0
+theta = 25063.2
+
+[[loci]]
+chrom = "chr1"
+start = 153900000
+end = 154000000
+share = 0.0
+theta = 9971.19
+
+[[loci]]
+chrom = "chr15"
+start = 82500000
+end = 82600000
+share = 0.0
+theta = 5278.13
+
+[[loci]]
+chrom = "chr13"
+start = 45300000
+end = 45400000
+share = 0.0
+theta = 20635.63
+
+[[loci]]
+chrom = "chr5"
+start = 40800000
+end = 40900000
+share = 0.0
+theta = 4503.76
+
+[[loci]]
+chrom = "chr17"
+start = 8300000
+end = 8400000
+share = 0.0
+theta = 7504.12
