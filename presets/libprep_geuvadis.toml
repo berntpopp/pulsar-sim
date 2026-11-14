@@ -2,7 +2,10 @@
 # Fitted on 4 Geuvadis individuals only (HG00285, HG00380, HG00180, NA12399; H16 PULSAR BAMs, first 6M pairs):
 # start weights and GC curve = train composition / curve, then 2 iterative-proportional-fitting steps (sim seeds
 # 201, 202); PCR cycles / efficiency are protocol values, library size interpolated from a 6M-pair grid (seed 301)
-# to the train duplicate fraction 0.122. Held-out evaluation: results/H20_library_prep.md.
+# to the train duplicate fraction 0.122. Held-out evaluation: results/H20_library_prep.md (preset at 4a3640e).
+# H20b (results/H20b_dup_tail.md): per-molecule Beta PCR efficiency (mean 0.5, concentration 20) and library
+# size from the offline tail fit on the same train runs (check sim seed 401: duplicate fraction 0.131 vs 0.122);
+# start_bias_sample_sd = SD of the fitted per-run start-bias exponents (train only).
 start_bias_r1 = [
     [0.42227, 1.72847, 1.32965, 0.57994],
     [0.74536, 0.90623, 1.04953, 1.31725],
@@ -33,5 +36,7 @@ start_bias_r2 = [
 ]
 frag_gc_curve = [1.00000, 1.00000, 1.00000, 1.00000, 1.00000, 0.88899, 0.86984, 0.96829, 0.98766, 0.98363, 0.94394, 0.92268, 0.88088, 0.64082, 0.56752, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283, 0.66283]
 pcr_cycles = 15
-pcr_efficiency = 0.9
-pcr_library_size = 26700000
+pcr_efficiency = 0.5
+pcr_library_size = 62870000
+pcr_efficiency_concentration = 20.0
+start_bias_sample_sd = 0.049
