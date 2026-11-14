@@ -127,6 +127,12 @@ fn bad_loci_are_rejected() {
         cfg.libprep.loci = loci;
         assert!(cfg.validate().is_err());
     }
+    let mut cfg = sr(10);
+    cfg.libprep.loci = vec![locus("chr21", (0, 10), 0.1, 0.0)];
+    assert!(
+        simulate_run(&cfg, None, None).is_err(),
+        "locus off the reference"
+    );
     let mut cfg = SimConfig::for_mode(ReadMode::Hifi);
     cfg.libprep.loci = vec![locus("chr1", (0, 10), 0.1, 0.0)];
     assert!(cfg.validate().is_err());
