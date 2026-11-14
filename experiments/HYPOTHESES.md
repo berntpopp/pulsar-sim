@@ -392,3 +392,4 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   5. Duplicates: on >= 3/4 held-out each, `dup_frac_abs` <= max(0.03, floor_j), `lib_size_log2` <= max(0.5, floor_j) and `set_size_jsd` <= max(0.01, floor_j).
 - **Reported, not gated:** `base` vs `libprep` per metric, TLEN median, simulation wall time.
 - **Verification (bih-hpc, `$SCR/libprep`):** `scripts/cluster/h20_run.sh` (`build | regions | real <id> | sim <label> <seed> <pairs> <toml|none> truth|align`), `h20_libprep.py fit | compare`; summary `results/H20_library_prep.md`.
+- **Result (2026-11-14):** 3/5 gates pass (1, 2, 4). Gate 3 fails (start composition 3.2x closer than `base` on 4/4, but within max(0.03, floor) on 1/4); gate 5 fails on the duplicate-set size shape (fraction and library size pass 4/4). Details: `results/H20_library_prep.md`.

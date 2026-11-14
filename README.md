@@ -36,6 +36,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H17 | gene fusions: Seraseq v4 panel on GRCh38 (15 / 16 on GENCODE exon boundaries); Arriba recall 0.95, CTAT-LR-Fusion (HiFi) 0.83 at >= 3 reads; K562 BCR-ABL1 split / discordant within 1.5x only with a quantile-matched insert model | [H17](results/H17_fusions.md) |
 | H18 | `aligner.gtf` with 10% of isoforms hidden: novel-junction recall by class (PULSAR / STAR / HISAT2) | [H18](results/H18_aligner_gtf.md) |
 | H19 | poison exon (SCN1A 20N): observed Ψ and gene-count drop match the model; PULSAR sees it | [H19](results/H19_poison_exon.md) |
+| H20 | opt-in library prep (`[libprep]`) fitted on 4 Geuvadis runs vs 4 held-out: GC curve r 0.975 (default 0.18), duplicate fraction and library size within the real spread, start composition 3.2x closer but above the floor on 3/4, duplicate-set tail too light (3/5 gates) | [H20](results/H20_library_prep.md) |
 
 ### Defaults
 
@@ -166,6 +167,36 @@ cohort writes one `cohort/aligner.gtf`). Truth: `truth_hidden_transcripts.tsv`
 (`junction_id novelty`, one row per `truth_junctions.tsv` row): `annotated` (intron in `aligner.gtf`),
 `novel_in_catalog` (both splice sites are sites of `aligner.gtf` introns), `novel_not_in_catalog`; matched by
 coordinate, strand-agnostic, as an aligner sees them (SQANTI-SIM's FSM / NIC / NNC idea, reimplemented).
+
+## Library prep (`[libprep]`)
+
+Opt-in `sr` library artefacts, as a `[libprep]` table in `--config` or bare keys in `--libprep <file>`
+(`simulate` and `cohort`). Unset keys change no output byte (H20 gate 1). `presets/libprep_geuvadis.toml` is
+fitted on four Geuvadis TruSeq 2x75 libraries (`results/H20_library_prep.md`).
+
+```toml
+start_bias_r1 = [[0.47, 1.63, 1.28, 0.66], ...]  # per read position: A, C, G, T weight (random-hexamer priming)
+start_bias_r2 = [...]                             # same for R2 (paired-end)
+frag_gc_curve = [1.0, ..., 0.66]                 # fragment-GC weight at GC 0, 1/n, ..., 1 (alpine-style)
+frag_gc_sample_sd = 0.0                          # per-sample exponent a = exp(sd z) on the curve (cohorts vary)
+pcr_cycles = 15                                  # branching-process PCR: 0 = off
+pcr_efficiency = 0.9                             # per-cycle copy probability
+pcr_library_size = 26700000                      # unique molecules entering PCR (library complexity)
+umi_len = 8                                      # UMIs: 0 = off
+umi_error_rate = 0.001                           # per-base UMI substitution rate per read
+umi_location = "name"                            # "name" (qname_UMI) | "comment" (FASTQ `RX:Z:UMI`)
+```
+
+- **Start / GC bias:** each fragment is chosen among 32 candidate (start, length) draws with probability
+  proportional to R1-start x R2-start x GC weight (sampling-importance-resampling), so start composition and
+  fragment GC follow the fitted weights while expression is unchanged.
+- **PCR duplicates:** copy numbers after `pcr_cycles` Galton-Watson cycles, reads per molecule
+  Poisson(`N reads / (library_size E[N])`), conditioned on >= 1; a family is written as adjacent reads
+  (BAM flag `0x400` on all but the first; families never exceed 1024 reads). A duplicate copies its original's
+  molecule, fragment and strand and has its own sequencing errors (also with the older `pcr_dup_rate`, which
+  before this release gave duplicates `frag_len_mean` instead of the original's length).
+- **UMIs:** one random UMI per family, read with independent errors; `truth_umi.tsv`
+  (`qname family umi_true umi_read`, `family` = the original's read name).
 
 ## Expression & Cohorts
 

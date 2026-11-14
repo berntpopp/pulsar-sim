@@ -5,6 +5,7 @@
     h20_libprep.py stats <bam> <regions.fa> > s.json      one pass over primary mapped records
     h20_libprep.py compare <a.json> <b.json>              distances (a = sim or real, b = real)
     h20_libprep.py fit <cur.toml|-> <out.toml> --real r.json... [--sim s.json...] [--pcr C E L]
+    h20_libprep.py table <stats dir> <train.txt> <test.txt> [arm ...]   markdown gate table (default arms base libprep)
     h20_libprep.py selftest
 
 stats:
@@ -273,6 +274,44 @@ def parse_toml(text):
         return out
 
 
+METRICS = [("start_maxabs", 0.03, "<="), ("gc_rms_log2", 0.15, "<="), ("dup_frac_abs", 0.03, "<="),
+           ("lib_size_log2", 0.5, "<="), ("set_size_jsd", 0.01, "<=")]
+
+
+def table(sdir, train_f, test_f, arms):
+    load = lambda n: json.load(open(f"{sdir}/{n}.json"))  # noqa: E731
+    train, test = open(train_f).read().split(), open(test_f).read().split()
+    reps = {a: sorted(p[len(sdir) + 5:-5] for p in __import__("glob").glob(f"{sdir}/sim_{a}_*.json")) for a in arms}
+    real = {i: load(f"real_{i}") for i in train + test}
+    mean = lambda xs: sum(xs) / len(xs)  # noqa: E731
+    rows, out = [], {"arms": {}, "floor": {}}
+    for j in test:
+        out["floor"][j] = {m: mean([compare(real[k], real[j])[m] for k in train]) for m, _, _ in METRICS}
+        for a in arms:
+            ds = [compare(load(f"sim_{r}"), real[j]) for r in reps[a]]
+            out["arms"].setdefault(a, {})[j] = {m: mean([d[m] for d in ds]) for m, _, _ in METRICS}
+    print("| Metric | Held-out | " + " | ".join(arms) + " | Floor |\n|---|---|" + "---:|" * (len(arms) + 1))
+    for m, thr, _ in METRICS:
+        for j in test:
+            f = out["floor"][j][m]
+            cells = []
+            for a in arms:
+                v = out["arms"][a][j][m]
+                cells.append(f"{v:.3f}{' P' if v <= max(thr, f) else ''}")
+            print(f"| `{m}` | {j} | " + " | ".join(cells) + f" | {f:.3f} |")
+    curves = {a: [mean_curve([load(f"sim_{r}") for r in reps[a]])] for a in arms}
+    rc = mean_curve([real[j] for j in test])
+    out["gc_r_mean_curve"] = {}
+    for a in arms:
+        both = [(math.log2(x), math.log2(y)) for x, y in zip(curves[a][0], rc) if x and y]
+        out["gc_r_mean_curve"][a] = pearson([x for x, _ in both], [y for _, y in both])
+    out["curves"] = {"heldout_mean": rc, **{a: curves[a][0] for a in arms}}
+    out["reps"] = reps
+    print("\nPearson r (log2 mean curve vs mean held-out curve): " + ", ".join(
+        f"{a} {v:.3f}" if v is not None else f"{a} n/a" for a, v in out["gc_r_mean_curve"].items()))
+    json.dump(out, open(f"{sdir}/table.json", "w"), indent=1)
+
+
 def selftest():
     assert abs(lib_size(100, 99) - 4950) / 4950 < 0.02, lib_size(100, 99)
     assert curve_points([None] * 5 + [1.0] * 10 + [None] * 5)[0] == 1.0
@@ -300,6 +339,8 @@ def main(argv):
                 groups[key].append(x)
         load = lambda ps: [json.load(open(p)) for p in ps]  # noqa: E731
         fit(argv[2], argv[3], load(groups["--real"]), load(groups["--sim"]), groups["--pcr"])
+    elif cmd == "table":
+        table(argv[2], argv[3], argv[4], argv[5:] or ["base", "libprep"])
     elif cmd == "selftest":
         selftest()
     else:
