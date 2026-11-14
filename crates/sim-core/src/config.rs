@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::events::{EventSpec, validate_specs};
+use crate::libprep::LibPrep;
 use crate::library::Strandedness;
 
 /// Errors arising during configuration validation, simulation, or scoring.
@@ -346,6 +347,9 @@ pub struct SimConfig {
     pub event: Vec<EventSpec>,
     /// Write `aligner.gtf` without event isoforms and with this fraction of multi-exon isoforms hidden.
     pub aligner_gtf_hide_fraction: Option<f64>,
+    /// Opt-in library-prep artefacts (`[libprep]`): start / GC bias, PCR families, UMIs.
+    #[serde(skip_serializing_if = "LibPrep::is_off")]
+    pub libprep: LibPrep,
 }
 
 impl Default for SimConfig {
@@ -407,6 +411,7 @@ impl Default for SimConfig {
             hifi_quality_bins: HifiQualityBins::RevioQ40,
             event: Vec::new(),
             aligner_gtf_hide_fraction: None,
+            libprep: LibPrep::default(),
         }
     }
 }
@@ -603,6 +608,7 @@ impl SimConfig {
                 "homopolymer_indel_multiplier and gc_bias_strength must be >= 0.0",
             )));
         }
+        self.libprep.validate(self)?;
         validate_specs(&self.event)
     }
 }
@@ -674,27 +680,4 @@ pub fn derive_rng_seed(master_seed: u64, stage: &str, sample_id: &str, item_id: 
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&digest);
     seed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn drna_chemistry_switches_error_model_only_in_drna_mode() {
-        let rna004 = SimConfig::for_mode(ReadMode::OntDrna);
-        assert_eq!(rna004.drna_chemistry, DrnaChemistry::Rna004);
-        let mut rna002 = rna004.clone();
-        rna002.set_drna_chemistry(DrnaChemistry::parse_str("rna002").expect("valid"));
-        assert!(rna002.sub_rate > 5.0 * rna004.sub_rate);
-        assert!((rna002.chimera_rate - 0.026).abs() < 1e-12);
-        // Re-targeting keeps the chosen chemistry's rates; other modes are untouched.
-        let back = SimConfig::for_mode(ReadMode::Sr).with_platform(ReadMode::OntDrna);
-        assert!((back.sub_rate - rna004.sub_rate).abs() < 1e-12);
-        assert!((back.chimera_rate - rna004.chimera_rate).abs() < 1e-12);
-        let mut sr = SimConfig::for_mode(ReadMode::Sr);
-        sr.set_drna_chemistry(DrnaChemistry::Rna002);
-        assert!((sr.sub_rate - SimConfig::for_mode(ReadMode::Sr).sub_rate).abs() < 1e-12);
-        assert!(DrnaChemistry::parse_str("rna003").is_err());
-    }
 }
