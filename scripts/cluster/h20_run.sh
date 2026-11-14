@@ -29,7 +29,8 @@ case ${1:?step} in
     (cd src && cargo build --release --locked -p sim-cli --target-dir "$W/target") ;;
   regions)
     $PY regions "$D/gencode.v46.gtf" >regions.bed
-    awk '{printf "%s:%d-%d\n", $1, $2 + 1, $3}' regions.bed >regions.txt
+    # GENCODE names unplaced contigs differently from the analysis set: keep contigs the FASTA has.
+    awk 'NR == FNR {ok[$1] = 1; next} ok[$1] {printf "%s:%d-%d\n", $1, $2 + 1, $3}' "$D/GRCh38.fa.fai" regions.bed >regions.txt
     samtools faidx "$D/GRCh38.fa" -r regions.txt >regions.fa ;;
   real)
     $PY stats "real/${2:?individual}.bam" regions.fa >"stats/real_$2.json" ;;
