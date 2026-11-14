@@ -321,3 +321,4 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   sbatch scripts/cluster/h17_arriba.sh <sim_dir|real fastq pair> <out>
   pulsar-sim score-fusions --truth <sim>/truth_fusions.tsv --calls <caller.tsv> --tolerance 10
   ```
+- **Result (2026-11-14):** gates 1-3 pass; gate 4 passes only with a quantile-matched insert model (the first, moment-matched estimate fails by 9x). Details: `results/H17_fusions.md`.
