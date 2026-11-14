@@ -1,0 +1,148 @@
+use std::collections::HashMap;
+
+use super::{LibPrep, PcrFamilies, UmiLocation};
+use crate::config::{ReadMode, SimConfig};
+use crate::engine::simulate_run;
+use crate::read_gen::SimRunOutput;
+
+fn sr(reads: usize) -> SimConfig {
+    let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+    cfg.read_count = reads;
+    (cfg.ins_rate, cfg.del_rate, cfg.homopolymer_indel_multiplier) = (0.0, 0.0, 0.0);
+    cfg.synthetic_indel_count = 0;
+    cfg
+}
+
+fn branching(cfg: &mut SimConfig, molecules_per_read: f64) {
+    cfg.libprep.pcr_cycles = 12;
+    cfg.libprep.pcr_efficiency = 0.9;
+    cfg.libprep.pcr_library_size = molecules_per_read * crate::math::usize_to_f64(cfg.read_count);
+}
+
+fn dup_flags(out: &SimRunOutput) -> HashMap<&str, bool> {
+    out.alignments
+        .iter()
+        .map(|a| (a.qname.as_str(), a.flag & 0x400 != 0))
+        .collect()
+}
+
+#[test]
+fn pcr_duplicate_copies_its_originals_fragment() {
+    let mut cfg = sr(600);
+    cfg.pcr_dup_rate = 0.3;
+    let out = simulate_run(&cfg, None, None).expect("sim");
+    let dup = dup_flags(&out);
+    let (mut last, mut n_dup) = (None, 0);
+    for row in &out.truth_reads {
+        if dup[row.qname.as_str()] {
+            let orig: &crate::read_gen::TruthReadRow =
+                last.expect("a duplicate follows an original");
+            assert_eq!(
+                (&row.tx_id, row.r1_pos_0b, row.r2_pos_0b),
+                (&orig.tx_id, orig.r1_pos_0b, orig.r2_pos_0b),
+                "{} vs {}",
+                row.qname,
+                orig.qname
+            );
+            n_dup += 1;
+        } else {
+            last = Some(row);
+        }
+    }
+    assert!(n_dup > 100, "{n_dup} duplicates");
+}
+
+#[test]
+fn branching_families_are_chunk_independent_and_scale_with_complexity() {
+    let mut cfg = sr(5000);
+    branching(&mut cfg, 0.5);
+    let fam = PcrFamilies::new(&cfg);
+    let all = fam.origins(&cfg, 0..5000);
+    let mut parts = fam.origins(&cfg, 0..1777);
+    parts.extend(fam.origins(&cfg, 1777..5000));
+    assert_eq!(all, parts);
+    assert!(all.iter().enumerate().all(|(i, &o)| o <= i && all[o] == o));
+    let dup_frac = |o: &[usize]| {
+        let d = o.iter().enumerate().filter(|&(i, &x)| i != x).count();
+        crate::math::usize_to_f64(d) / crate::math::usize_to_f64(o.len())
+    };
+    // ~2 reads per molecule: a zero-truncated Poisson(2) family has mean 2.31 => 57% duplicates.
+    let low = dup_frac(&all);
+    assert!((0.45..0.7).contains(&low), "dup fraction {low}");
+    branching(&mut cfg, 1e6);
+    let high = dup_frac(&PcrFamilies::new(&cfg).origins(&cfg, 0..5000));
+    assert!(high < 0.01, "dup fraction {high}");
+}
+
+#[test]
+fn umis_are_shared_within_a_family_and_go_where_configured() {
+    let mut cfg = sr(800);
+    branching(&mut cfg, 0.5);
+    cfg.libprep.umi_len = 8;
+    let out = simulate_run(&cfg, None, None).expect("sim");
+    let dup = dup_flags(&out);
+    let mut last_umi = String::new();
+    for fq in &out.r1_fastq {
+        let umi = fq.name.rsplit('_').next().expect("umi").to_string();
+        assert_eq!(umi.len(), 8);
+        if dup[fq.name.as_str()] {
+            assert_eq!(umi, last_umi, "error-free UMIs are shared by a family");
+        }
+        last_umi = umi;
+    }
+    cfg.libprep.umi_location = UmiLocation::Comment;
+    cfg.libprep.umi_error_rate = 0.1;
+    let out = simulate_run(&cfg, None, None).expect("sim");
+    assert!(out.r1_fastq.iter().all(|f| f.name.contains(" RX:Z:")));
+    assert!(out.alignments.iter().all(|a| !a.qname.contains('_')));
+}
+
+fn first_base_and_gc(cfg: &SimConfig) -> (f64, f64) {
+    let out = simulate_run(cfg, None, None).expect("sim");
+    let n = crate::math::usize_to_f64(out.r1_fastq.len());
+    let a = out.r1_fastq.iter().filter(|f| f.seq[0] == b'A').count();
+    let gc: f64 = out
+        .r1_fastq
+        .iter()
+        .chain(&out.r2_fastq)
+        .map(|f| {
+            let g = f.seq.iter().filter(|b| matches!(b, b'G' | b'C')).count();
+            crate::math::usize_to_f64(g) / crate::math::usize_to_f64(f.seq.len())
+        })
+        .sum();
+    (crate::math::usize_to_f64(a) / n, gc / (2.0 * n))
+}
+
+#[test]
+fn start_bias_and_gc_curve_reweight_fragments() {
+    let mut cfg = sr(1500);
+    cfg.antisense_rate = 0.0;
+    let (a0, gc0) = first_base_and_gc(&cfg);
+    cfg.libprep.start_bias_r1 = vec![[8.0, 1.0, 1.0, 1.0]];
+    let (a1, _) = first_base_and_gc(&cfg);
+    assert!(a1 > a0 + 0.2, "R1 first-base A {a0} -> {a1}");
+    cfg.libprep = LibPrep {
+        frag_gc_curve: vec![0.0, 0.0, 1.0],
+        ..LibPrep::default()
+    };
+    let (_, gc1) = first_base_and_gc(&cfg);
+    assert!(gc1 > gc0 + 0.01, "read GC {gc0} -> {gc1}");
+}
+
+#[test]
+fn unset_libprep_is_absent_from_the_config_and_validated_when_set() {
+    let mut cfg = sr(10);
+    assert!(!cfg.to_toml_string().expect("toml").contains("libprep"));
+    let lp =
+        LibPrep::from_toml_str("pcr_cycles = 10\npcr_efficiency = 0.8\npcr_library_size = 1e6\n")
+            .expect("parse");
+    cfg.libprep = lp;
+    assert!(cfg.validate().is_ok());
+    assert!(cfg.to_toml_string().expect("toml").contains("[libprep]"));
+    cfg.pcr_dup_rate = 0.1;
+    assert!(cfg.validate().is_err());
+    let mut hifi = SimConfig::for_mode(ReadMode::Hifi);
+    hifi.libprep.umi_len = 6;
+    assert!(hifi.validate().is_err());
+    assert!(LibPrep::from_toml_str("bogus = 1").is_err());
+}

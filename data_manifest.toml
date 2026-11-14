@@ -410,6 +410,11 @@ bytes = 569169920
 license = "GTEx Portal open access (dbGaP phs000424 public tier)"
 citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
 
+# H20 library prep (results/H20_library_prep.md): no new download. Reuses 8 of the H16 PULSAR alignments of the
+# Geuvadis ERP001942 runs above (first 6M pairs; train HG00285/ERR188083, HG00380/ERR188314, HG00180/ERR188146,
+# NA12399/ERR188350; held-out NA20758/ERR188276, HG00315/ERR188023, HG00123/ERR188035, NA19117/ERR188365),
+# copied to bih-hpc $SCR/libprep/real.
+
 # H17 gene fusions (results/H17_fusions.md); files on bih-hpc under $SCR/fusion/dl.
 
 [[datasets]]

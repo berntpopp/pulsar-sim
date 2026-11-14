@@ -234,7 +234,7 @@ fn write_tables(
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
     let p = |name: &str| out_dir.join(name);
     // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
-    let jobs: [TableJob<'_>; 10] = [
+    let jobs: [TableJob<'_>; 11] = [
         Box::new(|| {
             let fusions = &truth.fusion_truth;
             write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants, fusions)
@@ -255,6 +255,10 @@ fn write_tables(
         Box::new(|| write_events_tsv(&p("truth_events.tsv"), &truth.event_truth)),
         Box::new(|| write_dog_tsv(&p("truth_dog.tsv"), &truth.dog_truth)),
         Box::new(|| de.map_or(Ok(()), |rows| write_de_tsv(&p("truth_de.tsv"), rows))),
+        Box::new(|| match cfg.libprep.umi_len {
+            0 => Ok(()),
+            _ => truth_events::write_umi_tsv(&p("truth_umi.tsv"), cfg),
+        }),
     ];
     jobs.par_iter().try_for_each(|job| job())
 }

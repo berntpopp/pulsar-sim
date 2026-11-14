@@ -85,7 +85,7 @@ fn realised_counts(cfg: &SimConfig, plan: &mut RunPlan, cohort: &CohortPlan) -> 
             plan.set_expression(&s_cfg, &cohort.sample_expression(i));
             let mut row = vec![0.0; cohort.genes.len()];
             for m in 0..s_cfg.read_count {
-                let mol = sample_molecule(&s_cfg, &plan.cdf, &plan.prepared, m);
+                let mol = sample_molecule(&s_cfg, &plan.cdf, &plan.prepared, (m, m));
                 row[gene_idx[plan.prepared[mol.tx_idx].tx.gene_id.as_str()]] += 1.0;
             }
             row
