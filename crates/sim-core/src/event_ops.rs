@@ -80,7 +80,7 @@ pub(crate) fn intron_left_idx(tx: &Transcript, i: usize) -> Option<usize> {
     })
 }
 
-fn tx_order(tx: &Transcript) -> Vec<Exon> {
+pub(crate) fn tx_order(tx: &Transcript) -> Vec<Exon> {
     let mut v = tx.exons.clone();
     if tx.strand == Strand::Minus {
         v.reverse();

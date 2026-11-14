@@ -99,7 +99,7 @@ All default distributions in `pulsar-sim` are grounded in published population a
 ### 4.2 What We Deliberately Do Not Build in `v0.1.0`
 - **Raw Nanopore ionic current signal (`POD5`/`BLOW5`):** Basecaller benchmarking is already served by MIT-licensed `Squigulator` and `seq2squiggle`; `pulsar-sim` targets post-basecalling FASTQ + reference-coordinate truth BAM/VCF/TSV.
 - **Single-cell droplet barcode / UMI coalescent trees:** Out of scope for bulk and cohort RNA-seq spliced alignment and aberrant-splicing benchmarks.
-- **Inter-chromosomal gene fusions & circular RNAs (circRNA backsplicing):** Deferred to a future version so `v0.1.0` maintains strict collinear genomic coordinate invariants.
+- **Circular RNAs (circRNA backsplicing):** Deferred. Gene fusions (all four Arriba classes, Uhrig 2021 *Genome Res* 31:448, PMID 33441414) are simulated since v0.2 on a virtual sense-strand contig and lifted to one verified record per partner, so every truth record stays collinear on its own chromosome (`results/H17_fusions.md`).
 
 ---
 

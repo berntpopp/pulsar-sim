@@ -72,6 +72,7 @@ fn reference() -> ReferenceData {
         })
         .collect();
     ReferenceData {
+        cds: std::collections::BTreeMap::new(),
         chroms: vec![
             Chrom {
                 name: String::from("c"),

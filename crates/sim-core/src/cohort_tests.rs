@@ -53,6 +53,7 @@ fn many_gene_reference(n: usize) -> ReferenceData {
             seq,
         }],
         transcripts,
+        cds: std::collections::BTreeMap::new(),
     }
 }
 
