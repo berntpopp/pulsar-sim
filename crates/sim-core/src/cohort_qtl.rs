@@ -199,6 +199,45 @@ impl CohortPlan {
     }
 }
 
+/// Upper normal tail `P(Z > x)`: Taylor series of `Phi` below 3, the Mills-ratio continued fraction
+/// above (Abramowitz & Stegun 26.2.11, 26.2.14); relative error well below `1e-9`.
+fn normal_upper_tail(x: f64) -> f64 {
+    if x < 0.0 {
+        return 1.0 - normal_upper_tail(-x);
+    }
+    let pdf = (-0.5 * x * x).exp() / std::f64::consts::TAU.sqrt();
+    if x < 3.0 {
+        let (mut term, mut sum, mut n) = (x, x, 1.0);
+        for _ in 0..200 {
+            n += 2.0;
+            term *= x * x / n;
+            sum += term;
+        }
+        return 0.5 - pdf * sum;
+    }
+    let mut t = x;
+    for k in (1..=100u32).rev() {
+        t = x + f64::from(k) / t;
+    }
+    pdf / t
+}
+
+/// Winner's-curse corrected z of a QTL selected for `|z| >= c`: the mean of the significance-conditional
+/// likelihood `phi(z - mu) / P(|Z + mu| >= c)` under a flat prior (Ghosh, Zou & Wright 2008 AJHG
+/// 82:1064; conditional likelihood of Zhong & Prentice 2008 Biostatistics 9:621).
+#[must_use]
+pub fn winners_curse_z(z: f64, c: f64) -> f64 {
+    let (mut num, mut den) = (0.0, 0.0);
+    for j in 0..=800u32 {
+        let mu = z - 10.0 + f64::from(j) * 0.025;
+        let selected = normal_upper_tail(c - mu) + normal_upper_tail(c + mu);
+        let w = (-0.5 * (z - mu).powi(2)).exp() / selected.max(1e-300);
+        num += mu * w;
+        den += w;
+    }
+    num / den
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,6 +253,27 @@ mod tests {
             effect,
             tx_id: None,
         }
+    }
+
+    #[test]
+    fn normal_tail_and_winners_curse_correction() {
+        for (x, q) in [
+            (0.0, 0.5),
+            (1.959_964, 0.025),
+            (-1.0, 0.841_344_746),
+            (5.0, 2.866_515_7e-7),
+            (8.0, 6.220_960_6e-16),
+        ] {
+            assert!((normal_upper_tail(x) / q - 1.0).abs() < 1e-6, "{x}");
+        }
+        // Far above the threshold nothing changes; at the threshold the estimate shrinks hard.
+        assert!((winners_curse_z(30.0, 5.0) - 30.0).abs() < 1e-6);
+        let (at, above) = (winners_curse_z(5.2, 5.0), winners_curse_z(7.0, 5.0));
+        assert!(
+            at < 0.7 * 5.2 && at > 0.0 && above > at && above < 7.0,
+            "{at} {above}"
+        );
+        assert!((winners_curse_z(-5.2, 5.0) + at).abs() < 1e-9);
     }
 
     #[test]

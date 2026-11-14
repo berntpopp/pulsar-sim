@@ -241,13 +241,18 @@ fn genotype_cohort_drives_haplotypes_ase_sqtl_and_editing() {
 
 #[test]
 fn qtl_table_and_genotype_design_are_validated() {
-    assert!(parse_qtl_tsv("h\nbad\tG\tchr1_1_A_C\t1\t.\n").is_err());
+    assert!(parse_qtl_tsv("h\nbad\tG\tchr1_1_A_C\t1\t.\n", false).is_err());
     assert!(
-        parse_qtl_tsv("h\nsqtl\tG\tchr1_1_A_C\t0.2\t.\n").is_err(),
+        parse_qtl_tsv("h\nsqtl\tG\tchr1_1_A_C\t0.2\t.\n", false).is_err(),
         "sQTL needs tx_id"
     );
-    assert!(parse_qtl_tsv("h\neqtl\tG\tchr1_x_A_C\t1\t.\n").is_err());
-    assert!(parse_qtl_tsv("h\neqtl\tG\tchr1_1_A_C_b38\t-1.5\t.\n").is_ok());
+    assert!(parse_qtl_tsv("h\neqtl\tG\tchr1_x_A_C\t1\t.\n", false).is_err());
+    assert!(parse_qtl_tsv("h\neqtl\tG\tchr1_1_A_C_b38\t-1.5\t.\n", false).is_ok());
+    let shrunk = parse_qtl_tsv("h\neqtl\tG\tchr1_1_A_C\t-1.5\t.\t-5.2\t5.0\n", true).expect("wc");
+    let f = sim_core::winners_curse_z(-5.2, 5.0) / -5.2;
+    assert!((shrunk[0].effect + 1.5 * f).abs() < 1e-12 && f < 0.7);
+    assert!(parse_qtl_tsv("h\neqtl\tG\tchr1_1_A_C\t-1.5\t.\n", true).is_err());
+    assert!(parse_qtl_tsv("h\nsqtl\tG\tchr1_1_A_C\t0.2\tT1\n", true).is_ok());
     let bad = "samples = 2\ngenotype_vcf = \"x.vcf\"\ngenotype_samples = [\"P1\"]\n";
     assert!(CohortDesign::from_toml_str(bad).is_err());
     assert!(CohortDesign::from_toml_str("samples = 1\nqtl_tsv = \"q.tsv\"\n").is_err());
@@ -259,4 +264,78 @@ fn qtl_table_and_genotype_design_are_validated() {
         crate::parse_vcf_column(head, Some("P2")).is_err(),
         "unknown panel sample"
     );
+}
+
+/// `technical_tsv` cohort at `threads`: every output file, keyed by relative path.
+fn technical_cohort(threads: usize, tag: &str) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    let out = std::env::temp_dir().join(format!("pulsar_sim_technical_{tag}"));
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).expect("dir");
+    let table = std::env::temp_dir().join("pulsar_sim_technical.tsv");
+    fs::write(
+        &table,
+        "fit_sample\tpre_mrna_fraction\tdegradation_per_kb\nA\t0.0\t3.0\nB\t0.3\t0.0\n",
+    )
+    .expect("table");
+    let cfg = SimConfig {
+        threads,
+        out_dir: out.join("run"),
+        write_sam: false,
+        ..SimConfig::default()
+    };
+    let mut design = CohortDesign {
+        samples: 4,
+        depth: 3_000.0,
+        latent_factors: 1,
+        technical_tsv: Some(table),
+        ..CohortDesign::default()
+    };
+    crate::load_cohort_technical(&mut design, None).expect("load");
+    let mut plan = plan_run(&cfg, None, None, None).expect("plan");
+    let cohort = sim_core::plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
+    simulate_cohort_to_dir(&cfg, &mut plan, &cohort).expect("run");
+    let mut files: Vec<PathBuf> = walk(&out.join("run"));
+    files.sort();
+    let all = files
+        .iter()
+        .map(|f| {
+            let rel = f.strip_prefix(&out).expect("rel").display().to_string();
+            (rel, fs::read(f).expect("read"))
+        })
+        .collect();
+    (out, all)
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .expect("dir")
+        .flat_map(|e| {
+            let p = e.expect("entry").path();
+            if p.is_dir() { walk(&p) } else { vec![p] }
+        })
+        .collect()
+}
+
+#[test]
+fn technical_rows_drive_each_sample_and_are_thread_deterministic() {
+    let (a, files1) = technical_cohort(1, "t1");
+    let (b, files4) = technical_cohort(4, "t4");
+    assert_eq!(files1.len(), files4.len());
+    for ((f, x), (_, y)) in files1.iter().zip(&files4) {
+        assert!(x == y, "{f} differs between threads 1 and 4");
+    }
+    let samples = rows(&a.join("run/cohort/samples.tsv"));
+    let rows_used: Vec<&str> = samples.iter().map(|r| r[7].as_str()).collect();
+    assert!(
+        rows_used.contains(&"0") && rows_used.contains(&"1"),
+        "{rows_used:?}"
+    );
+    for r in &samples {
+        let cfg = fs::read_to_string(a.join("run").join(&r[0]).join("truth.config.toml"))
+            .expect("config");
+        let degraded = cfg.contains("degradation_per_kb = 3.0");
+        assert_eq!(degraded, r[7] == "0", "{}", r[0]);
+        assert_eq!(r[8], if r[7] == "0" { "0.000000" } else { "0.300000" });
+    }
+    let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
 }

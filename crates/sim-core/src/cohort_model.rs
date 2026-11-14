@@ -20,6 +20,9 @@ use crate::cohort_outliers::{
     SplicingOutlier, inject_expression_outliers, inject_tracers, plan_splicing_outliers,
 };
 use crate::cohort_qtl::CohortGenotypes;
+use crate::cohort_technical::{
+    Composition, Technical, TechnicalTable, classify_genes, draw_technical, set_composition,
+};
 use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::events::{EventSpec, validate_specs};
 use crate::expression::{
@@ -31,6 +34,7 @@ use crate::math::{
     f64_to_usize, sample_gamma, sample_normal, sample_poisson, sample_std_normal, usize_to_f64,
 };
 
+pub use crate::cohort_fit::{FIT, FittedParams};
 pub use crate::cohort_outliers::ExpressionOutlier;
 
 /// Residual (biological noise) model around `mu_gi`.
@@ -113,6 +117,15 @@ pub struct CohortDesign {
     /// cis-QTL table (`kind gene_id variant_id effect tx_id`) driven by the `genotype_vcf` genotypes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qtl_tsv: Option<std::path::PathBuf>,
+    /// Winner's-curse correction of eQTL effects (`qtl_tsv` columns `z`, `z_threshold`; Ghosh et al. 2008).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub eqtl_winners_curse: bool,
+    /// Per-sample technical covariate table (`cohort_technical`): each sample draws one row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub technical_tsv: Option<std::path::PathBuf>,
+    /// Parsed `technical_tsv` (`sim_io::load_cohort_technical`).
+    #[serde(skip)]
+    pub technical: TechnicalTable,
     /// Proband-private events (`[[sample_event]]`), each applied to one sample only.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sample_event: Vec<SampleEvent>,
@@ -176,6 +189,9 @@ impl Default for CohortDesign {
             genotype_vcf: None,
             genotype_samples: Vec::new(),
             qtl_tsv: None,
+            eqtl_winners_curse: false,
+            technical_tsv: None,
+            technical: TechnicalTable::default(),
             sample_event: Vec::new(),
         }
     }
@@ -185,55 +201,6 @@ impl Default for CohortDesign {
 /// sensitivity has a tail (1 in ~10^5 genes x 30) that would otherwise give a single gene most of a
 /// library (a 16-sample H12 run drew a sample with ~45x its depth).
 pub const MAX_LATENT_SHIFT: f64 = 4.605_170_185_988_091;
-
-/// Count-model parameters fitted to real data (`scripts/fit_expression.py`).
-#[derive(Debug, Clone, Copy)]
-pub struct FittedParams {
-    /// Library-size log SD.
-    pub depth_sdlog: f64,
-    /// Batch shift SD.
-    pub batch_sd: f64,
-    /// Latent factor count.
-    pub latent_factors: usize,
-    /// First-factor loading SD.
-    pub latent_sd: f64,
-    /// Loading SD decay per factor.
-    pub latent_decay: f64,
-    /// Gene confounder-sensitivity log SD.
-    pub latent_gene_sdlog: f64,
-    /// Sex shift SD.
-    pub sex_sd: f64,
-    /// Dispersion trend asymptote.
-    pub dispersion_a0: f64,
-    /// Dispersion trend `1/mu` coefficient.
-    pub dispersion_a1: f64,
-    /// Dispersion trend exponent.
-    pub dispersion_power: f64,
-    /// Log-normal dispersion scatter.
-    pub dispersion_scatter_sd: f64,
-    /// Hypervariable gene fraction.
-    pub dispersion_hv_frac: f64,
-    /// Hypervariable log shift.
-    pub dispersion_hv_shift: f64,
-}
-
-/// `GTEx` v8 "Cells - EBV-transformed lymphocytes", fit half (87 of 174 samples, seed 42), simulated
-/// method of moments (`scripts/fit_expression.py`). Batch effects are absorbed by the latent factors.
-pub const FIT: FittedParams = FittedParams {
-    depth_sdlog: 0.262,
-    batch_sd: 0.0,
-    latent_factors: 20,
-    latent_sd: 0.0906,
-    latent_decay: 0.777,
-    latent_gene_sdlog: 0.825,
-    sex_sd: 0.0,
-    dispersion_a0: 0.0233,
-    dispersion_a1: 2.06,
-    dispersion_power: 0.649,
-    dispersion_scatter_sd: 1.02,
-    dispersion_hv_frac: 0.0528,
-    dispersion_hv_shift: 4.29,
-};
 
 impl CohortDesign {
     /// Parse and validate a design from TOML.
@@ -306,6 +273,11 @@ impl CohortDesign {
                 "genotype_vcf needs one genotype_samples entry per sample; qtl_tsv needs genotype_vcf",
             );
         }
+        if (self.eqtl_winners_curse && self.qtl_tsv.is_none())
+            || (self.technical_tsv.is_some() && self.technical.rows.is_empty())
+        {
+            return bad("eqtl_winners_curse needs qtl_tsv; technical_tsv must be loaded");
+        }
         self.validate_sample_events()
     }
 
@@ -372,6 +344,10 @@ pub struct CohortSample {
     pub is_female: bool,
     /// eQTL genotype effects `gene -> (ln mean multiplier, H1 allelic ratio)` (empty without genotypes).
     pub cis: BTreeMap<String, (f64, f64)>,
+    /// Technical covariate row (`technical_tsv` cohorts).
+    pub technical: Option<Technical>,
+    /// Mean multipliers per [`Composition`] class (`[1, 1, 1]` without `technical_tsv`).
+    pub composition: [f64; 3],
 }
 
 /// Per-gene cohort parameters (`truth_de.tsv`).
@@ -393,6 +369,8 @@ pub struct CohortGene {
     pub loadings: Vec<f64>,
     /// Female-vs-male shift `delta_g` (natural log).
     pub sex_effect: f64,
+    /// Library-composition class (chrM, `rRNA`, other).
+    pub composition: Composition,
 }
 
 impl CohortGene {
@@ -418,7 +396,10 @@ impl CohortGene {
             .sum::<f64>()
             .clamp(-MAX_LATENT_SHIFT, MAX_LATENT_SHIFT);
         let cis = sample.cis.get(&self.gene_id).map_or(0.0, |c| c.0);
-        sample.library_size * self.q * (de + batch + latent + cis).exp()
+        sample.library_size
+            * self.q
+            * (de + batch + latent + cis).exp()
+            * sample.composition[self.composition.idx()]
     }
 }
 
@@ -492,6 +473,9 @@ impl CohortPlan {
         }
         let total: f64 = self.lambda.get(idx).map_or(0.0, |r| r.iter().sum());
         cfg.read_count = f64_to_usize(total.round()).max(1);
+        if let Some(t) = self.samples.get(idx).and_then(|s| s.technical) {
+            t.apply_to(&mut cfg);
+        }
         cfg
     }
 }
@@ -518,8 +502,11 @@ pub fn plan_cohort_with_qtl(
     design.validate_sample_events_against(&cfg.event)?;
     let (tpm, base_tx_scale) = baseline_expression(cfg, reference, table);
     let eff = gene_mean_effective_length(cfg, reference, &base_tx_scale);
-    let genes = draw_genes(cfg, design, &tpm, &eff);
+    let mut genes = draw_genes(cfg, design, &tpm, &eff);
     let mut samples = draw_samples(cfg, design);
+    if !design.technical.rows.is_empty() {
+        classify_genes(&mut genes, reference, &design.technical);
+    }
     let genotypes = genotypes.map(|g| g.applicable(reference, &genes));
     for (s, cis) in samples
         .iter_mut()
@@ -527,6 +514,7 @@ pub fn plan_cohort_with_qtl(
     {
         s.cis = cis;
     }
+    set_composition(&mut samples, &genes);
     let mut lambda: Vec<Vec<f64>> = samples
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
@@ -606,6 +594,7 @@ fn draw_genes(
                 batch_effects,
                 loadings,
                 sex_effect,
+                composition: Composition::Other,
             }
         })
         .collect()
@@ -626,6 +615,7 @@ fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
                 .map(|_| sample_std_normal(&mut rng))
                 .collect();
             let is_female = rng.gen_bool(0.5);
+            let technical = draw_technical(cfg, &design.technical, &sample_id);
             CohortSample {
                 sample_id,
                 is_case,
@@ -634,6 +624,8 @@ fn draw_samples(cfg: &SimConfig, design: &CohortDesign) -> Vec<CohortSample> {
                 latent,
                 is_female,
                 cis: BTreeMap::new(),
+                technical,
+                composition: [1.0; 3],
             }
         })
         .collect()
