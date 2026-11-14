@@ -9,13 +9,18 @@
 #
 #   sbatch --array=1-8%2 -c 16 --mem 48G -t 4:00:00 h22_run.sh real     # H20 split: lines 1-4 train, 5-8 held-out
 #   sbatch -c 16 --mem 32G -t 1:00:00 h22_run.sh build <sha>                      # sim_src-<sha>.tgz -> target_<sha>
-#   sbatch -p medium -t 24:00:00 -c 32 --mem 96G h22_run.sh csim <arm> <sha>   # 80-sample cohort, design arm_<arm>.toml
+#   sbatch -p medium -t 24:00:00 -c 32 --mem 96G h22_run.sh csim <arm> <sha> [libprep.toml]   # 80-sample cohort
 #   sbatch --array=1-80 -c 16 --mem 48G -t 4:00:00 h22_run.sh calign <arm>
 #   sbatch --array=1-80 -c 2 --mem 8G h22_run.sh cqc <arm>                # h21_qc.py + h21_dups.py of aln_<arm>
 #   sbatch --array=1-8 -c 2 --mem 16G h22_run.sh rscan                     # h20 stats + h22 scan of real/<ind>.bam
 #   sbatch -c 16 --mem 48G -t 4:00:00 h22_run.sh ssim <label> <seed> <libprep.toml> <sha>   # 6M pairs, aligned
 #   sbatch -c 2 --mem 8G h22_run.sh fit                                    # fit/loci.toml from train scans + base_601
 #   sbatch -c 2 --mem 8G h22_run.sh techfit                                # fit/technical.tsv, fit/tech.json
+#   sbatch -c 8 --mem 32G -t 2:00:00 h22_run.sh eval                       # eval/h22.json
+# Arms: ssim base_601 / before_<s> with the 7223cc4 preset (src_7223cc4/presets), check_602 with fit/loci.toml,
+# after_<s> with fit/preset_h22.toml (= presets/libprep_geuvadis.toml); csim Crep 7223cc4 (empty arm file) and
+# csim D <sha> fit/preset_h22_cohort.toml (chrM locus share set to 0), arm_D.toml = exact_library_size = true,
+# depth_sdlog = 0.0039, technical_tsv = fit/technical.tsv.
 set -euo pipefail
 U=/data/cephfs-1/scratch/groups/scholl/users/$USER
 R=$U/rrna G=$U/geno C=$U/confound
@@ -43,11 +48,13 @@ case ${1:?step} in
     export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=$T
     rm -rf "src_$2" && mkdir -p "src_$2" && tar -xmzf "sim_src-$2.tgz" -C "src_$2"
     (cd "src_$2" && cargo build --release --locked -p sim-cli --target-dir "$R/target_$2") ;;
-  csim) # cohort arm: H21 design (sim_C/design.toml) + arm-specific lines from arm_<arm>.toml
-    a=${2:?arm} && mkdir -p "sim_$a" && cat "$C/sim_C/design.toml" "arm_$a.toml" >"sim_$a/design.toml"
+  csim) # cohort arm: H21 arm C design with the keys of arm_<arm>.toml replaced; optional --libprep <toml>
+    a=${2:?arm} && mkdir -p "sim_$a" && keys=$(cut -d' ' -f1 "arm_$a.toml" | paste -sd'|')
+    { grep -vE "^(${keys:-@}) " "$C/sim_C/design.toml"; cat "arm_$a.toml"; } >"sim_$a/design.toml"
+    lp=() && [[ -n ${4:-} ]] && lp=(--libprep "$4")
     /usr/bin/time -v "$R/target_${3:?sha}/release/pulsar-sim" cohort --design "sim_$a/design.toml" --fasta "$D/GRCh38.fa" \
       --gtf "$D/gencode.v46.gtf" --expression-tsv "$G/prep/tpm_fit.tsv" --read-len 75 --frag-mean 185 --frag-sd 90 \
-      --strandedness unstranded --seed 42 --gzip --no-sam --threads "$T" --out-dir "sim_$a/out" 2>"sim_$a/time.log" ;;
+      --strandedness unstranded --seed 42 --gzip --no-sam --threads "$T" "${lp[@]}" --out-dir "sim_$a/out" 2>"sim_$a/time.log" ;;
   calign)
     a=${2:?arm} n=$(awk -v i="$i" 'NR == i {print}' "$G/prep/eval_ids.txt")
     s=$(awk -v i="$i" 'NR == i + 1 {print $1}' "sim_$a/out/cohort/samples.tsv")
@@ -88,6 +95,8 @@ case ${1:?step} in
     mkdir -p fit
     "$PY" -I code/h22_loci.py fit "$D/gencode.v46.gtf" src_7223cc4/presets/libprep_geuvadis.toml scans/sim_base_601.json \
       "$(cat ss/base_601/dpcr.txt)" "$C/qc_fit" fit/loci.toml $(printf 'scans/real_%s.json ' "${H20[@]:0:4}") ;;
+  eval)
+    mkdir -p eval && "$PY" -I code/h22_eval.py "$R" "$C" "$G" eval/h22.json >eval/h22.log ;;
   techfit)
     mkdir -p fit && "$PY" -I code/h21_fit.py "$C" fit/technical.tsv fit/tech.json h22 ;;
   *) echo "unknown step $1" >&2; exit 2 ;;
