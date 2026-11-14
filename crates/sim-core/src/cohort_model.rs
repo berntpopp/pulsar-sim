@@ -21,7 +21,8 @@ use crate::cohort_outliers::{
 };
 use crate::cohort_qtl::CohortGenotypes;
 use crate::cohort_technical::{
-    Composition, Technical, TechnicalTable, classify_genes, draw_technical, set_composition,
+    Composition, Technical, TechnicalTable, classify_genes, draw_technical,
+    rescale_to_library_size, set_composition,
 };
 use crate::config::{SimConfig, SimError, derive_rng_seed};
 use crate::events::{EventSpec, validate_specs};
@@ -61,6 +62,9 @@ pub struct CohortDesign {
     pub depth: f64,
     /// Log-scale SD of library size.
     pub depth_sdlog: f64,
+    /// Rescale each sample's expected molecules to its drawn library size (effects move composition only).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_library_size: bool,
     /// Number of batches (assigned round-robin; `1` = no batch effect).
     pub batches: usize,
     /// SD of per-gene batch shifts `gamma_{g,b}` (natural log).
@@ -163,6 +167,7 @@ impl Default for CohortDesign {
             cases: 0,
             depth: 1_000_000.0,
             depth_sdlog: FIT.depth_sdlog,
+            exact_library_size: false,
             batches: 1,
             batch_sd: FIT.batch_sd,
             latent_factors: FIT.latent_factors,
@@ -519,6 +524,9 @@ pub fn plan_cohort_with_qtl(
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
         .collect();
+    if design.exact_library_size {
+        rescale_to_library_size(&samples, &mut lambda);
+    }
     let mut expression_outliers =
         inject_expression_outliers(cfg, design, &samples, &genes, &mut lambda);
     expression_outliers.extend(inject_tracers(cfg, design, &samples, &genes, &mut lambda));
