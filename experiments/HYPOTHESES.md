@@ -305,6 +305,17 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   python3 -I scripts/cluster/h14_real.py <samples.tsv> <align_dir> <rare_dir> <dbscSNV.vcf.gz> <out_prefix> 16
   ```
 
+## `H15` — Simulator Hot Paths: Faster and Leaner With Byte-Identical Output (gates set 2026-11-14, after exploratory profiling, before the measured runs)
+
+- **Hypothesis:** streaming / parallel input parsing, background input hashing, a writer thread overlapped with generation, a concurrent reference copy, lazy short-read trace windows and run-length CIGAR gaps (`perf/sim-hotspots`) cut whole-genome `pulsar-sim` wall time without changing a single output byte.
+- **Quantitative Gates:**
+  1. sha256 of every output file equal to `v0.2-maturity` (`177381a`) at `--threads 1` and `--threads 8`: `simulate` sr PE / SE, `ont-cdna`, `hifi`, sr and hifi with fusion + poison-exon events, `cohort` (synthetic genome locally; GRCh38 + GENCODE v46 + HG002 on slurm-hpc).
+  2. 10M-pair 2x150 sr on GRCh38 + GENCODE v46 + HG002, 16 threads: median wall (3 reps) of perf <= 0.8x base.
+  3. Peak RSS of perf <= 1.25x base for sr 10M and hifi 200k at 8 and 16 threads.
+- **Reported, not gated:** CPU time, fixed (load + plan + reference/table writing) vs sample wall split via a 1000-read run of the same command.
+- **Verification Command:** `scripts/cluster/h15_gate_local.sh <workdir>` (local); on slurm-hpc `sbatch scripts/cluster/h15_build.sh`, then `h15_gate.sh` and `h15_time.sh <sr10m|hifi> <8|16>` (staging in `results/H15_performance.md`).
+- **Result (2026-11-14):** all gates pass: 26/26 comparisons byte-identical; sr 10M 2.33x faster at 16 threads (2.59x at 8), hifi 2.3-2.5x; peak RSS 0.71-0.78x. Details: `results/H15_performance.md`.
+
 ## `H16` — Per-Sample Cohort Genotypes: 1000G Haplotypes, GTEx eQTL aFC and sQTL Effects vs Real Geuvadis (pre-registered 2026-11-13, before any H16 simulation, alignment or metric)
 
 - **Hypothesis:** giving each cohort sample its own phased 1000G haplotypes plus genotype-driven cis-eQTL (aFC model, Mohammadi et al. 2017) and sQTL effects makes simulated controls match real LCL RNA-seq of the same individuals in heterozygous-site ASE and eQTL effects, and gives outlier callers a genotype-driven false-call background closer to real than the shared-genotype model.

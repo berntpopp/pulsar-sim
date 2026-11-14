@@ -1,0 +1,24 @@
+[[event]]
+id = "F15"
+kind = "fusion"
+tx = "GENE1.1"
+exon = 2
+partner_tx = "GENE5.1"
+partner_exon = 3
+fraction = 0.9
+
+[[event]]
+id = "PX"
+kind = "poison_exon"
+gene = "GENE3"
+start = 10101
+end = 10164
+psi = 0.5
+nmd_escape = 0.2
+
+[[event]]
+id = "SK"
+kind = "exon_skip"
+gene = "GENE2"
+exon = 2
+psi = 0.4
