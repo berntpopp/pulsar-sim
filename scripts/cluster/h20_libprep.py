@@ -6,6 +6,8 @@
     h20_libprep.py compare <a.json> <b.json>              distances (a = sim or real, b = real)
     h20_libprep.py fit <cur.toml|-> <out.toml> --real r.json... [--sim s.json...] [--pcr C E L]
     h20_libprep.py table <stats dir> <train.txt> <test.txt> [arm ...]   markdown gate table (default arms base libprep)
+    h20_libprep.py tailfit <pairs> <real train json ...>   (H20b) grid over mean efficiency x Beta concentration
+    h20_libprep.py tailgates <stats dir> <train.txt> <test.txt>    (H20b) gates 2-4 + start-spread report
     h20_libprep.py selftest
 
 stats:
@@ -312,6 +314,94 @@ def table(sdir, train_f, test_f, arms):
     json.dump(out, open(f"{sdir}/table.json", "w"), indent=1)
 
 
+def copies(mu, conc, cycles=15, exact=10, n=4096, seed=401):
+    """The simulator's copy-number model (`libprep::molecule_copies`), binomial per exact cycle."""
+    rnd = random.Random(seed)
+    out = []
+    for _ in range(n):
+        e = rnd.betavariate(conc * mu, conc * (1 - mu)) if conc > 0 else mu
+        m = 1
+        for _ in range(min(cycles, exact)):
+            m += rnd.binomialvariate(m, e) if hasattr(rnd, "binomialvariate") else sum(rnd.random() < e for _ in range(m))
+        out.append(m * (1 + e) ** (cycles - min(cycles, exact)))
+    return out
+
+
+def family_shares(cp, lam, kmax=1024):
+    """Zero-truncated Poisson mixture: (share of pairs per SIZE_CLASSES, duplicate fraction)."""
+    pmf = [0.0] * (kmax + 1)
+    hist = Counter(round(math.log(c) * 20) for c in cp)  # log-binned copies (5% bins)
+    for b, w in hist.items():
+        mu = lam * math.exp(b / 20)
+        logp, k = -mu, 0
+        hi = min(kmax, int(mu + 12 * math.sqrt(mu) + 30))
+        while k < hi:
+            k += 1
+            logp += math.log(mu) - math.log(k)
+            pmf[k] += w * math.exp(logp)
+    tot = sum(pmf[1:])
+    ek = sum(k * p for k, p in enumerate(pmf)) / tot
+    pairs = sum(k * p for k, p in enumerate(pmf))
+    shares = [sum(k * pmf[k] for k in range(lo, min(hi, kmax) + 1)) / pairs for lo, hi in SIZE_CLASSES]
+    return shares, 1 - 1 / ek
+
+
+def tailfit(pairs, real):
+    target = sum(r["dup"]["dup_frac"] for r in real) / len(real)
+    tshares = [sum(x) / len(real) for x in zip(*(size_hist(r["dup"]) for r in real))]
+    print(f"train dup {target:.4f} shares {[round(x, 4) for x in tshares]}")
+    best = None
+    for mu in (0.5, 0.6, 0.7, 0.8, 0.9):
+        for conc in (1, 2, 5, 10, 20, 50, 100):
+            cp = copies(mu, conc)
+            mean = sum(cp) / len(cp)
+            lo, hi = math.log(1e5), math.log(1e11)
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                _, d = family_shares(cp, pairs / (math.exp(mid) * mean))
+                lo, hi = (mid, hi) if d > target else (lo, mid)
+            lib = math.exp((lo + hi) / 2)
+            sh, d = family_shares(cp, pairs / (lib * mean))
+            j = jsd(sh, tshares)
+            print(f"mu {mu} c {conc} lib {lib:.3g} dup {d:.4f} jsd {j:.4f} {[round(x, 4) for x in sh]}")
+            if best is None or j < best[0]:
+                best = (j, mu, conc, lib)
+    print("BEST jsd %.4f pcr_efficiency %s pcr_efficiency_concentration %s pcr_library_size %.4g" % best)
+
+
+def tailgates(sdir, train_f, test_f):
+    import glob
+    load = lambda p: json.load(open(p))  # noqa: E731
+    train, test = open(train_f).read().split(), open(test_f).read().split()
+    real = {i: load(f"{sdir}/real_{i}.json") for i in train + test}
+    arms = {a: [load(p) for p in sorted(glob.glob(f"{sdir}/sim_{a}_4[2-5].json"))] for a in ("libprep", "tail")}
+    mean = lambda xs: sum(xs) / len(xs)  # noqa: E731
+    big = lambda h: sum(h[4:])  # noqa: E731  share of pairs in sets >= 5
+    print("| Held-out | arm | set_size_jsd (floor) | share 2: sim / real | share >=5: sim / real | dup_frac_abs (floor) | lib_size_log2 (floor) |")
+    print("|---|---|---|---|---|---|---|")
+    for j in test:
+        hr = size_hist(real[j]["dup"])
+        fl = {m: mean([compare(real[k], real[j])[m] for k in train]) for m in ("set_size_jsd", "dup_frac_abs", "lib_size_log2")}
+        for a, runs in arms.items():
+            d = {m: mean([compare(r, real[j])[m] for r in runs]) for m in fl}
+            hs = [mean(x) for x in zip(*(size_hist(r["dup"]) for r in runs))]
+            g2 = d["set_size_jsd"] <= fl["set_size_jsd"]
+            g3 = abs(hs[1] - hr[1]) <= 0.02 and 0.67 <= big(hs) / big(hr) <= 1.5
+            g4 = d["dup_frac_abs"] <= max(0.03, fl["dup_frac_abs"]) and d["lib_size_log2"] <= max(0.5, fl["lib_size_log2"])
+            print(f"| {j} | {a} | {d['set_size_jsd']:.3f} ({fl['set_size_jsd']:.3f}){' P' if g2 else ''} | "
+                  f"{hs[1]:.3f} / {hr[1]:.3f} | {big(hs):.4f} / {big(hr):.4f}{' P' if g3 else ''} | "
+                  f"{d['dup_frac_abs']:.3f} ({fl['dup_frac_abs']:.3f}) | {d['lib_size_log2']:.3f} ({fl['lib_size_log2']:.3f}){' P' if g4 else ''} |")
+    spread = [load(p) for p in sorted(glob.glob(f"{sdir}/sim_spread_*.json"))]
+    if len(spread) < 2:
+        return
+    pair = sorted(compare(a, b)["start_maxabs"] for i, a in enumerate(spread) for b in spread[i + 1:])
+    p95 = pair[min(len(pair) - 1, int(0.95 * len(pair)))]
+    print(f"\nstart spread: {len(spread)} sims, pairwise start_maxabs median {pair[len(pair) // 2]:.3f}, 95th pct {p95:.3f}")
+    for j in train + test:
+        d = mean([compare(s, real[j])["start_maxabs"] for s in spread])
+        print(f"  {j} ({'train' if j in train else 'held-out'}): mean start_maxabs to sims {d:.3f}{' within' if d <= p95 else ' outside'}")
+
+
 def selftest():
     assert abs(lib_size(100, 99) - 4950) / 4950 < 0.02, lib_size(100, 99)
     assert curve_points([None] * 5 + [1.0] * 10 + [None] * 5)[0] == 1.0
@@ -341,6 +431,10 @@ def main(argv):
         fit(argv[2], argv[3], load(groups["--real"]), load(groups["--sim"]), groups["--pcr"])
     elif cmd == "table":
         table(argv[2], argv[3], argv[4], argv[5:] or ["base", "libprep"])
+    elif cmd == "tailfit":
+        tailfit(float(argv[2]), [json.load(open(p)) for p in argv[3:]])
+    elif cmd == "tailgates":
+        tailgates(argv[2], argv[3], argv[4])
     elif cmd == "selftest":
         selftest()
     else:
