@@ -53,6 +53,7 @@ def allele_counts(d, ind):
     """Per het SNV: chrom, pos, h1, h2 (phased read counts), ref, alt."""
     het = pd.read_csv(d / f"{ind}.het.tsv", sep="\t", header=None, names=["chrom", "pos", "ref", "alt", "gt"])
     ad = pd.read_csv(d / f"{ind}.ad.tsv", sep="\t", header=None, names=["chrom", "pos", "r", "alts", "ad"])
+    het = het[het["gt"].isin(["0|1", "1|0"])]
     x = het.merge(ad, on=["chrom", "pos"], how="left")
     n_ref, n_alt = [], []
     for alt, alts, a in zip(x.alt, x.alts.fillna(""), x.ad.fillna("0")):
@@ -61,7 +62,7 @@ def allele_counts(d, ind):
         n_ref.append(c[0] if c else 0)
         n_alt.append(c[al.index(alt) + 1] if alt in al and al.index(alt) + 1 < len(c) else 0)
     x["nref"], x["nalt"] = n_ref, n_alt
-    h1_alt = x.gt.str[0] == "1"
+    h1_alt = x["gt"].str[0] == "1"
     x["h1"] = np.where(h1_alt, x.nalt, x.nref)
     x["h2"] = np.where(h1_alt, x.nref, x.nalt)
     return x[["chrom", "pos", "h1", "h2", "nref", "nalt"]]

@@ -32,6 +32,7 @@ Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic gro
 | H12 | fitted expression model, calibrated outlier callers; ≥60 samples for 80% recall at \|z\|≥10; aberrant-sample detection | [H12](results/H12_expression_model.md) |
 | H13 / H13b | cross-simulator benchmark; gap closers | [H13](results/H13_cross_simulator.md), [H13b](results/H13b_simulator_gaps.md) |
 | H14 | beta-binomial junction caller | pending (branch `bench/junction-calibration`, not merged yet) |
+| H16 | per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis: eQTL recovery ρ 0.69, ASE at het lead eQTLs ρ 0.37, ref ratio matched; no added OUTRIDER background (4/6 gates) | [H16](results/H16_cohort_genotypes.md) |
 
 ### Defaults
 
