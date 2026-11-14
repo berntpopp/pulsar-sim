@@ -86,6 +86,8 @@ pub enum SpliceEventKind {
     SplicingNoise,
     /// Unspliced nascent pre-mRNA molecule (gene-body window), background, not an event.
     PreMrna,
+    /// Unspliced genomic fragment of a contamination locus (`[[loci]]`, e.g. residual rRNA).
+    Contamination,
 }
 
 impl SpliceEventKind {
@@ -108,6 +110,7 @@ impl SpliceEventKind {
             Self::Fusion => "fusion",
             Self::SplicingNoise => "splicing_noise",
             Self::PreMrna => "pre_mrna",
+            Self::Contamination => "contamination",
         }
     }
 }
