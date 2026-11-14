@@ -18,7 +18,7 @@ set -euo pipefail
 G=$SCRATCH/users/$USER/geno
 SCR=$SCRATCH/users/$USER
 BC=$WORK/users/$USER/miniforge/envs/bcftools/bin/bcftools
-SAMTOOLS=$SCR/h7c/env/bin/samtools
+SAMTOOLS=$WORK/users/$USER/miniforge/envs/plasmicheck/bin/samtools
 PULSAR=$SCR/deprec/target_pulsar_fix5/release/pulsar # fix/outrider-calibration d6cfcab
 PIDX=$SCR/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
 D=$HOME/work/PULSAR/data/raw/h9_large
@@ -99,7 +99,7 @@ case ${1:?step} in
     align_one "$o" --pair "sim_$a/out/$s/R1.fq.gz" "sim_$a/out/$s/R2.fq.gz" ;;
   ase) # allele counts at the individual's panel het SNVs (phased) in the real or sim-G BAM
     a=${2:?real|G} n=$(ind) && d=$([[ $a == real ]] && echo real || echo "aln_$a") && mkdir -p "ase_$a"
-    "$BC" view -s "$n" -g het -v snps -m2 -M2 prep/panel.vcf.gz |
+    "$BC" view -s "$n" -v snps -m2 -M2 prep/panel.vcf.gz | "$BC" view -i 'GT="het"' |
       "$BC" query -f '%CHROM\t%POS\t%REF\t%ALT\t[%GT]\n' >"ase_$a/$n.het.tsv"
     cut -f1,2 "ase_$a/$n.het.tsv" >"ase_$a/$n.sites.tsv"
     "$BC" mpileup -f "$D/GRCh38.fa" -T "ase_$a/$n.sites.tsv" -a AD -d 100000 -A -Q 13 --skip-indels \
