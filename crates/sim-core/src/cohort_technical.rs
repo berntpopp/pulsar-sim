@@ -208,6 +208,17 @@ pub(crate) fn set_composition(samples: &mut [CohortSample], genes: &[CohortGene]
     }
 }
 
+/// `exact_library_size`: scale each sample's expected molecules (latent factors, composition and residual
+/// noise included) to its drawn library size, so realised depth follows `LogNormal(ln depth, depth_sdlog)`.
+pub(crate) fn rescale_to_library_size(samples: &[CohortSample], lambda: &mut [Vec<f64>]) {
+    for (row, s) in lambda.iter_mut().zip(samples) {
+        let total: f64 = row.iter().sum();
+        for v in row.iter_mut().filter(|_| total > 0.0) {
+            *v *= s.library_size / total;
+        }
+    }
+}
+
 impl CohortPlan {
     /// Expected `(mt, rrna)` share of sample `i`'s library (`samples.tsv` truth).
     #[must_use]
@@ -309,6 +320,23 @@ mod tests {
             let s_cfg = plan.sample_config(&cfg, i);
             assert!((s_cfg.pre_mrna_fraction - 0.2).abs() < 1e-12);
             assert_eq!(s_cfg.degradation_per_kb, Some(1.5));
+        }
+    }
+
+    #[test]
+    fn exact_library_size_makes_realised_depth_the_drawn_library_size() {
+        let cfg = SimConfig::default();
+        let reference = build_synthetic_reference(&cfg);
+        let design = CohortDesign {
+            samples: 6,
+            latent_sd: 0.5,
+            exact_library_size: true,
+            ..CohortDesign::default()
+        };
+        let plan = plan_cohort(&cfg, &design, &reference, None).expect("plan");
+        for (i, s) in plan.samples.iter().enumerate() {
+            let reads = plan.sample_config(&cfg, i).read_count;
+            assert_eq!(reads, crate::math::f64_to_usize(s.library_size.round()));
         }
     }
 }

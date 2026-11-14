@@ -25,6 +25,7 @@ pub mod genome;
 pub mod haplotype;
 pub mod libprep;
 pub mod library;
+pub mod loci;
 pub mod long_read;
 pub mod math;
 pub mod molecules;
