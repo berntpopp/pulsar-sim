@@ -14,11 +14,11 @@ use sim_core::{
     plan_cohort_with_qtl, plan_run, simulate_run,
 };
 use sim_io::{
-    io_err, load_cohort_design, load_cohort_genotypes, load_cohort_technical, load_config_file,
-    load_events_file, load_external_reference, load_profile_file, parse_fasta_file,
-    parse_tpm_table, parse_vcf_file, prehash_inputs, read_fastq_file, read_primary_alignments,
-    read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_to_dir, simulate_to_dir,
-    write_profile_file, write_realism_outputs,
+    CohortPart, io_err, load_cohort_design, load_cohort_genotypes, load_cohort_technical,
+    load_config_file, load_events_file, load_external_reference, load_profile_file,
+    parse_fasta_file, parse_tpm_table, parse_vcf_file, prehash_inputs, read_fastq_file,
+    read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_part,
+    simulate_to_dir, write_profile_file, write_realism_outputs,
 };
 use sim_score::{
     CallFormat, score_counts, score_from_paths, score_fusions, score_junction_counts,
@@ -72,7 +72,7 @@ fn usage_text() -> String {
          Usage:\n  \
            pulsar-sim simulate [--config <sim.toml>] [--profile <prof.toml>] [--scenario <preset>] [--mode sr|ont-cdna|ont-drna|hifi] [--out-dir <dir>] [--threads <n>] [--seed <u64>] [--reads <n>] [--pre-mrna <f64>] [--chimera-rate <f64>] [--pcr-dup-rate <f64>] [--gc-bias <f64>] [--nmd-inhibition] [--single] [--strandedness reverse|forward|unstranded] [--read-len <n>] [--frag-mean <f64>] [--frag-sd <f64>] [--sample-id <id>] [--fasta <ref.fa[.gz]> --gtf <ann.gtf[.gz]>] [--vcf <phased.vcf[.gz]>] [--expression-tsv <quant.sf|tpm.tsv>] [--events <events.toml>] [--gzip] [--no-sam] [--quality-binning] [--two-colour] [--antisense-rate <f64>] [--internal-priming-rate <f64>] [--kinnex-truncation-rate <f64>] [--splice-noise <scale>] [--drna-chemistry rna004|rna002] [--hifi-quality-bins revio-q40|revio-q50] [--aligner-gtf-hide-fraction <f64>] [--libprep <libprep.toml>] [--degradation <per_kb>]\n  \
            pulsar-sim matched --out-dir <dir> [--reads <n>] [--seed <u64>] [--threads <n>]\n  \
-           pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [--counts-only] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
+           pulsar-sim cohort --out-dir <dir> [--samples <n>] [--cases <m>] [--design <cohort.toml>] [--counts-only] [--shard <K/N> | --merge] [simulate flags: --config/--mode/--fasta/--gtf/--vcf/--expression-tsv/--threads/--seed ...]\n  \
            pulsar-sim learn-profile --sam <in.sam|bam> --out <profile.toml> [--name <str>]\n  \
            pulsar-sim score --truth-dir <dir> [--sam <truth.sam>] [--vcf <cand.vcf>] [--out <score.json>]\n  \
            pulsar-sim score-outliers --truth <truth_*_outliers.tsv> --calls <tsv> [--format pulsar-fraser|outrider|generic] [--alpha <p>] [--out <json>]\n  \
@@ -258,6 +258,7 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
     let mut design = CohortDesign::default();
     let (mut samples, mut cases) = (None, None);
     let counts_only = args.iter().any(|a| a == "--counts-only");
+    let mut part = CohortPart::All;
     let mut rest = Vec::new();
     let mut idx = 0usize;
     while idx < args.len() {
@@ -267,7 +268,13 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
             ("--design", Some(v)) => design = load_cohort_design(v)?,
             ("--samples", Some(v)) => samples = Some(parse_num(v, "--samples")?),
             ("--cases", Some(v)) => cases = Some(parse_num(v, "--cases")?),
-            ("--counts-only", _) => {
+            ("--shard", Some(v)) => part = parse_shard(v)?,
+            ("--counts-only" | "--merge", _) => {
+                part = if flag == "--merge" {
+                    CohortPart::Merge
+                } else {
+                    part
+                };
                 idx += 1;
                 continue;
             }
@@ -288,10 +295,14 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
     let genotypes = load_cohort_genotypes(&design)?;
     let tpm = load_tpm(&cfg)?;
     let cohort = plan_cohort_with_qtl(&cfg, &design, &plan.reference, tpm.as_ref(), genotypes)?;
-    if counts_only {
-        simulate_cohort_counts_only(&cfg, &cohort)?;
-    } else {
-        simulate_cohort_to_dir(&cfg, &mut plan, &cohort)?;
+    match (counts_only, part) {
+        (true, CohortPart::All) => simulate_cohort_counts_only(&cfg, &cohort)?,
+        (true, _) => {
+            return Err(SimError::InvalidInput(
+                "--counts-only cannot be sharded".into(),
+            ));
+        }
+        (false, _) => simulate_cohort_part(&cfg, &mut plan, &cohort, part)?,
     }
     Ok(format!(
         "simulated cohort: {} samples ({} cases), {} expression + {} splicing outliers in {}",
@@ -301,6 +312,18 @@ fn run_cohort(args: &[String]) -> Result<String, SimError> {
         cohort.splicing_outliers.len(),
         cfg.out_dir.display()
     ))
+}
+
+/// `--shard K/N` (0-based `K < N`).
+fn parse_shard(v: &str) -> Result<CohortPart, SimError> {
+    let (k, n) = v.split_once('/').unwrap_or((v, ""));
+    let (k, n) = (parse_num(k, "--shard K")?, parse_num(n, "--shard N")?);
+    if k >= n {
+        return Err(SimError::InvalidInput(format!(
+            "--shard {v}: need 0 <= K < N"
+        )));
+    }
+    Ok(CohortPart::Shard { k, n })
 }
 
 fn run_learn_profile(args: &[String]) -> Result<String, SimError> {
