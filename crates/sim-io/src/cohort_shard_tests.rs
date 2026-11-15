@@ -68,19 +68,28 @@ fn sharded_cohort_plus_merge_equals_unsharded_run() {
     for (k, v) in &a {
         assert!(b[k] == *v, "{} differs", k.display());
     }
-    // A missing sidecar is an error naming the file.
-    fs::remove_file(out.join("CTRL_01/cohort_tally.json")).expect("rm");
-    let cfg = SimConfig {
-        out_dir: out.clone(),
-        ..SimConfig::default()
+    // A missing sidecar, or one from another sample / seed, is an error naming the file.
+    let merge_err = |seed| {
+        let cfg = SimConfig {
+            out_dir: out.clone(),
+            seed,
+            ..SimConfig::default()
+        };
+        let design = CohortDesign::parse_toml_str(DESIGN).expect("design");
+        let mut plan = plan_run(&cfg, None, None, None).expect("plan");
+        let cohort = plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
+        let part = CohortPart::Merge;
+        simulate_cohort_part(&cfg, &mut plan, &cohort, part)
+            .unwrap_err()
+            .to_string()
     };
-    let design = CohortDesign::parse_toml_str(DESIGN).expect("design");
-    let mut plan = plan_run(&cfg, None, None, None).expect("plan");
-    let cohort = plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
-    let err = simulate_cohort_part(&cfg, &mut plan, &cohort, CohortPart::Merge).unwrap_err();
-    assert!(
-        err.to_string().contains("CTRL_01/cohort_tally.json"),
-        "{err}"
-    );
+    let seed = SimConfig::default().seed;
+    let tally = |s: &str| out.join(s).join("cohort_tally.json");
+    assert!(merge_err(seed.wrapping_add(1)).contains("does not match"));
+    fs::copy(tally("CTRL_02"), tally("CTRL_01")).expect("cp");
+    assert!(merge_err(seed).contains("does not match"));
+    fs::remove_file(tally("CTRL_01")).expect("rm");
+    let err = merge_err(seed);
+    assert!(err.contains("CTRL_01/cohort_tally.json"), "{err}");
     let _ = (fs::remove_dir_all(&out), fs::remove_dir_all(&whole));
 }

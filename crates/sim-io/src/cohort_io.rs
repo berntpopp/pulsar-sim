@@ -123,6 +123,9 @@ pub enum CohortPart {
 /// One sample's share of the cohort tables (`<out>/<sample_id>/cohort_tally.json`).
 #[derive(Serialize, Deserialize)]
 struct SampleTally {
+    /// Plan fingerprint checked on merge (stale sidecar of another design / seed).
+    sample_id: String,
+    read_count: usize,
     molecules: usize,
     /// In `cohort.genes` order.
     gene_counts: Vec<usize>,
@@ -165,11 +168,14 @@ pub fn simulate_cohort_part(
     }
     let mut tallies = Vec::with_capacity(cohort.samples.len());
     for i in 0..cohort.samples.len() {
-        let path = cohort.sample_config(cfg, i).out_dir.join(TALLY);
+        let s_cfg = cohort.sample_config(cfg, i);
+        let path = s_cfg.out_dir.join(TALLY);
         match part {
-            CohortPart::Merge => tallies.push(read_tally(&path, cohort)?),
+            CohortPart::Merge => tallies.push(read_tally(&path, cohort, &s_cfg)?),
             CohortPart::Shard { k, n } if i % n != k => {}
             _ => {
+                // A job killed mid-sample must not leave a previous run's sidecar for merge.
+                let _ = fs::remove_file(&path);
                 let t = simulate_sample(cfg, plan, cohort, i)?;
                 let json = serde_json::to_string(&t)
                     .map_err(|e| SimError::Serialization(e.to_string()))?;
@@ -184,11 +190,17 @@ pub fn simulate_cohort_part(
     write_cohort_tables(&root, cohort, &tallies)
 }
 
-fn read_tally(path: &Path, cohort: &CohortPlan) -> Result<SampleTally, SimError> {
+fn read_tally(
+    path: &Path,
+    cohort: &CohortPlan,
+    s_cfg: &SimConfig,
+) -> Result<SampleTally, SimError> {
     let raw = fs::read_to_string(path).map_err(|e| io_err(path, e))?;
     let t: SampleTally = serde_json::from_str(&raw)
         .map_err(|e| SimError::Serialization(format!("{}: {e}", path.display())))?;
-    if t.gene_counts.len() != cohort.genes.len()
+    if t.sample_id != s_cfg.sample_id
+        || t.read_count != s_cfg.read_count
+        || t.gene_counts.len() != cohort.genes.len()
         || t.junction_reads.len() != cohort.splicing_outliers.len()
     {
         return Err(SimError::InvalidInput(format!(
@@ -296,7 +308,7 @@ fn simulate_sample(
     if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
         let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false)?;
-        return Ok(sample_tally(cohort, &tally, Vec::new()));
+        return Ok(sample_tally(cohort, &s_cfg, &tally, Vec::new()));
     }
     let mut all = specs.clone();
     all.extend(cohort.qtl_events(i, &plan.reference));
@@ -311,15 +323,18 @@ fn simulate_sample(
         .filter(|r| specs.iter().any(|s| s.id == r.event_id))
         .map(|r| (s_cfg.sample_id.clone(), r))
         .collect();
-    Ok(sample_tally(cohort, &tally, rows))
+    Ok(sample_tally(cohort, &s_cfg, &tally, rows))
 }
 
 fn sample_tally(
     cohort: &CohortPlan,
+    s_cfg: &SimConfig,
     tally: &RunTally,
     private_rows: Vec<(String, EventTruth)>,
 ) -> SampleTally {
     SampleTally {
+        sample_id: s_cfg.sample_id.clone(),
+        read_count: s_cfg.read_count,
         molecules: tally.molecules,
         gene_counts: cohort
             .genes

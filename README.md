@@ -233,8 +233,8 @@ pulsar-sim cohort --samples 12 --cases 6 --design cohort.toml --out-dir out/coho
 **Sharding (many nodes).** Samples are independent given the seed, so a large cohort can run as `N` jobs
 with the same arguments plus `--shard K/N` (0-based; job `K` simulates samples `i % N == K`, in design order)
 and then one `--merge` job, which simulates nothing and writes `<out>/cohort/` from the per-sample
-`<out>/<sample_id>/cohort_tally.json` sidecars (every run writes them; a missing one is an error naming the
-path). All jobs need the same `--out-dir`, design, seed and inputs; the result is byte-identical to the
+`<out>/<sample_id>/cohort_tally.json` sidecars (every run writes them; a missing one, or one from another design / seed, is an
+error naming the path). All jobs need the same `--out-dir`, design, seed and inputs; the result is byte-identical to the
 unsharded run. `--counts-only` is not shardable.
 
 ```bash
