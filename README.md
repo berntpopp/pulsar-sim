@@ -2,6 +2,8 @@
 
 Clean-room deterministic diploid RNA-seq read simulator and aligner-agnostic ground-truth scoring suite (`MIT OR Apache-2.0`).
 
+Companion of the [PULSAR](https://github.com/berntpopp/PULSAR) aligner. PULSAR v0.20+ `--out-fraser` tables need pulsar-sim v0.2.1 or newer to score correctly.
+
 `pulsar-sim` generates paired-end Illumina short reads (`sr`), Oxford Nanopore direct RNA (`ont-drna`) and cDNA (`ont-cdna`) long reads, and PacBio HiFi (`hifi`) transcripts with:
 - **Exact Haplotype-to-Reference CIGAR Composition:** Composes maternal (`H1`) and paternal (`H2`) phased SNVs/indels, spliced exon chains (`N`), and sequencing errors (`M/I/D/S`) into reference-coordinate `truth.sam` / `truth.bam` with mandatory per-read self-verification (`ref_span == M + D + N`, `read_len == M + I + S`, exact sequence & `NM:i` replay).
 - **Allele-Specific Expression & Splicing (`ASE` / `ASJ`):** Beta-Binomial allelic ratios (`truth_ase.tsv`), cis-sQTL haplotype junction shifts (`truth_asj.tsv`), and phased `HP:i:1|2` + `PS:i` SAM tags.
