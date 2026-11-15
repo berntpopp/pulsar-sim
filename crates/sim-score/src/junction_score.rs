@@ -146,6 +146,8 @@ fn read_calls(path: &Path, sample: &str) -> Result<Calls, SimError> {
         .rows
         .iter()
         .filter(|r| !any_match || cell(r, sid) == sample)
+        // PULSAR >= 0.20 zero-split annotated-intron (retention) rows are not called junctions.
+        .filter(|r| cell(r, ns).parse::<f64>().is_ok_and(|n| n > 0.0))
     {
         let key = (
             cell(r, chrom).to_owned(),
@@ -292,6 +294,8 @@ q3\t0\tc\t196\t60\t5M2D15M\t*\t0\t0\tAAAAAAAAAAAAAAAAAAAA\tIIIIIIIIIIIIIIIIIIII
         for ((c, s, e), (n, u)) in &truth {
             let _ = writeln!(tsv, "SIM001\t{c}\t{s}\t{e}\t+\t{n}\t{u}\t1");
         }
+        // PULSAR >= 0.20 also writes zero-split annotated-intron rows: not called junctions.
+        let _ = writeln!(tsv, "SIM001\tchr1\t1\t2\t+\t0\t5\t1");
         let calls = out.join("fraser.tsv");
         fs::write(&calls, tsv).expect("w");
         let s = score_junction_counts(&out, &calls, None).expect("score");
@@ -299,6 +303,11 @@ q3\t0\tc\t196\t60\t5M2D15M\t*\t0\t0\tAAAAAAAAAAAAAAAAAAAA\tIIIIIIIIIIIIIIIIIIII
             s.all.n_truth > 3
                 && (s.all.recall - 1.0).abs() < 1e-12
                 && (s.precision - 1.0).abs() < 1e-12
+                && s.n_calls == truth.len(),
+            "n_calls {} vs truth {}, precision {}",
+            s.n_calls,
+            truth.len(),
+            s.precision
         );
         assert!(s.all.split.mae.abs() < 1e-12 && s.all.nonsplit.mae.abs() < 1e-12);
         assert!(s.annotated.n_truth + s.novel.n_truth == s.all.n_truth && s.novel.n_truth > 0);
