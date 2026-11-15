@@ -12,7 +12,7 @@ description = "FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSV/JSON, and pro
 flate2.workspace = true
 rayon.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] } # sidecar f64s must re-read exactly
 sha2.workspace = true
 sim-core.workspace = true
 
