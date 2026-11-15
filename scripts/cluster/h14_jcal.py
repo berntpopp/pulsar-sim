@@ -41,10 +41,11 @@ def name(s):
 def read_one(path):
     d = pd.read_csv(path, sep="\t", usecols=["chrom", "donor_0b", "acceptor_0b", "n_split", "total_denom", "jaccard"])
     c = d.chrom.map(CHROMS)
-    d = d[c.notna()]
+    keep = c.notna() & (d.n_split > 0)  # PULSAR >= 0.20 zero-split retention rows are not split junctions
+    d, c = d[keep], c[keep]
     lo = np.minimum(d.donor_0b, d.acceptor_0b).to_numpy(np.int64)
     hi = np.maximum(d.donor_0b, d.acceptor_0b).to_numpy(np.int64)
-    key = (c[c.notna()].to_numpy(np.int64) << 56) | (lo << 28) | hi
+    key = (c.to_numpy(np.int64) << 56) | (lo << 28) | hi
     return pd.DataFrame({"key": key, "n": d.n_split.to_numpy(np.int32), "N": d.total_denom.to_numpy(np.int32),
                          "J": d.jaccard.to_numpy(np.float32)})
 
@@ -282,6 +283,10 @@ def selftest_cohort():
     key = lambda s: {(int(cells.si[k]), int(junctions.b[cells.jid[k]])) for k in np.nonzero(call_mask(cells, s))[0]}  # noqa: E731
     assert (0, 2500) in key(CHOSEN) and (0, 2500) not in key(CURRENT), (key(CHOSEN), key(CURRENT))
     assert not any(b == 3000 for _, b in key(CHOSEN)), key(CHOSEN)
+    with tempfile.TemporaryDirectory() as tmp:  # PULSAR >= 0.20 zero-split rows are not split junctions
+        p = Path(tmp) / "z.fraser.tsv"
+        p.write_text(hdr + "S\tchr1\t1000\t2000\t+\t5\t1\t6\t0.8\nS\tchr1\t1000\t2600\t+\t0\t6\t6\t0.0\n")
+        assert len(read_one(p)) == 1, read_one(p)
 
 
 if __name__ == "__main__":
