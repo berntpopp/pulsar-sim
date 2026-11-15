@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Popp
     given-names: Bernt
-version: 0.2.1
+version: 0.2.2
 license:
   - MIT
   - Apache-2.0
