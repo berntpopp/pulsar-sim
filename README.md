@@ -230,6 +230,18 @@ gene or transcript ids). Short-read fragments are allocated ∝ TPM × effective
 pulsar-sim cohort --samples 12 --cases 6 --design cohort.toml --out-dir out/cohort [--fasta ref.fa --gtf genes.gtf] [--threads 8]
 ```
 
+**Sharding (many nodes).** Samples are independent given the seed, so a large cohort can run as `N` jobs
+with the same arguments plus `--shard K/N` (0-based; job `K` simulates samples `i % N == K`, in design order)
+and then one `--merge` job, which simulates nothing and writes `<out>/cohort/` from the per-sample
+`<out>/<sample_id>/cohort_tally.json` sidecars (every run writes them; a missing one, or one from another design / seed, is an
+error naming the path). All jobs need the same `--out-dir`, design, seed and inputs; the result is byte-identical to the
+unsharded run. `--counts-only` is not shardable.
+
+```bash
+for k in $(seq 0 19); do sbatch --wrap "pulsar-sim cohort <args> --out-dir out/cohort --shard $k/20"; done
+pulsar-sim cohort <args> --out-dir out/cohort --merge   # after all shards finish
+```
+
 ```toml
 # cohort.toml (all keys optional; defaults shown = GTEx v8 LCL fit, results/H12_expression_model.md)
 depth = 1000000.0            # mean library size (molecules); s_i ~ LogNormal(ln depth, depth_sdlog)

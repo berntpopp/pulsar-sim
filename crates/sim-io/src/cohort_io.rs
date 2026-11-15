@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use sim_core::{
     CohortDesign, CohortPlan, EventTruth, RunPlan, RunTally, SimConfig, SimError, TechnicalTable,
     TpmTable, residual_sd_log2,
@@ -101,6 +103,39 @@ struct Realised {
     molecules: Vec<usize>,
 }
 
+/// Which part of a cohort run this process does: everything, the samples `i % n == k` (no cohort
+/// tables; each sample leaves a `cohort_tally.json` sidecar), or the cohort tables from those sidecars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CohortPart {
+    /// Simulate every sample and write the cohort tables.
+    All,
+    /// Simulate samples `i % n == k` (0-based `k < n`) only.
+    Shard {
+        /// Shard index.
+        k: usize,
+        /// Shard count.
+        n: usize,
+    },
+    /// Simulate nothing; write the cohort tables from every sample's sidecar.
+    Merge,
+}
+
+/// One sample's share of the cohort tables (`<out>/<sample_id>/cohort_tally.json`).
+#[derive(Serialize, Deserialize)]
+struct SampleTally {
+    /// Plan fingerprint checked on merge (stale sidecar of another design / seed).
+    sample_id: String,
+    read_count: usize,
+    molecules: usize,
+    /// In `cohort.genes` order.
+    gene_counts: Vec<usize>,
+    /// In `cohort.splicing_outliers` order.
+    junction_reads: Vec<usize>,
+    private_rows: Vec<(String, EventTruth)>,
+}
+
+const TALLY: &str = "cohort_tally.json";
+
 /// Simulate every cohort sample to `<out>/<sample_id>/` (one at a time, bounded memory) and
 /// write the cohort truth tables to `<out>/cohort/` from the streamed tallies.
 pub fn simulate_cohort_to_dir(
@@ -108,27 +143,95 @@ pub fn simulate_cohort_to_dir(
     plan: &mut RunPlan,
     cohort: &CohortPlan,
 ) -> Result<(), SimError> {
+    simulate_cohort_part(cfg, plan, cohort, CohortPart::All)
+}
+
+/// [`simulate_cohort_to_dir`] split across processes; shards then `Merge` give the same bytes.
+pub fn simulate_cohort_part(
+    cfg: &SimConfig,
+    plan: &mut RunPlan,
+    cohort: &CohortPlan,
+    part: CohortPart,
+) -> Result<(), SimError> {
     let root = cfg.out_dir.join("cohort");
-    fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
-    write_reference_files(cfg, &root, &plan.reference)?;
-    let n = cohort.samples.len();
+    match part {
+        CohortPart::Shard { k, n } if k >= n => {
+            return Err(SimError::InvalidInput(format!(
+                "shard {k}/{n}: need 0 <= K < N"
+            )));
+        }
+        CohortPart::Shard { .. } => {}
+        CohortPart::All | CohortPart::Merge => {
+            fs::create_dir_all(&root).map_err(|e| io_err(&root, e))?;
+            write_reference_files(cfg, &root, &plan.reference)?;
+        }
+    }
+    let mut tallies = Vec::with_capacity(cohort.samples.len());
+    for i in 0..cohort.samples.len() {
+        let s_cfg = cohort.sample_config(cfg, i);
+        let path = s_cfg.out_dir.join(TALLY);
+        match part {
+            CohortPart::Merge => tallies.push(read_tally(&path, cohort, &s_cfg)?),
+            CohortPart::Shard { k, n } if i % n != k => {}
+            _ => {
+                // A job killed mid-sample must not leave a previous run's sidecar for merge.
+                let _ = fs::remove_file(&path);
+                let t = simulate_sample(cfg, plan, cohort, i)?;
+                let json = serde_json::to_string(&t)
+                    .map_err(|e| SimError::Serialization(e.to_string()))?;
+                write(&path, &json)?;
+                tallies.push(t);
+            }
+        }
+    }
+    if let CohortPart::Shard { .. } = part {
+        return Ok(());
+    }
+    write_cohort_tables(&root, cohort, &tallies)
+}
+
+fn read_tally(
+    path: &Path,
+    cohort: &CohortPlan,
+    s_cfg: &SimConfig,
+) -> Result<SampleTally, SimError> {
+    let raw = fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+    let t: SampleTally = serde_json::from_str(&raw)
+        .map_err(|e| SimError::Serialization(format!("{}: {e}", path.display())))?;
+    if t.sample_id != s_cfg.sample_id
+        || t.read_count != s_cfg.read_count
+        || t.gene_counts.len() != cohort.genes.len()
+        || t.junction_reads.len() != cohort.splicing_outliers.len()
+    {
+        return Err(SimError::InvalidInput(format!(
+            "{}: tally does not match this cohort plan (different design/seed/reference?)",
+            path.display()
+        )));
+    }
+    Ok(t)
+}
+
+fn write_cohort_tables(
+    root: &Path,
+    cohort: &CohortPlan,
+    tallies: &[SampleTally],
+) -> Result<(), SimError> {
+    let n = tallies.len();
     let mut real = Realised {
         counts: vec![vec![0; n]; cohort.genes.len()],
         junctions: vec![vec![0; n]; cohort.splicing_outliers.len()],
         molecules: vec![0; n],
     };
     let mut private_rows = Vec::new();
-    for i in 0..n {
-        let (tally, rows) = simulate_sample(cfg, plan, cohort, i)?;
-        private_rows.extend(rows);
-        for (g, gene) in cohort.genes.iter().enumerate() {
-            real.counts[g][i] = tally.gene_molecules(&gene.gene_id);
+    for (i, t) in tallies.iter().enumerate() {
+        private_rows.extend(t.private_rows.iter().cloned());
+        for (g, &c) in t.gene_counts.iter().enumerate() {
+            real.counts[g][i] = c;
         }
-        for (k, o) in cohort.splicing_outliers.iter().enumerate() {
-            real.junctions[k][i] =
-                tally.junction_reads(&o.chrom, o.intron_start_0b, o.intron_end_0b);
+        for (k, &c) in t.junction_reads.iter().enumerate() {
+            real.junctions[k][i] = c;
         }
-        real.molecules[i] = tally.molecules;
+        real.molecules[i] = t.molecules;
     }
     write(
         &root.join("truth_sample_events.tsv"),
@@ -138,7 +241,7 @@ pub fn simulate_cohort_to_dir(
         &root.join("truth_event_expression.tsv"),
         &event_expression_tsv(cohort, &real, &private_rows),
     )?;
-    write_expression_tables(&root, cohort, &real)?;
+    write_expression_tables(root, cohort, &real)?;
     write(
         &root.join("truth_splicing_outliers.tsv"),
         &splicing_outliers_tsv(cohort, &real),
@@ -184,13 +287,13 @@ fn write_expression_tables(
 }
 
 /// Stream sample `i`: the shared plan, or (with `[[sample_event]]`s or genotypes) a fork carrying
-/// them. Returns the tally and the sample's private event truth rows.
+/// them. Returns the sample's cohort-table tally (with its private event truth rows).
 fn simulate_sample(
     cfg: &SimConfig,
     plan: &mut RunPlan,
     cohort: &CohortPlan,
     i: usize,
-) -> Result<(RunTally, Vec<(String, EventTruth)>), SimError> {
+) -> Result<SampleTally, SimError> {
     let s_cfg = cohort.sample_config(cfg, i);
     let expr = cohort.sample_expression(i);
     let specs = cohort.design.private_events(&s_cfg.sample_id);
@@ -205,7 +308,7 @@ fn simulate_sample(
     if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
         let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false)?;
-        return Ok((tally, Vec::new()));
+        return Ok(sample_tally(cohort, &s_cfg, &tally, Vec::new()));
     }
     let mut all = specs.clone();
     all.extend(cohort.qtl_events(i, &plan.reference));
@@ -220,7 +323,31 @@ fn simulate_sample(
         .filter(|r| specs.iter().any(|s| s.id == r.event_id))
         .map(|r| (s_cfg.sample_id.clone(), r))
         .collect();
-    Ok((tally, rows))
+    Ok(sample_tally(cohort, &s_cfg, &tally, rows))
+}
+
+fn sample_tally(
+    cohort: &CohortPlan,
+    s_cfg: &SimConfig,
+    tally: &RunTally,
+    private_rows: Vec<(String, EventTruth)>,
+) -> SampleTally {
+    SampleTally {
+        sample_id: s_cfg.sample_id.clone(),
+        read_count: s_cfg.read_count,
+        molecules: tally.molecules,
+        gene_counts: cohort
+            .genes
+            .iter()
+            .map(|g| tally.gene_molecules(&g.gene_id))
+            .collect(),
+        junction_reads: cohort
+            .splicing_outliers
+            .iter()
+            .map(|o| tally.junction_reads(&o.chrom, o.intron_start_0b, o.intron_end_0b))
+            .collect(),
+        private_rows,
+    }
 }
 
 fn write(path: &Path, body: &str) -> Result<(), SimError> {
@@ -437,162 +564,5 @@ fn splicing_outliers_tsv(cohort: &CohortPlan, real: &Realised) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sim_core::{plan_cohort, plan_run};
-
-    fn run_cohort(threads: usize, tag: &str) -> std::path::PathBuf {
-        let out = std::env::temp_dir().join(format!("pulsar_sim_cohort_{tag}"));
-        let _ = fs::remove_dir_all(&out);
-        let cfg = SimConfig {
-            threads,
-            out_dir: out.clone(),
-            write_sam: false,
-            ..SimConfig::default()
-        };
-        let design = CohortDesign {
-            samples: 6,
-            cases: 2,
-            depth: 4_000.0,
-            latent_factors: 1,
-            expression_outlier_freq: 0.05,
-            splicing_outlier_freq: 0.4,
-            ..CohortDesign::default()
-        };
-        let mut plan = plan_run(&cfg, None, None, None).expect("plan");
-        let cohort = plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
-        simulate_cohort_to_dir(&cfg, &mut plan, &cohort).expect("cohort run");
-        out
-    }
-
-    fn rows(path: &Path) -> Vec<Vec<String>> {
-        fs::read_to_string(path)
-            .expect("read")
-            .lines()
-            .skip(1)
-            .map(|l| l.split('\t').map(String::from).collect())
-            .collect()
-    }
-
-    #[test]
-    fn cohort_is_thread_deterministic_and_truth_matches_reads() {
-        let a = run_cohort(1, "t1");
-        let b = run_cohort(4, "t4");
-        for f in [
-            "cohort/samples.tsv",
-            "cohort/truth_counts.tsv",
-            "cohort/truth_splicing_outliers.tsv",
-            "cohort/truth_expression_outliers.tsv",
-            "CASE_02/truth.bam",
-        ] {
-            assert_eq!(
-                fs::read(a.join(f)).ok(),
-                fs::read(b.join(f)).ok(),
-                "{f} differs"
-            );
-        }
-        let samples = rows(&a.join("cohort/samples.tsv"));
-        assert_eq!(samples.len(), 6);
-        let sample_ids: Vec<&str> = samples.iter().map(|r| r[0].as_str()).collect();
-        // Truth counts equal the per-sample streamed molecule totals.
-        let counts = rows(&a.join("cohort/truth_counts.tsv"));
-        for (i, s) in samples.iter().enumerate() {
-            let total: usize = counts
-                .iter()
-                .map(|r| r[i + 1].parse::<usize>().expect("n"))
-                .sum();
-            assert_eq!(total.to_string(), s[5], "sample {}", s[0]);
-        }
-        let splice = rows(&a.join("cohort/truth_splicing_outliers.tsv"));
-        assert!(splice.len() > 1);
-        let mut moved = 0usize;
-        for r in &splice {
-            assert!(
-                sample_ids.contains(&r[0].as_str()),
-                "truth row for unsimulated sample"
-            );
-            let frac = r[11].parse::<f64>().expect("j") / r[12].parse::<f64>().expect("g").max(1.0);
-            let base: f64 = r[13].parse().expect("median");
-            let up = r[10] == "up";
-            moved += usize::from(if up { frac > base } else { frac < base });
-        }
-        assert!(
-            moved * 10 >= splice.len() * 7,
-            "{moved}/{} outliers visible in junction reads",
-            splice.len()
-        );
-        for r in rows(&a.join("cohort/truth_expression_outliers.tsv")) {
-            assert!(sample_ids.contains(&r[0].as_str()));
-        }
-        let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
-    }
-
-    #[test]
-    fn cohort_samples_write_event_truth_consistent_with_reads() {
-        let out = std::env::temp_dir().join("pulsar_sim_cohort_events");
-        let _ = fs::remove_dir_all(&out);
-        let ev = "[[event]]\nid = \"PTC\"\nkind = \"ptc_nmd\"\ngene = \"GENE3\"\nhaplotype = 1\nnmd_escape = 0.25\n";
-        let cfg = SimConfig {
-            out_dir: out.clone(),
-            write_sam: false,
-            event: sim_core::parse_events_toml(ev).expect("events"),
-            ..SimConfig::default()
-        };
-        let design = CohortDesign {
-            samples: 3,
-            cases: 1,
-            depth: 20_000.0,
-            latent_factors: 1,
-            dispersion_hv_frac: 0.0, // event plumbing test: keep the event gene expressed
-            dispersion_scatter_sd: 0.5,
-            ..CohortDesign::default()
-        };
-        let mut plan = plan_run(&cfg, None, None, None).expect("plan");
-        let cohort = plan_cohort(&cfg, &design, &plan.reference, None).expect("cohort");
-        simulate_cohort_to_dir(&cfg, &mut plan, &cohort).expect("cohort run");
-        let samples = rows(&out.join("cohort/samples.tsv"));
-        let counts = rows(&out.join("cohort/truth_counts.tsv"));
-        let gene3 = counts
-            .iter()
-            .find(|r| r[0] == "GENE3")
-            .expect("GENE3 counts");
-        let num = |v: &str| v.parse::<f64>().expect("num");
-        for (i, s) in samples.iter().enumerate() {
-            let ev_rows = rows(&out.join(&s[0]).join("truth_events.tsv"));
-            let r = ev_rows.iter().find(|r| r[0] == "PTC").expect("PTC row");
-            assert!(out.join(&s[0]).join("truth_dog.tsv").exists());
-            // Event gene molecules are the same streamed reads the cohort count matrix reports.
-            assert_eq!(num(&r[19]) + num(&r[20]), num(&gene3[i + 1]), "{}", s[0]);
-            let (o1, o2) = (num(&r[15]), num(&r[16]));
-            let expected = num(&r[13]);
-            assert!((expected - 0.2).abs() < 1e-3, "expected_aaf {expected}");
-            let n = o1 + o2;
-            let sd = (expected * (1.0 - expected) / n).sqrt();
-            assert!(
-                n > 100.0 && (o1 / n - expected).abs() < 4.0 * sd,
-                "{} {o1}/{n}",
-                s[0]
-            );
-        }
-        let _ = fs::remove_dir_all(&out);
-    }
-
-    #[test]
-    fn tpm_table_parses_salmon_and_headerless() {
-        let dir = std::env::temp_dir().join("pulsar_sim_tpm_parse");
-        fs::create_dir_all(&dir).expect("dir");
-        let salmon = dir.join("quant.sf");
-        fs::write(
-            &salmon,
-            "Name\tLength\tEffectiveLength\tTPM\tNumReads\nT1\t900\t700\t12.5\t40\n",
-        )
-        .expect("w");
-        assert!((parse_tpm_table(&salmon).expect("salmon")["T1"] - 12.5).abs() < 1e-12);
-        let plain = dir.join("plain.tsv");
-        fs::write(&plain, "G1\t3\nG2\t0\n").expect("w");
-        assert_eq!(parse_tpm_table(&plain).expect("plain").len(), 2);
-        fs::write(&plain, "G1\t-3\n").expect("w");
-        assert!(parse_tpm_table(&plain).is_err());
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "cohort_io_tests.rs"]
+mod tests;
