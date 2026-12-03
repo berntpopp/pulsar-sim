@@ -1,5 +1,7 @@
 //! Reference-coordinate CIGAR composition, SAM alignment records, and mandatory self-verifier.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use crate::config::SimError;
@@ -60,6 +62,17 @@ impl CigarOp {
     }
 }
 
+/// Append a canonical SAM CIGAR string (e.g. `75M360N75M`, or `*` if empty) directly to `out`.
+pub fn write_cigar(ops: &[CigarOp], out: &mut String) {
+    if ops.is_empty() {
+        out.push('*');
+        return;
+    }
+    for op in ops {
+        let _ = write!(out, "{}{}", op.len(), op.code());
+    }
+}
+
 /// Format a slice of `CigarOp` into a canonical SAM CIGAR string (e.g. `75M360N75M`).
 #[must_use]
 pub fn format_cigar(ops: &[CigarOp]) -> String {
@@ -67,10 +80,7 @@ pub fn format_cigar(ops: &[CigarOp]) -> String {
         return String::from("*");
     }
     let mut out = String::with_capacity(ops.len() * 4);
-    for op in ops {
-        out.push_str(&op.len().to_string());
-        out.push(op.code());
-    }
+    write_cigar(ops, &mut out);
     out
 }
 
@@ -346,7 +356,9 @@ fn build_core_cigar_and_edits(
             *nm += 1;
             continue;
         };
-        if let Some(p_ref) = prev_ref {
+        if let Some(p_ref) = prev_ref
+            && curr_ref > p_ref + 1
+        {
             push_ref_gap(
                 (p_ref + 1, curr_ref),
                 exons,
@@ -483,12 +495,12 @@ fn replay_and_check_edits(aln: &TruthAlignment, ref_slice: &[u8]) -> Result<(), 
                 ref_cursor += *len;
             }
             ReplayEdit::Aligned { len, subs } => {
-                let mut seg = ref_slice[ref_cursor..ref_cursor + *len].to_vec();
+                let start = reconstructed.len();
+                reconstructed.extend_from_slice(&ref_slice[ref_cursor..ref_cursor + *len]);
                 for &(offset, alt_b) in subs {
-                    seg[offset] = alt_b;
+                    reconstructed[start + offset] = alt_b;
                     replay_nm += 1;
                 }
-                reconstructed.extend_from_slice(&seg);
                 ref_cursor += *len;
             }
         }

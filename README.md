@@ -75,8 +75,8 @@ the fitted count model but no splicing noise or pre-mRNA.
 
 Configs saved before the RNA004 default have no `drna_chemistry` key and now load as `rna004`; add `drna_chemistry = "rna002"` to reproduce an old dRNA run. With a GENCODE GTF, isoforms are weighted from its tags: `Ensembl_canonical` 10×, `retained_intron` 0.3×, and non-poly(A) small-RNA genes 0.01×. Transcript-level rows in `--expression-tsv` override them; gene-level rows keep them for the split between isoforms.
 
-- **Streaming engine:** bounded memory (~200 MB synthetic, 8.1 GB on GRCh38 + GENCODE v46 + HG002), byte-identical output for any `--threads`, spec-conformant BGZF `truth.bam` (`samtools quickcheck`-clean), parallel BGZF `--gzip` FASTQ, optional `truth.sam` (`--no-sam`), per-file SHA-256 in `truth.prov.json`.
-- **Throughput:** ~200k read pairs/s with BAM + FASTQ.gz on 16 threads (synthetic); 1M stranded pairs on the whole human genome in 61 s (`results/H6_whole_genome_scaling.md`).
+- **Streaming engine:** bounded memory (~170–245 MB synthetic across SR / ONT cDNA / HiFi, ~4.0 GB on GRCh38 + GENCODE v46 via single-pass parallel exon+CDS GTF streaming), chunk-boundary-invariant spec-conformant BGZF `truth.bam` (`samtools quickcheck`-clean) and `--gzip` FASTQ (byte-identical for any `--threads`), optional `truth.sam` (`--no-sam`), per-file SHA-256 in `truth.prov.json`.
+- **Throughput:** ~250k SR read pairs/s, ~110k ONT cDNA reads/s, and ~100k HiFi reads/s with BAM + FASTQ.gz on 16 threads (synthetic); 200k SR pairs on GRCh38 + GENCODE v46 in 8.1 s; `realism --real-fastq` streams up to `--max-reads` with exact integer Phred histograms (`-75%` RSS, `2.15×` faster on SG-NEx cDNA).
 - **Validation:** `results/H4_realism.md` (real-data realism), `results/H5_e2e.md` (every PULSAR platform, `scripts/e2e_pulsar.sh`), `results/H6_whole_genome_scaling.md`, `results/H7_pilot.md` (real-genome rare-disease cohort through PULSAR + pulsar-analyses; `scripts/cluster/h7_cohort_benchmark.sh`). Heavy runs go to SLURM via `scripts/cluster_run.sh`.
 
 ## Quick Start

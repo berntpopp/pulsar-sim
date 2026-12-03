@@ -13,6 +13,7 @@ pub mod genotypes;
 pub mod parsers;
 pub mod sam_bam;
 pub mod truth_events;
+mod vcf;
 pub mod writer;
 
 use std::collections::BTreeMap;
@@ -36,8 +37,8 @@ pub use cohort_io::{
 pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
-    parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_text_file,
-    write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
+    parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_fastq_file_limited,
+    read_text_file, write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
 };
 pub use sam_bam::{
     parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,

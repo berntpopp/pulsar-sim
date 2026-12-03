@@ -34,8 +34,10 @@ use crate::sites::SiteIndex;
 use crate::splice_noise::noisy_tx;
 use crate::trace_window::LazyTrace;
 
-/// Molecules simulated per ordered parallel chunk (bounds peak memory independent of `read_count`).
-pub const CHUNK_MOLECULES: usize = 1 << 15;
+/// Molecules simulated per ordered parallel chunk for short-read runs (bounds peak memory).
+pub const CHUNK_MOLECULES_SR: usize = 16_384;
+/// Molecules simulated per ordered parallel chunk for long-read runs (bounds peak memory).
+pub const CHUNK_MOLECULES_LR: usize = 4_096;
 
 /// Immutable per-sample plan: reference, haplotypes, truth priors, and the sampling table.
 #[derive(Debug)]
@@ -151,6 +153,7 @@ impl RunPlan {
             Ok(p) => p,
             Err(e) => {
                 self.reference.chroms = reference.chroms;
+                self.reference.cds = reference.cds;
                 return Err(e);
             }
         };
@@ -558,9 +561,14 @@ where
         editing: vec![(0, 0); plan.editing_sites.len()],
         ..RunTally::default()
     };
+    let chunk_size = if cfg.read_mode == ReadMode::Sr {
+        CHUNK_MOLECULES_SR
+    } else {
+        CHUNK_MOLECULES_LR
+    };
     let families = PcrFamilies::new(cfg);
     let generate = |start: usize| -> Result<Vec<MoleculeResult>, SimError> {
-        let end = (start + CHUNK_MOLECULES).min(cfg.read_count);
+        let end = (start + chunk_size).min(cfg.read_count);
         let origins = families.origins(cfg, start..end);
         (start..end)
             .into_par_iter()
@@ -596,7 +604,7 @@ where
             if ready.is_none() {
                 return Ok(tally);
             }
-            start += CHUNK_MOLECULES;
+            start += chunk_size;
         }
     })
 }
