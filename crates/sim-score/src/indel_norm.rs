@@ -11,6 +11,9 @@ const MAX_REPEAT_SHIFT_BP: usize = 32;
 
 /// Indel matching invariant to VCF left/right normalization across homopolymers and tandem repeats:
 /// shifting an indel left by 1 bp cyclically rotates its trimmed core string.
+/// Matches all exact `(chrom, pos_0b, ref, alt)` calls first (case-insensitive), then pairs
+/// remaining candidates with the closest unused repeat-shifted equivalent so scoring is
+/// independent of candidate VCF ordering.
 pub(crate) fn indel_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
     if truth.is_empty() && cand.is_empty() {
         return 1.0;
@@ -25,32 +28,30 @@ pub(crate) fn indel_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant])
     for list in by_chrom.values_mut() {
         list.sort_by_key(|(t, _)| t.pos_0b);
     }
+    let mut matched_cand = vec![false; cand.len()];
     let mut tp = 0usize;
-    for c in cand {
+    // Pass 1: reserve all exact matches so an earlier shifted candidate cannot steal a truth site.
+    for (ci, &c) in cand.iter().enumerate() {
         let Some(list) = by_chrom.get_mut(c.chrom.as_str()) else {
             continue;
         };
-        let lo_pos = c.pos_0b.saturating_sub(MAX_REPEAT_SHIFT_BP);
-        let hi_pos = c.pos_0b.saturating_add(MAX_REPEAT_SHIFT_BP);
-        let lo = list.partition_point(|(t, _)| t.pos_0b < lo_pos);
-        // Prefer exact match first before accepting a repeat-shifted equivalent.
-        let hit = list[lo..]
+        let lo = list.partition_point(|(t, _)| t.pos_0b < c.pos_0b);
+        if let Some(off) = list[lo..]
             .iter()
-            .take_while(|(t, _)| t.pos_0b <= hi_pos)
-            .position(|(t, used)| {
-                !used
-                    && t.pos_0b == c.pos_0b
-                    && t.ref_bases == c.ref_bases
-                    && t.alt_bases == c.alt_bases
-            })
-            .or_else(|| {
-                list[lo..]
-                    .iter()
-                    .take_while(|(t, _)| t.pos_0b <= hi_pos)
-                    .position(|(t, used)| !used && same_vcf_indel(t, c))
-            });
-        if let Some(off) = hit {
+            .take_while(|(t, _)| t.pos_0b == c.pos_0b)
+            .position(|(t, used)| !used && exact_vcf_indel(t, c))
+        {
             list[lo + off].1 = true;
+            matched_cand[ci] = true;
+            tp += 1;
+        }
+    }
+    // Pass 2: match remaining candidates to the closest unused cyclic-rotation equivalent.
+    for (ci, &c) in cand.iter().enumerate() {
+        if !matched_cand[ci]
+            && let Some(list) = by_chrom.get_mut(c.chrom.as_str())
+            && claim_closest_shifted(list, c)
+        {
             tp += 1;
         }
     }
@@ -60,14 +61,36 @@ pub(crate) fn indel_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant])
     )
 }
 
-fn same_vcf_indel(t: &PhasedVariant, c: &PhasedVariant) -> bool {
-    if t.chrom != c.chrom {
-        return false;
-    }
-    if t.pos_0b == c.pos_0b && t.ref_bases == c.ref_bases && t.alt_bases == c.alt_bases {
+fn claim_closest_shifted(list: &mut [(&PhasedVariant, bool)], c: &PhasedVariant) -> bool {
+    let lo_pos = c.pos_0b.saturating_sub(MAX_REPEAT_SHIFT_BP);
+    let hi_pos = c.pos_0b.saturating_add(MAX_REPEAT_SHIFT_BP);
+    let lo = list.partition_point(|(t, _)| t.pos_0b < lo_pos);
+    let best = list[lo..]
+        .iter()
+        .take_while(|(t, _)| t.pos_0b <= hi_pos)
+        .enumerate()
+        .filter(|(_, (t, used))| !used && same_vcf_indel(t, c))
+        .min_by_key(|(_, (t, _))| (t.pos_0b.abs_diff(c.pos_0b), t.pos_0b))
+        .map(|(off, _)| off);
+    if let Some(off) = best {
+        list[lo + off].1 = true;
         return true;
     }
-    if t.pos_0b.abs_diff(c.pos_0b) > MAX_REPEAT_SHIFT_BP {
+    false
+}
+
+fn exact_vcf_indel(t: &PhasedVariant, c: &PhasedVariant) -> bool {
+    t.chrom == c.chrom
+        && t.pos_0b == c.pos_0b
+        && t.ref_bases.eq_ignore_ascii_case(&c.ref_bases)
+        && t.alt_bases.eq_ignore_ascii_case(&c.alt_bases)
+}
+
+fn same_vcf_indel(t: &PhasedVariant, c: &PhasedVariant) -> bool {
+    if exact_vcf_indel(t, c) {
+        return true;
+    }
+    if t.chrom != c.chrom || t.pos_0b.abs_diff(c.pos_0b) > MAX_REPEAT_SHIFT_BP {
         return false;
     }
     let (tr, ta) = trim_alleles(&t.ref_bases, &t.alt_bases);
@@ -129,5 +152,18 @@ mod tests {
         assert!((indel_subset_f1(&[&t_hom], &[&c_hom]) - 1.0).abs() < 1e-12);
         assert!((indel_subset_f1(&[&t_rep], &[&c_rep]) - 1.0).abs() < 1e-12);
         assert!((indel_subset_f1(&[&t_hom], &[&c_wrong]) - 0.0).abs() < 1e-12);
+
+        // Exact matches are reserved before shifted matches, so unsorted candidates cannot steal.
+        let t1 = mk(100, b"AT", b"A");
+        let t2 = mk(135, b"AT", b"A");
+        let c_shifted = mk(115, b"AT", b"A");
+        let c_exact = mk(100, b"AT", b"A");
+        assert!((indel_subset_f1(&[&t1, &t2], &[&c_shifted, &c_exact]) - 1.0).abs() < 1e-12);
+        // Duplicate identical candidates count as 1 TP + 1 FP (F1 = 2/3), not 2 TPs.
+        assert!((indel_subset_f1(&[&t1], &[&c_exact, &c_exact]) - (2.0 / 3.0)).abs() < 1e-12);
+        // Case-insensitive exact match works even for complex multi-base substitutions/indels.
+        let t_cx = mk(200, b"atc", b"gg");
+        let c_cx = mk(200, b"ATC", b"GG");
+        assert!((indel_subset_f1(&[&t_cx], &[&c_cx]) - 1.0).abs() < 1e-12);
     }
 }
