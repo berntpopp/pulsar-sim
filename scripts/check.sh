@@ -2,7 +2,7 @@
 # Single entry point for every PULSAR quality gate, locally and in CI.
 #
 #   scripts/check.sh            # = fast: fmt lint loc test (pre-push, seconds when warm)
-#   scripts/check.sh full       # fast + doctest docs shear typos deny (before PR / merge)
+#   scripts/check.sh full       # fast + doctest docs shear typos deny meta (before PR / merge)
 #   scripts/check.sh lint test  # any subset of steps, in order
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -43,10 +43,27 @@ step_loc() {
   return "$bad"
 }
 
+step_meta() {
+  local cargo_ver cff_ver bad=0
+  cargo_ver=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/, ""); print; exit}' Cargo.toml)
+  cff_ver=$(awk '/^version:[[:space:]]*/{sub(/^version:[[:space:]]*/, ""); gsub(/["'\''[:space:]]/, ""); print; exit}' CITATION.cff)
+  if [[ -z $cargo_ver || $cargo_ver != "$cff_ver" ]]; then
+    echo "version mismatch: Cargo.toml ($cargo_ver) != CITATION.cff ($cff_ver)" >&2
+    bad=1
+  fi
+  for f in LICENSE-MIT LICENSE-APACHE; do
+    if [[ ! -f $f ]]; then
+      echo "missing required license file: $f" >&2
+      bad=1
+    fi
+  done
+  return "$bad"
+}
+
 steps=("$@")
 case "${1:-fast}" in
   fast) (($# <= 1)) || { echo "use 'fast' alone" >&2; exit 2; }; steps=(fmt lint loc test) ;;
-  full) (($# <= 1)) || { echo "use 'full' alone" >&2; exit 2; }; steps=(fmt lint loc test doctest docs shear typos deny) ;;
+  full) (($# <= 1)) || { echo "use 'full' alone" >&2; exit 2; }; steps=(fmt lint loc test doctest docs shear typos deny meta) ;;
 esac
 
 for s in "${steps[@]}"; do
