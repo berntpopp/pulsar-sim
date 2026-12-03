@@ -10,6 +10,7 @@ mod cohort_private_tests;
 #[cfg(test)]
 mod cohort_shard_tests;
 pub mod genotypes;
+mod matched;
 pub mod parsers;
 pub mod sam_bam;
 pub mod truth_events;
@@ -25,9 +26,9 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sim_core::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
-    GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, ReferenceData, RnaEditingSite,
-    RunPlan, RunTally, RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind,
-    SpliceOutlierTruth, Strand, TruthAlignment, finalize_truth, stream_run,
+    GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite, RunPlan, RunTally,
+    RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
+    TruthAlignment, finalize_truth, stream_run,
 };
 
 pub use cohort_io::{
@@ -35,6 +36,7 @@ pub use cohort_io::{
     simulate_cohort_counts_only, simulate_cohort_part, simulate_cohort_to_dir,
 };
 pub use genotypes::{load_cohort_genotypes, parse_qtl_tsv, parse_vcf_sample, truth_qtl_tsv};
+pub use matched::simulate_matched_to_dir;
 pub use parsers::{
     load_external_reference, parse_fasta_file, parse_fasta_str, parse_gtf_file, parse_gtf_str,
     parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_fastq_file_limited,
@@ -158,9 +160,11 @@ pub fn write_simulation_outputs(
     write_sidecars(cfg, digests, run.alignments.len())
 }
 
+pub(crate) use matched::write_reference_files;
+
 /// Stream a run straight to disk: bounded memory regardless of `read_count`.
 pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
-    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true)?;
+    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true, None)?;
     Ok(manifest)
 }
 
@@ -170,11 +174,13 @@ pub(crate) fn stream_sample_to_dir(
     cfg: &SimConfig,
     plan: &RunPlan,
     standalone: bool,
+    shared_fasta: Option<&Path>,
 ) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
     let (streamed, copied) = std::thread::scope(|s| {
         // The reference copy does not depend on the reads: write it while they stream.
-        let copy = standalone
-            .then(|| s.spawn(|| write_reference_files(cfg, &cfg.out_dir, &plan.reference)));
+        let copy = standalone.then(|| {
+            s.spawn(|| matched::write_ref_shared(cfg, &cfg.out_dir, &plan.reference, shared_fasta))
+        });
         let streamed = RunWriter::create(cfg, &plan.reference).and_then(|mut writer| {
             let tally = stream_run(cfg, plan, |chunk| writer.write_chunk(chunk))?;
             Ok((tally, writer.finish()?))
@@ -213,17 +219,6 @@ pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), Sim
     };
     write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))?;
     aligner_gtf::write_junction_novelty(cfg, &run.reference.transcripts, &truth.junction_truth)
-}
-
-pub(crate) fn write_reference_files(
-    cfg: &SimConfig,
-    out_dir: &Path,
-    reference: &ReferenceData,
-) -> Result<(), SimError> {
-    fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
-    write_fasta_file(out_dir.join("reference.fa"), &reference.chroms)?;
-    write_gtf_file(out_dir.join("transcripts.gtf"), &reference.transcripts)?;
-    aligner_gtf::write_aligner_annotation(cfg, out_dir, &reference.transcripts)
 }
 
 type TableJob<'a> = Box<dyn Fn() -> Result<(), SimError> + Send + Sync + 'a>;
