@@ -281,9 +281,12 @@ fn eval_variants(truth_vars: &[PhasedVariant], cand_vars: &[PhasedVariant]) -> (
     let c_indels: Vec<&PhasedVariant> = cand_vars.iter().filter(|v| !v.is_snv()).collect();
     (
         variant_subset_f1(&t_snps, &c_snps),
-        variant_subset_f1(&t_indels, &c_indels),
+        indel_subset_f1(&t_indels, &c_indels),
     )
 }
+
+mod indel_norm;
+use indel_norm::indel_subset_f1;
 
 fn variant_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
     if truth.is_empty() && cand.is_empty() {
