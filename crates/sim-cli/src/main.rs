@@ -6,19 +6,17 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sim_core::haplotype::synthesize_phased_variants;
 use sim_core::{
     CohortDesign, DrnaChemistry, HifiQualityBins, LibPrep, ObservedDistributions, ReadMode,
-    RunPlan, ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable,
-    build_synthetic_reference, compare_distributions, format_cigar, learn_profile_from_alignments,
-    plan_cohort_with_qtl, plan_run, simulate_run,
+    RunPlan, ScenarioPreset, SimConfig, SimError, Strandedness, TpmTable, compare_distributions,
+    format_cigar, learn_profile_from_alignments, plan_cohort_with_qtl, plan_run, simulate_run,
 };
 use sim_io::{
     CohortPart, io_err, load_cohort_design, load_cohort_genotypes, load_cohort_technical,
     load_config_file, load_events_file, load_external_reference, load_profile_file,
     parse_fasta_file, parse_tpm_table, parse_vcf_file, prehash_inputs, read_fastq_file_limited,
     read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_part,
-    simulate_to_dir, write_profile_file, write_realism_outputs,
+    simulate_matched_to_dir, simulate_to_dir, write_profile_file, write_realism_outputs,
 };
 use sim_score::{
     CallFormat, score_counts, score_from_paths, score_fusions, score_junction_counts,
@@ -216,33 +214,7 @@ fn load_libprep_file(path: &str) -> Result<LibPrep, SimError> {
 
 fn run_matched(args: &[String]) -> Result<String, SimError> {
     let cfg = parse_simulate_config(args)?;
-    cfg.validate()?;
-    prehash_inputs(&cfg);
-    let reference = match (&cfg.fasta_path, &cfg.gtf_path) {
-        (Some(fa), Some(gtf)) => load_external_reference(fa, gtf)?,
-        _ => build_synthetic_reference(&cfg),
-    };
-    let variants = match &cfg.vcf_path {
-        Some(vp) => parse_vcf_file(vp)?,
-        None => synthesize_phased_variants(&cfg, &reference),
-    };
-    // Same seed + sample + biology on every platform => identical molecule draws (matched design).
-    for mode in [
-        ReadMode::Sr,
-        ReadMode::OntDrna,
-        ReadMode::OntCdna,
-        ReadMode::Hifi,
-    ] {
-        let mut m_cfg = cfg.with_platform(mode);
-        m_cfg.out_dir = cfg.out_dir.join(mode.as_str());
-        let plan = plan_run(
-            &m_cfg,
-            Some(reference.clone()),
-            Some(variants.clone()),
-            None,
-        )?;
-        simulate_to_dir(&m_cfg, &plan)?;
-    }
+    simulate_matched_to_dir(&cfg)?;
     Ok(format!(
         "simulated matched platforms (sr, ont-drna, ont-cdna, hifi) in {}",
         cfg.out_dir.display()

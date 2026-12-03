@@ -308,7 +308,7 @@ fn simulate_sample(
     };
     if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
-        let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false)?;
+        let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false, None)?;
         return Ok(sample_tally(cohort, &s_cfg, &tally, Vec::new()));
     }
     let mut all = specs.clone();
@@ -316,7 +316,7 @@ fn simulate_sample(
     let mut fork = plan.fork_with_events(&s_cfg, &all, genotype)?;
     cohort.apply_eqtl_ase(i, &mut fork.ase_truth);
     fork.set_expression(&s_cfg, &expr);
-    let run = stream_sample_to_dir(&s_cfg, &fork, false);
+    let run = stream_sample_to_dir(&s_cfg, &fork, false, None);
     plan.rejoin(fork);
     let (_, tally, truth) = run?;
     let rows = truth
