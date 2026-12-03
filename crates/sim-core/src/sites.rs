@@ -64,6 +64,9 @@ fn range_slice(list: Option<&Vec<(usize, usize)>>, start: usize, end: usize) -> 
         return &[];
     };
     let lo = list.partition_point(|&(p, _)| p < start);
-    let hi = list.partition_point(|&(p, _)| p < end);
+    if lo == list.len() || list[lo].0 >= end {
+        return &[];
+    }
+    let hi = lo + list[lo..].partition_point(|&(p, _)| p < end);
     &list[lo..hi]
 }

@@ -1,7 +1,6 @@
 //! Parsers and writers for FASTA, GTF, VCF, and FASTQ/FASTQ.gz files.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -11,12 +10,13 @@ use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use rayon::prelude::*;
 use sim_core::{
-    Chrom, Exon, FastqRecord, FusionTruth, PhasedVariant, ReferenceData, SimError, SpliceEventKind,
-    Strand, Transcript, derive_rng_seed,
+    Chrom, Exon, FastqRecord, ReferenceData, SimError, SpliceEventKind, Strand, Transcript,
 };
 
 use crate::bam::{is_bgzf_header, read_bgzf_batch};
 use crate::io_err;
+pub(crate) use crate::vcf::parse_vcf_record;
+pub use crate::vcf::{parse_vcf_column, parse_vcf_file, parse_vcf_str, write_vcf_file};
 
 /// Read a text file, transparently decompressing gzip / BGZF (detected by magic bytes).
 pub fn read_text_file(path: impl AsRef<Path>) -> Result<String, SimError> {
@@ -40,7 +40,7 @@ const CHUNK_BYTES: usize = if cfg!(test) { 4096 } else { 8 << 20 };
 /// Call `f` on consecutive ~8 MiB blocks of whole lines of a text file (gzip / BGZF detected by
 /// magic bytes), so the whole file is never held in memory; `block.lines()` over all blocks yields
 /// the same lines as `str::lines` over the whole file.
-fn for_each_chunk(
+pub(crate) fn for_each_chunk(
     p: &Path,
     mut f: impl FnMut(&str) -> Result<(), SimError>,
 ) -> Result<(), SimError> {
@@ -109,27 +109,62 @@ pub fn parse_fasta_file(path: impl AsRef<Path>) -> Result<Vec<Chrom>, SimError> 
 
 /// Parse a FASTQ(.gz) file (4-line records) into `Vec<FastqRecord>`.
 pub fn read_fastq_file(path: impl AsRef<Path>) -> Result<Vec<FastqRecord>, SimError> {
-    let raw = read_text_file(path)?;
-    let lines: Vec<&str> = raw.lines().collect();
-    lines
-        .chunks(4)
-        .filter(|c| c.len() == 4)
-        .map(|c| {
-            let name = c[0].strip_prefix('@').ok_or_else(|| {
-                SimError::InvalidInput(format!("FASTQ record without '@': {}", c[0]))
-            })?;
-            if c[1].len() != c[3].len() {
-                return Err(SimError::InvalidInput(format!(
-                    "FASTQ seq/qual length mismatch: {name}"
-                )));
-            }
-            Ok(FastqRecord {
-                name: String::from(name.split_whitespace().next().unwrap_or(name)),
-                seq: c[1].as_bytes().to_vec(),
-                qual: c[3].as_bytes().to_vec(),
-            })
-        })
-        .collect()
+    read_fastq_file_limited(path, usize::MAX)
+}
+
+/// Stream up to `max_reads` 4-line records from a FASTQ(.gz) file without buffering the whole file.
+pub fn read_fastq_file_limited(
+    path: impl AsRef<Path>,
+    max_reads: usize,
+) -> Result<Vec<FastqRecord>, SimError> {
+    let p = path.as_ref();
+    let mut file = BufReader::with_capacity(1 << 18, File::open(p).map_err(|e| io_err(p, e))?);
+    let gz = file
+        .fill_buf()
+        .map_err(|e| io_err(p, e))?
+        .starts_with(&[0x1f, 0x8b]);
+    let mut rd: Box<dyn BufRead> = if gz {
+        Box::new(BufReader::with_capacity(1 << 18, MultiGzDecoder::new(file)))
+    } else {
+        Box::new(file)
+    };
+    let (mut out, mut h, mut s, mut plus, mut q) = (
+        Vec::with_capacity(max_reads.min(4096)),
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    );
+    while out.len() < max_reads {
+        h.clear();
+        s.clear();
+        plus.clear();
+        q.clear();
+        if rd.read_line(&mut h).map_err(|e| io_err(p, e))? == 0
+            || rd.read_line(&mut s).map_err(|e| io_err(p, e))? == 0
+            || rd.read_line(&mut plus).map_err(|e| io_err(p, e))? == 0
+            || rd.read_line(&mut q).map_err(|e| io_err(p, e))? == 0
+        {
+            break;
+        }
+        let head = h.trim_end_matches(['\r', '\n']);
+        let name = head
+            .strip_prefix('@')
+            .ok_or_else(|| SimError::InvalidInput(format!("FASTQ record without '@': {head}")))?;
+        let seq = s.trim_end_matches(['\r', '\n']);
+        let qual = q.trim_end_matches(['\r', '\n']);
+        if seq.len() != qual.len() {
+            return Err(SimError::InvalidInput(format!(
+                "FASTQ seq/qual length mismatch: {name}"
+            )));
+        }
+        out.push(FastqRecord {
+            name: String::from(name.split_whitespace().next().unwrap_or(name)),
+            seq: seq.as_bytes().to_vec(),
+            qual: qual.as_bytes().to_vec(),
+        });
+    }
+    Ok(out)
 }
 
 /// Parse FASTA text into `Vec<Chrom>`.
@@ -181,6 +216,7 @@ impl FastaBuilder {
 
     fn flush(&mut self) {
         if !self.name.is_empty() {
+            self.seq.shrink_to_fit();
             self.chroms.push(Chrom {
                 name: std::mem::take(&mut self.name),
                 seq: std::mem::take(&mut self.seq),
@@ -205,7 +241,7 @@ pub fn write_fasta_file(path: impl AsRef<Path>, chroms: &[Chrom]) -> Result<(), 
         for c in chroms {
             writeln!(out, ">{}", c.name)?;
             for chunk in c.seq.chunks(80) {
-                out.write_all(String::from_utf8_lossy(chunk).as_bytes())?;
+                out.write_all(chunk)?;
                 out.write_all(b"\n")?;
             }
         }
@@ -218,7 +254,7 @@ pub fn write_fasta_file(path: impl AsRef<Path>, chroms: &[Chrom]) -> Result<(), 
 pub fn parse_gtf_file(path: impl AsRef<Path>) -> Result<Vec<Transcript>, SimError> {
     let mut gtf = GtfBuilder::default();
     for_each_chunk(path.as_ref(), |block| {
-        gtf.block(block);
+        gtf.block(block, None);
         Ok(())
     })?;
     gtf.finish()
@@ -238,34 +274,65 @@ struct GtfBuilder {
 }
 
 /// One GTF exon line, parsed without touching the builder state.
+#[derive(Clone, Copy)]
 struct GtfExon<'a> {
     chrom: &'a str,
     strand: Strand,
     exon: Exon,
-    gene_id: String,
-    tx_id: String,
+    gene_id: &'a str,
+    tx_id: &'a str,
     attrs: &'a str,
 }
 
-fn parse_gtf_exon(line: &str) -> Option<GtfExon<'_>> {
+/// One parsed GTF `exon` or `CDS` row, borrowing directly from the chunk buffer.
+enum GtfRow<'a> {
+    Exon(GtfExon<'a>),
+    Cds {
+        tx_id: &'a str,
+        start_0b: usize,
+        end_0b: usize,
+    },
+}
+
+fn parse_gtf_row(line: &str) -> Option<GtfRow<'_>> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
     }
-    let cols: Vec<&str> = trimmed.split('\t').collect();
-    if cols.len() < 9 || cols[2] != "exon" {
+    let mut cols = trimmed.split('\t');
+    let chrom = cols.next()?;
+    let _source = cols.next()?;
+    let feat = cols.next()?;
+    if feat != "exon" && feat != "CDS" {
         return None;
     }
-    let start_1b: usize = cols[3].parse().unwrap_or(1);
-    let end_1b: usize = cols[4].parse().unwrap_or(start_1b);
-    let strand = if cols[6] == "-" {
+    let s_str = cols.next()?;
+    let e_str = cols.next()?;
+    let _score = cols.next()?;
+    let strand_str = cols.next()?;
+    let _frame = cols.next()?;
+    let attrs = cols.next()?;
+    if feat == "CDS" {
+        let (Ok(s), Ok(e)) = (s_str.parse::<usize>(), e_str.parse::<usize>()) else {
+            return None;
+        };
+        let (_, tx_id) = extract_gtf_ids(attrs);
+        return Some(GtfRow::Cds {
+            tx_id,
+            start_0b: s.saturating_sub(1),
+            end_0b: e,
+        });
+    }
+    let start_1b: usize = s_str.parse().unwrap_or(1);
+    let end_1b: usize = e_str.parse().unwrap_or(start_1b);
+    let strand = if strand_str == "-" {
         Strand::Minus
     } else {
         Strand::Plus
     };
-    let (gene_id, tx_id) = extract_gtf_ids(cols[8]);
-    Some(GtfExon {
-        chrom: cols[0],
+    let (gene_id, tx_id) = extract_gtf_ids(attrs);
+    Some(GtfRow::Exon(GtfExon {
+        chrom,
         strand,
         exon: Exon {
             start_0b: start_1b.saturating_sub(1),
@@ -273,35 +340,60 @@ fn parse_gtf_exon(line: &str) -> Option<GtfExon<'_>> {
         },
         gene_id,
         tx_id,
-        attrs: cols[8],
-    })
+        attrs,
+    }))
+}
+
+fn push_cds(
+    cds: &mut BTreeMap<String, (usize, usize)>,
+    tx_id: &str,
+    start_0b: usize,
+    end_0b: usize,
+) {
+    if let Some(span) = cds.get_mut(tx_id) {
+        *span = (span.0.min(start_0b), span.1.max(end_0b));
+    } else {
+        cds.insert(String::from(tx_id), (start_0b, end_0b));
+    }
 }
 
 impl GtfBuilder {
     fn line(&mut self, line: &str) {
-        if let Some(row) = parse_gtf_exon(line) {
+        if let Some(GtfRow::Exon(row)) = parse_gtf_row(line) {
             self.push(row);
         }
     }
 
     /// Parse a block of lines in parallel, then add them in file order.
-    fn block(&mut self, block: &str) {
-        let rows: Vec<Option<GtfExon<'_>>> = block.par_lines().map(parse_gtf_exon).collect();
+    fn block(&mut self, block: &str, mut cds: Option<&mut BTreeMap<String, (usize, usize)>>) {
+        let rows: Vec<Option<GtfRow<'_>>> = block.par_lines().map(parse_gtf_row).collect();
         for row in rows.into_iter().flatten() {
-            self.push(row);
+            match row {
+                GtfRow::Exon(e) => self.push(e),
+                GtfRow::Cds {
+                    tx_id,
+                    start_0b,
+                    end_0b,
+                } => {
+                    if let Some(map) = cds.as_deref_mut() {
+                        push_cds(map, tx_id, start_0b, end_0b);
+                    }
+                }
+            }
         }
     }
 
     fn push(&mut self, row: GtfExon<'_>) {
-        if let Some(&i) = self.by_id.get(&row.tx_id) {
+        if let Some(&i) = self.by_id.get(row.tx_id) {
             self.txs[i].exons.push(row.exon);
             return;
         }
-        self.by_id.insert(row.tx_id.clone(), self.txs.len());
+        let tx_id = String::from(row.tx_id);
+        self.by_id.insert(tx_id.clone(), self.txs.len());
         let w = isoform_weight(row.attrs);
         self.txs.push(Transcript {
-            tx_id: row.tx_id,
-            gene_id: row.gene_id,
+            tx_id,
+            gene_id: String::from(row.gene_id),
             chrom: String::from(row.chrom),
             strand: row.strand,
             exons: vec![row.exon],
@@ -329,49 +421,43 @@ impl GtfBuilder {
 }
 
 /// Gene types that are not poly(A)+ and are depleted from poly(A)-selected libraries.
-const NON_POLYA_GENE_TYPES: [&str; 10] = [
-    "snRNA",
-    "snoRNA",
-    "miRNA",
-    "misc_RNA",
-    "scaRNA",
-    "rRNA",
-    "rRNA_pseudogene",
-    "Mt_tRNA",
-    "Mt_rRNA",
-    "vault_RNA",
+const NON_POLYA_ATTRS: [&str; 10] = [
+    "gene_type \"snRNA\"",
+    "gene_type \"snoRNA\"",
+    "gene_type \"miRNA\"",
+    "gene_type \"misc_RNA\"",
+    "gene_type \"scaRNA\"",
+    "gene_type \"rRNA\"",
+    "gene_type \"rRNA_pseudogene\"",
+    "gene_type \"Mt_tRNA\"",
+    "gene_type \"Mt_rRNA\"",
+    "gene_type \"vault_RNA\"",
 ];
 
 /// Relative isoform weight from GENCODE attributes (`1.0` when the GTF has no such tags).
-///
-/// `Ensembl_canonical` isoforms dominate long-read poly(A)+ data, retained-intron isoforms are
-/// minor, and small non-poly(A) RNAs are near-absent; this sets realistic read-length and spliced
-/// fractions under the default log-normal expression (H4).
 fn isoform_weight(attrs: &str) -> f64 {
-    let has = |key: &str, val: &str| attrs.contains(&format!("{key} \"{val}\""));
-    if NON_POLYA_GENE_TYPES.iter().any(|t| has("gene_type", t)) {
+    if NON_POLYA_ATTRS.iter().any(|t| attrs.contains(t)) {
         return 0.01;
     }
-    let mut w = if has("tag", "Ensembl_canonical") {
+    let mut w = if attrs.contains("tag \"Ensembl_canonical\"") {
         10.0
     } else {
         1.0
     };
-    if has("transcript_type", "retained_intron") {
+    if attrs.contains("transcript_type \"retained_intron\"") {
         w *= 0.3;
     }
     w
 }
 
-fn extract_gtf_ids(attrs: &str) -> (String, String) {
-    let mut gene_id = String::from("GENE1");
-    let mut tx_id = String::from("TX1");
+fn extract_gtf_ids(attrs: &str) -> (&str, &str) {
+    let (mut gene_id, mut tx_id) = ("GENE1", "TX1");
     for part in attrs.split(';') {
         let p = part.trim();
         if let Some(rest) = p.strip_prefix("gene_id") {
-            gene_id = rest.trim().trim_matches('"').to_string();
+            gene_id = rest.trim().trim_matches('"');
         } else if let Some(rest) = p.strip_prefix("transcript_id") {
-            tx_id = rest.trim().trim_matches('"').to_string();
+            tx_id = rest.trim().trim_matches('"');
         }
     }
     (gene_id, tx_id)
@@ -405,202 +491,6 @@ pub fn write_gtf_file<'a>(
         out.flush()
     };
     write().map_err(|e| io_err(p, e))
-}
-
-/// Parse a phased VCF (or `.vcf.gz`) file into `Vec<PhasedVariant>`.
-pub fn parse_vcf_file(path: impl AsRef<Path>) -> Result<Vec<PhasedVariant>, SimError> {
-    let mut out = Vec::new();
-    for_each_chunk(path.as_ref(), |block| {
-        // Parse lines in parallel; report the first bad line in file order.
-        let rows: Vec<Result<Vec<PhasedVariant>, SimError>> = block
-            .par_lines()
-            .map(|l| {
-                let mut v = Vec::new();
-                vcf_line(l, 9, &mut v).map(|()| v)
-            })
-            .collect();
-        for row in rows {
-            out.extend(row?);
-        }
-        Ok(())
-    })?;
-    Ok(out)
-}
-
-/// Parse single-sample VCF lines into `Vec<PhasedVariant>`.
-///
-/// Phased `GT` (`a|b`) is honoured with its `PS`; unphased hets (`a/b`) are assigned to a
-/// haplotype by a deterministic hash of `(CHROM, POS)` and get their own phase set (`POS`).
-/// Multi-allelic records emit one variant per carried ALT; symbolic / missing alleles are skipped.
-pub fn parse_vcf_str(raw: &str) -> Result<Vec<PhasedVariant>, SimError> {
-    parse_vcf_column(raw, None)
-}
-
-/// Parse the `sample` column of a multi-sample VCF (`None`: the first sample) as [`parse_vcf_str`].
-pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVariant>, SimError> {
-    let mut col = 9;
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        if let Some(head) = line.trim().strip_prefix("#CHROM") {
-            if let Some(name) = sample {
-                col = head
-                    .split('\t')
-                    .position(|c| c == name)
-                    .ok_or_else(|| SimError::InvalidInput(format!("VCF has no sample '{name}'")))?;
-            }
-            continue;
-        }
-        vcf_line(line, col, &mut out)?;
-    }
-    Ok(out)
-}
-
-fn vcf_line(line: &str, col: usize, out: &mut Vec<PhasedVariant>) -> Result<(), SimError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return Ok(());
-    }
-    let cols: Vec<&str> = trimmed.split('\t').collect();
-    if cols.len() <= col {
-        return Err(SimError::InvalidInput(format!(
-            "invalid VCF line: {trimmed}"
-        )));
-    }
-    if matches!(cols[6], "PASS" | ".") {
-        out.extend(parse_vcf_record(&cols, col));
-    }
-    Ok(())
-}
-
-/// The variants sample column `col` carries in one VCF record.
-pub(crate) fn parse_vcf_record(cols: &[&str], col: usize) -> Vec<PhasedVariant> {
-    let pos_1b: usize = cols[1].parse().unwrap_or(1);
-    let field = |key: &str| {
-        let i = cols[8].split(':').position(|k| k == key)?;
-        cols.get(col)?.split(':').nth(i)
-    };
-    let gt = field("GT").unwrap_or("0|1");
-    let phased = !gt.contains('/');
-    let alleles: Vec<Option<usize>> = gt.split(['|', '/']).map(|a| a.parse().ok()).collect();
-    let (Some(&Some(mut a1)), Some(&Some(mut a2))) = (alleles.first(), alleles.last()) else {
-        return Vec::new();
-    };
-    let mut phase_set: u32 = field("PS").and_then(|s| s.parse().ok()).unwrap_or(1);
-    if !phased && a1 != a2 {
-        if derive_rng_seed(0, "vcf_unphased", cols[0], pos_1b as u64)[0] & 1 == 1 {
-            std::mem::swap(&mut a1, &mut a2);
-        }
-        phase_set = u32::try_from(pos_1b).unwrap_or(u32::MAX);
-    }
-    let event_id = cols[7]
-        .split(';')
-        .find_map(|kv| kv.strip_prefix("EVENT="))
-        .map(String::from);
-    let alts: Vec<&str> = cols[4].split(',').collect();
-    let mut carried = vec![a1, a2];
-    carried.dedup();
-    carried
-        .into_iter()
-        .filter(|&k| k > 0)
-        .filter_map(|k| {
-            let alt = *alts.get(k - 1)?;
-            if alt.is_empty() || alt.contains(['<', '*', '.']) {
-                return None;
-            }
-            Some(PhasedVariant {
-                chrom: String::from(cols[0]),
-                pos_0b: pos_1b.saturating_sub(1),
-                ref_bases: cols[3].as_bytes().to_vec(),
-                alt_bases: alt.as_bytes().to_vec(),
-                h1_alt: a1 == k,
-                h2_alt: a2 == k,
-                phase_set,
-                event_id: event_id.clone(),
-            })
-        })
-        .collect()
-}
-
-/// Write phased germline variants to a VCF v4.3 file (`truth_variants.vcf`).
-///
-/// Causal event variants carry the event id in both `ID` and `INFO/EVENT`.
-pub fn write_vcf_file(
-    path: impl AsRef<Path>,
-    sample_id: &str,
-    variants: &[PhasedVariant],
-    fusions: &[FusionTruth],
-) -> Result<(), SimError> {
-    let mut out = String::from("##fileformat=VCFv4.3\n##source=pulsar-sim\n");
-    out.push_str("##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n");
-    if !fusions.is_empty() {
-        out.push_str(
-            "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n",
-        );
-        out.push_str(
-            "##INFO=<ID=MATEID,Number=.,Type=String,Description=\"ID of mate breakend\">\n",
-        );
-    }
-    out.push_str("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n");
-    out.push_str("##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n");
-    let _ = writeln!(
-        out,
-        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}"
-    );
-    let mut bnds = bnd_lines(variants, fusions);
-    bnds.reverse();
-    for (i, v) in variants.iter().enumerate() {
-        while let Some((_, line)) = bnds.pop_if(|b| b.0 <= i) {
-            out.push_str(&line);
-        }
-        let gt = format!("{}|{}", u8::from(v.h1_alt), u8::from(v.h2_alt));
-        let (id, info) = v.event_id.as_ref().map_or((".", String::from(".")), |e| {
-            (e.as_str(), format!("EVENT={e}"))
-        });
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{id}\t{}\t{}\t60\tPASS\t{info}\tGT:PS\t{}:{}",
-            v.chrom,
-            v.pos_0b + 1,
-            String::from_utf8_lossy(&v.ref_bases),
-            String::from_utf8_lossy(&v.alt_bases),
-            gt,
-            v.phase_set
-        );
-    }
-    bnds.into_iter()
-        .rev()
-        .for_each(|(_, line)| out.push_str(&line));
-    std::fs::write(path.as_ref(), out).map_err(|e| io_err(path, e))
-}
-
-/// VCF 4.3 `BND` lines of each fusion's causal SV with the index of the first variant they precede
-/// (same chromosome, larger position; else after that chromosome's last variant), sorted.
-fn bnd_lines(variants: &[PhasedVariant], fusions: &[FusionTruth]) -> Vec<(usize, String)> {
-    let mut out = Vec::new();
-    for f in fusions {
-        let gt = if f.haplotype == 2 { "0|1" } else { "1|0" };
-        let ids = [format!("{}_5", f.event_id), format!("{}_3", f.event_id)];
-        for (k, (chrom, pos_0b, ref_b, alt)) in f.bnd_records().into_iter().enumerate() {
-            let same = |v: &PhasedVariant| v.chrom == chrom;
-            let at = variants
-                .iter()
-                .position(|v| same(v) && v.pos_0b > pos_0b)
-                .or_else(|| variants.iter().rposition(same).map(|i| i + 1))
-                .unwrap_or(variants.len());
-            let line = format!(
-                "{chrom}\t{}\t{}\t{}\t{alt}\t60\tPASS\tSVTYPE=BND;MATEID={};EVENT={}\tGT:PS\t{gt}:{}\n",
-                pos_0b + 1,
-                ids[k],
-                char::from(ref_b),
-                ids[1 - k],
-                f.event_id,
-                pos_0b + 1
-            );
-            out.push((at, line));
-        }
-    }
-    out.sort();
-    out
 }
 
 /// Write FASTQ records to `.fq` or `.fq.gz` (automatically detected from extension).
@@ -638,28 +528,31 @@ pub fn load_external_reference(
     gtf_path: &Path,
 ) -> Result<ReferenceData, SimError> {
     let chroms = parse_fasta_file(fasta_path)?;
-    let gtf = read_text_file(gtf_path)?;
+    let (mut gtf, mut cds) = (GtfBuilder::default(), BTreeMap::new());
+    for_each_chunk(gtf_path, |block| {
+        gtf.block(block, Some(&mut cds));
+        Ok(())
+    })?;
     Ok(ReferenceData {
         chroms,
-        transcripts: parse_gtf_str(&gtf)?,
-        cds: parse_gtf_cds(&gtf),
+        transcripts: gtf.finish()?,
+        cds,
     })
 }
 
 /// Genomic CDS span `[start_0b, end_0b)` per `transcript_id` from GTF `CDS` lines.
 #[must_use]
 pub fn parse_gtf_cds(raw: &str) -> BTreeMap<String, (usize, usize)> {
-    let mut cds: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for cols in raw.lines().map(|l| l.split('\t').collect::<Vec<_>>()) {
-        if cols.len() < 9 || cols[2] != "CDS" {
-            continue;
+    let mut cds = BTreeMap::new();
+    for line in raw.lines() {
+        if let Some(GtfRow::Cds {
+            tx_id,
+            start_0b,
+            end_0b,
+        }) = parse_gtf_row(line)
+        {
+            push_cds(&mut cds, tx_id, start_0b, end_0b);
         }
-        let (Ok(s), Ok(e)) = (cols[3].parse::<usize>(), cols[4].parse::<usize>()) else {
-            continue;
-        };
-        let (_, tx) = extract_gtf_ids(cols[8]);
-        let span = cds.entry(tx).or_insert((usize::MAX, 0));
-        *span = (span.0.min(s.saturating_sub(1)), span.1.max(e));
     }
     cds
 }

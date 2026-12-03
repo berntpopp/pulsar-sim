@@ -198,22 +198,29 @@ pub fn wasserstein_iqr_norm(sim: &[f64], real: &[f64]) -> f64 {
     let mut b = real.to_vec();
     a.sort_by(f64::total_cmp);
     b.sort_by(f64::total_cmp);
+    wasserstein_iqr_from_quantiles(
+        |q| quantile_sorted(&a, q),
+        |q| quantile_sorted(&b, q),
+        b[b.len() - 1] - b[0],
+    )
+}
+
+/// Shared 200-quantile `W_1 / IQR` (or `range` fallback) over any sorted/histogram quantile pair.
+pub(crate) fn wasserstein_iqr_from_quantiles(
+    q_sim: impl Fn(f64) -> f64,
+    q_real: impl Fn(f64) -> f64,
+    real_range: f64,
+) -> f64 {
     let steps = 200usize;
     let mut w1_sum = 0.0_f64;
     for k in 0..steps {
         let q = (usize_to_f64(k) + 0.5) / usize_to_f64(steps);
-        let qa = quantile_sorted(&a, q);
-        let qb = quantile_sorted(&b, q);
-        w1_sum += (qa - qb).abs();
+        w1_sum += (q_sim(q) - q_real(q)).abs();
     }
     let w1 = w1_sum / usize_to_f64(steps);
-    let iqr = quantile_sorted(&b, 0.75) - quantile_sorted(&b, 0.25);
+    let iqr = q_real(0.75) - q_real(0.25);
     // Degenerate IQR (e.g. HiFi Q93 plateau): normalise by the real range instead.
-    let scale = if iqr > 1e-9 {
-        iqr
-    } else {
-        b[b.len() - 1] - b[0]
-    };
+    let scale = if iqr > 1e-9 { iqr } else { real_range };
     w1 / scale.max(1e-6)
 }
 

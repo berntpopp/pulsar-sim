@@ -34,20 +34,21 @@ pub fn load_cohort_technical(
     };
     let mut table = TechnicalTable::parse(&fs::read_to_string(p).map_err(|e| io_err(p, e))?)?;
     if let (true, Some(g)) = (table.needs_rrna_genes(), gtf) {
-        let file = fs::File::open(g).map_err(|e| io_err(g, e))?;
-        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
-            let line = line.map_err(|e| io_err(g, e))?;
-            let attrs = line.split('\t').nth(8).unwrap_or_default();
-            if attrs.contains("gene_type \"rRNA\"")
-                || attrs.contains("gene_type \"rRNA_pseudogene\"")
-            {
-                let id = attrs
-                    .split("gene_id \"")
-                    .nth(1)
-                    .and_then(|r| r.split('"').next());
-                table.rrna_genes.extend(id.map(String::from));
+        crate::parsers::for_each_chunk(g, |block| {
+            for line in block.lines() {
+                let attrs = line.split('\t').nth(8).unwrap_or_default();
+                if attrs.contains("gene_type \"rRNA\"")
+                    || attrs.contains("gene_type \"rRNA_pseudogene\"")
+                {
+                    let id = attrs
+                        .split("gene_id \"")
+                        .nth(1)
+                        .and_then(|r| r.split('"').next());
+                    table.rrna_genes.extend(id.map(String::from));
+                }
             }
-        }
+            Ok(())
+        })?;
     }
     design.technical = table;
     Ok(())

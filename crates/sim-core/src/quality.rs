@@ -6,6 +6,8 @@
 //! first-order Markov chain over quality values whose marginal matches the fitted dataset.
 //! `sr` uses one marginal per cycle anchor instead (`Q_t = F_t^{-1}(Phi(z_t))`, no offset).
 
+use std::sync::OnceLock;
+
 use rand::Rng;
 
 use crate::config::{DrnaChemistry, HifiQualityBins, ReadMode, SimConfig};
@@ -382,7 +384,14 @@ pub(crate) fn sample_quality_track<R: Rng + ?Sized>(
 /// Base-call error probability `10^(-Q/10)` of a Phred+33 quality byte.
 #[must_use]
 pub fn phred_error_prob(qual_ascii: u8) -> f64 {
-    10f64.powf(-f64::from(qual_ascii.saturating_sub(33)) / 10.0)
+    static LUT: OnceLock<[f64; 256]> = OnceLock::new();
+    let table = LUT.get_or_init(|| {
+        std::array::from_fn(|b| {
+            let q = u8::try_from(b.saturating_sub(33)).unwrap_or(222);
+            10f64.powf(-f64::from(q) / 10.0)
+        })
+    });
+    table[usize::from(qual_ascii)]
 }
 
 #[cfg(test)]
