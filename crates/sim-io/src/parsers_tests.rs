@@ -1,5 +1,9 @@
 //! Unit tests for `parsers`.
 
+use std::fmt::Write as _;
+
+use sim_core::{FusionTruth, PhasedVariant};
+
 use super::*;
 
 #[test]
@@ -139,4 +143,46 @@ fn bnd_records_are_placed_in_variant_order() {
     ];
     assert_eq!(body, want);
     assert!(text.contains("SVTYPE=BND;MATEID=F_3;EVENT=F\tGT:PS\t0|1:1446"));
+}
+
+#[test]
+fn read_fastq_file_limited_stops_at_max_reads_on_gzip() {
+    let dir = std::env::temp_dir().join("pulsar_sim_fq_limit");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("reads.fq.gz");
+    let recs: Vec<FastqRecord> = (0..10)
+        .map(|i| FastqRecord {
+            name: format!("r{i} extra"),
+            seq: b"ACGT".to_vec(),
+            qual: b"IIII".to_vec(),
+        })
+        .collect();
+    write_fastq_file(&path, &recs).expect("write");
+    let got = read_fastq_file_limited(&path, 3).expect("read");
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].name, "r0");
+    assert_eq!(got[2].name, "r2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn load_cohort_technical_reads_gzipped_gtf() {
+    let dir = std::env::temp_dir().join("pulsar_sim_tech_gtf_gz");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let gtf_gz = dir.join("ann.gtf.gz");
+    let mut gz = GzEncoder::new(File::create(&gtf_gz).expect("create"), Compression::fast());
+    gz.write_all(
+        b"chr1\tsrc\texon\t1\t100\t.\t+\t.\tgene_id \"G_RRNA\"; transcript_id \"T1\"; gene_type \"rRNA\";\n",
+    )
+    .expect("write");
+    gz.finish().expect("finish");
+    let tech = dir.join("tech.tsv");
+    std::fs::write(&tech, "sample_id\trrna_fraction\nS1\t0.1\n").expect("tech");
+    let mut design = sim_core::CohortDesign {
+        technical_tsv: Some(tech),
+        ..sim_core::CohortDesign::default()
+    };
+    crate::load_cohort_technical(&mut design, Some(&gtf_gz)).expect("load");
+    assert!(design.technical.rrna_genes.contains("G_RRNA"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

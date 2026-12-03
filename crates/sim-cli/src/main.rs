@@ -16,7 +16,7 @@ use sim_core::{
 use sim_io::{
     CohortPart, io_err, load_cohort_design, load_cohort_genotypes, load_cohort_technical,
     load_config_file, load_events_file, load_external_reference, load_profile_file,
-    parse_fasta_file, parse_tpm_table, parse_vcf_file, prehash_inputs, read_fastq_file,
+    parse_fasta_file, parse_tpm_table, parse_vcf_file, prehash_inputs, read_fastq_file_limited,
     read_primary_alignments, read_sam_or_bam, simulate_cohort_counts_only, simulate_cohort_part,
     simulate_to_dir, write_profile_file, write_realism_outputs,
 };
@@ -509,7 +509,7 @@ fn run_realism(args: &[String]) -> Result<String, SimError> {
             (d, bam.display().to_string())
         }
         (None, Some(fq)) => {
-            let recs = read_fastq_file(fq)?;
+            let recs = read_fastq_file_limited(fq, ra.max_reads)?;
             (
                 ObservedDistributions::from_fastq(&recs, ra.max_reads),
                 fq.display().to_string(),
