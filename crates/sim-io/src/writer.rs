@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,7 +19,9 @@ use sim_core::{
     hex_encode,
 };
 
-use crate::bam::{BGZF_EOF, encode_bam_header, encode_bam_record, write_bgzf_blocks};
+use crate::bam::{
+    BGZF_BLOCK_DATA, BGZF_EOF, encode_bam_header, encode_bam_record, write_bgzf_blocks,
+};
 use crate::io_err;
 use crate::sam_bam::{render_sam_header, render_sam_record};
 
@@ -28,6 +30,7 @@ struct HashedFile {
     out: BufWriter<File>,
     sha: Sha256,
     bgzf: bool,
+    bgzf_tail: Vec<u8>,
 }
 
 impl HashedFile {
@@ -38,22 +41,46 @@ impl HashedFile {
             sha: Sha256::new(),
             path,
             bgzf,
+            bgzf_tail: Vec::new(),
         })
     }
 
     fn put(&mut self, data: &[u8]) -> Result<(), SimError> {
-        let res = if self.bgzf {
-            let mut tee = Tee(&mut self.out, &mut self.sha);
-            write_bgzf_blocks(&mut tee, data)
-        } else {
+        if !self.bgzf {
             self.sha.update(data);
-            self.out.write_all(data)
-        };
-        res.map_err(|e| io_err(&self.path, e))
+            return self.out.write_all(data).map_err(|e| io_err(&self.path, e));
+        }
+        self.put_bgzf(data).map_err(|e| io_err(&self.path, e))
+    }
+
+    fn put_bgzf(&mut self, mut data: &[u8]) -> io::Result<()> {
+        let mut tee = Tee(&mut self.out, &mut self.sha);
+        if !self.bgzf_tail.is_empty() {
+            let need = BGZF_BLOCK_DATA - self.bgzf_tail.len();
+            if data.len() < need {
+                self.bgzf_tail.extend_from_slice(data);
+                return Ok(());
+            }
+            self.bgzf_tail.extend_from_slice(&data[..need]);
+            write_bgzf_blocks(&mut tee, &self.bgzf_tail)?;
+            self.bgzf_tail.clear();
+            data = &data[need..];
+        }
+        let full = data.len() - (data.len() % BGZF_BLOCK_DATA);
+        if full > 0 {
+            write_bgzf_blocks(&mut tee, &data[..full])?;
+        }
+        self.bgzf_tail.extend_from_slice(&data[full..]);
+        Ok(())
     }
 
     fn finish(mut self) -> Result<(String, String), SimError> {
         if self.bgzf {
+            if !self.bgzf_tail.is_empty() {
+                let mut tee = Tee(&mut self.out, &mut self.sha);
+                write_bgzf_blocks(&mut tee, &self.bgzf_tail).map_err(|e| io_err(&self.path, e))?;
+                self.bgzf_tail.clear();
+            }
             self.sha.update(BGZF_EOF);
             self.out
                 .write_all(&BGZF_EOF)
@@ -174,19 +201,22 @@ impl RunWriter {
         alns: &[&TruthAlignment],
         rows: &[&TruthReadRow],
     ) -> Result<(), SimError> {
-        let ids: HashMap<&str, i32> = self.ref_ids.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        let bam: Vec<Vec<u8>> = alns
-            .par_iter()
-            .map(|aln| {
-                let mut rec = Vec::with_capacity(400);
-                encode_bam_record(aln, &ids, &mut rec).map(|()| rec)
+        let bam_parts: Vec<Vec<u8>> = alns
+            .par_chunks(256)
+            .map(|batch| {
+                let cap: usize = batch.iter().map(|a| a.seq.len() * 2 + 128).sum();
+                let mut buf = Vec::with_capacity(cap);
+                for aln in batch {
+                    encode_bam_record(aln, &self.ref_ids, &mut buf)?;
+                }
+                Ok(buf)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, SimError>>()?;
         let mut payload = vec![encode_fastq(r1)];
         if self.paired {
             payload.push(encode_fastq(r2));
         }
-        payload.push(bam.concat());
+        payload.push(bam_parts.concat());
         if self.sam {
             payload.push(par_render(alns, render_sam_record).into_bytes());
         }
@@ -219,20 +249,27 @@ impl RunWriter {
     }
 }
 
-/// Render records in parallel and concatenate them in input order.
+/// Render records in parallel batches and concatenate them in input order.
 fn par_render<T: Sync>(items: &[&T], render: fn(&T, &mut String)) -> String {
-    items
-        .par_iter()
-        .map(|item| {
-            let mut s = String::with_capacity(512);
-            render(item, &mut s);
+    let parts: Vec<String> = items
+        .par_chunks(256)
+        .map(|batch| {
+            let mut s = String::with_capacity(batch.len() * 256);
+            for item in batch {
+                render(item, &mut s);
+            }
             s
         })
-        .collect()
+        .collect();
+    parts.concat()
 }
 
 fn encode_fastq(records: &[&FastqRecord]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(records.len() * 330);
+    let total: usize = records
+        .iter()
+        .map(|r| r.name.len() + r.seq.len() + r.qual.len() + 6)
+        .sum();
+    let mut out = Vec::with_capacity(total);
     for rec in records {
         out.push(b'@');
         out.extend_from_slice(rec.name.as_bytes());
@@ -246,12 +283,9 @@ fn encode_fastq(records: &[&FastqRecord]) -> Vec<u8> {
 }
 
 fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
-    let r2_pos = r
-        .r2_pos_0b
-        .map_or_else(|| String::from("*"), |p| p.to_string());
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t",
         r.qname,
         r.sample_id,
         r.gene_id,
@@ -263,13 +297,22 @@ fn render_truth_read_row(r: &TruthReadRow, out: &mut String) {
         r.r1_pos_0b,
         r.r1_cigar,
         r.r1_nm,
-        r2_pos,
+    );
+    match r.r2_pos_0b {
+        Some(p) => {
+            let _ = write!(out, "{p}");
+        }
+        None => out.push('*'),
+    }
+    let _ = writeln!(
+        out,
+        "\t{}\t{}\t{}\t{}\t{}\t{}",
         r.r2_cigar,
         r.r2_nm,
         r.event_kind.as_str(),
         r.edited_loci_count,
         r.trunc_permille,
-        r.artifact.as_str()
+        r.artifact.as_str(),
     );
 }
 
@@ -314,7 +357,10 @@ fn file_sha256(path: &Path) -> Result<String, SimError> {
     );
     let hash = || -> io::Result<String> {
         let mut sha = Sha256::new();
-        io::copy(&mut File::open(path)?, &mut sha)?;
+        io::copy(
+            &mut BufReader::with_capacity(256 << 10, File::open(path)?),
+            &mut sha,
+        )?;
         Ok(hex_encode(&sha.finalize()))
     };
     cell.get_or_init(|| hash().map_err(|e| e.to_string()))
@@ -324,7 +370,49 @@ fn file_sha256(path: &Path) -> Result<String, SimError> {
 
 #[cfg(test)]
 mod input_hash_tests {
-    use super::input_sha256;
+    use std::io::Read as _;
+
+    use flate2::read::MultiGzDecoder;
+
+    use super::{HashedFile, input_sha256};
+
+    #[test]
+    fn bgzf_tail_buffering_is_chunk_boundary_invariant() {
+        let dir = std::env::temp_dir().join("pulsar_sim_bgzf_tail_test");
+        std::fs::create_dir_all(&dir).expect("dir");
+        // Lengths: 1 + 65_279 (exact BGZF block), + 70_000 (crosses block), + 3 (trailing tail).
+        let splits = [1usize, 65_279, 70_000, 3];
+        let total: usize = splits.iter().sum();
+        let data: Vec<u8> = (0..total)
+            .map(|i| u8::try_from((i * 31 + 17) % 251).unwrap_or(0))
+            .collect();
+
+        let p_one = dir.join("one.bgzf");
+        let mut f_one = HashedFile::create(p_one.clone(), true).expect("create one");
+        f_one.put(&data).expect("put one");
+        let (_, sha_one) = f_one.finish().expect("finish one");
+
+        let p_split = dir.join("split.bgzf");
+        let mut f_split = HashedFile::create(p_split.clone(), true).expect("create split");
+        let mut off = 0usize;
+        for len in splits {
+            f_split.put(&data[off..off + len]).expect("put split");
+            off += len;
+        }
+        let (_, sha_split) = f_split.finish().expect("finish split");
+
+        assert_eq!(sha_one, sha_split);
+        let raw_one = std::fs::read(&p_one).expect("read one");
+        let raw_split = std::fs::read(&p_split).expect("read split");
+        assert_eq!(raw_one, raw_split);
+
+        let mut decoded = Vec::new();
+        MultiGzDecoder::new(raw_split.as_slice())
+            .read_to_end(&mut decoded)
+            .expect("decode");
+        assert_eq!(decoded, data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn input_hash_tracks_file_content_not_path() {

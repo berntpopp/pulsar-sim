@@ -8,7 +8,7 @@ use std::path::Path;
 
 use flate2::read::MultiGzDecoder;
 use sim_core::{
-    Chrom, CigarOp, ReadMode, SimError, Strand, TruthAlignment, format_cigar, parse_cigar,
+    Chrom, CigarOp, ReadMode, SimError, Strand, TruthAlignment, parse_cigar, write_cigar,
 };
 
 use crate::bam::{BGZF_EOF, decode_bam, encode_bam_header, encode_bam_record, write_bgzf_blocks};
@@ -34,31 +34,34 @@ pub fn render_sam_header(sample_id: &str, mode: ReadMode, chroms: &[Chrom]) -> S
 /// Append one SAM text alignment line (with truth tags) to `out`.
 pub fn render_sam_record(aln: &TruthAlignment, out: &mut String) {
     let pnext_1b = aln.pnext_0b.map_or(0, |p| p + 1);
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tNM:i:{}\tXS:A:{}\tHP:i:{}\tPS:i:{}\tZT:Z:{}\tZG:Z:{}",
+        "{}\t{}\t{}\t{}\t{}\t",
         aln.qname,
         aln.flag,
         aln.chrom,
         aln.pos_0b + 1,
         aln.mapq,
-        format_cigar(&aln.cigar),
-        aln.rnext,
-        pnext_1b,
-        aln.tlen,
-        String::from_utf8_lossy(&aln.seq),
-        String::from_utf8_lossy(&aln.qual),
+    );
+    write_cigar(&aln.cigar, out);
+    let _ = write!(out, "\t{}\t{pnext_1b}\t{}\t", aln.rnext, aln.tlen);
+    out.push_str(&String::from_utf8_lossy(&aln.seq));
+    out.push('\t');
+    out.push_str(&String::from_utf8_lossy(&aln.qual));
+    let _ = write!(
+        out,
+        "\tNM:i:{}\tXS:A:{}\tHP:i:{}\tPS:i:{}\tZT:Z:{}\tZG:Z:{}",
         aln.nm,
         aln.xs_strand.as_char(),
         aln.hp,
         aln.ps,
         aln.tx_id,
-        aln.gene_id
+        aln.gene_id,
     );
     if !aln.sa.is_empty() {
-        out.pop();
-        let _ = writeln!(out, "\tSA:Z:{}", aln.sa);
+        let _ = write!(out, "\tSA:Z:{}", aln.sa);
     }
+    out.push('\n');
 }
 
 /// Format the complete SAM text header and alignment records into a `String`.

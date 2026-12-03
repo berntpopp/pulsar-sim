@@ -1,17 +1,18 @@
 //! Spec-conformant `BGZF` (`SAMv1` 4.1) block compression and binary BAM encode/decode (`SAMv1` 4.2).
 
+use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::io::{self, Read, Write};
 
-use flate2::Compression;
-use flate2::Crc;
 use flate2::read::GzDecoder;
-use flate2::write::DeflateEncoder;
+use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 use rayon::prelude::*;
 use sim_core::{Chrom, CigarOp, SimError, Strand, TruthAlignment, cigar_ref_span};
 
 /// Maximum uncompressed payload per BGZF block (leaves headroom for incompressible data).
-const BGZF_BLOCK_DATA: usize = 0xff00;
+pub(crate) const BGZF_BLOCK_DATA: usize = 0xff00;
 
 /// Canonical 28-byte BGZF end-of-file marker block.
 pub const BGZF_EOF: [u8; 28] = [
@@ -19,21 +20,37 @@ pub const BGZF_EOF: [u8; 28] = [
     0, 0, 0, 0, 0, 0, 0,
 ];
 
+thread_local! {
+    static BGZF_COMPRESS: RefCell<Compress> = RefCell::new(Compress::new(Compression::new(4), false));
+}
+
 fn compress_block(data: &[u8]) -> io::Result<Vec<u8>> {
-    let mut enc = DeflateEncoder::new(Vec::with_capacity(data.len() >> 1), Compression::new(4));
-    enc.write_all(data)?;
-    let cdata = enc.finish()?;
+    let mut out = Vec::with_capacity((data.len() >> 1).max(64) + 26);
+    out.extend_from_slice(&[
+        0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43, 2, 0, 0, 0,
+    ]);
+    BGZF_COMPRESS.with(|cell| -> io::Result<()> {
+        let mut comp = cell.borrow_mut();
+        comp.reset();
+        loop {
+            let in_pos = usize::try_from(comp.total_in()).unwrap_or(data.len());
+            if out.capacity() - out.len() < 1024 {
+                out.reserve(16_384);
+            }
+            let status = comp
+                .compress_vec(&data[in_pos..], &mut out, FlushCompress::Finish)
+                .map_err(io::Error::other)?;
+            if status == Status::StreamEnd {
+                return Ok(());
+            }
+        }
+    })?;
+    let cdata_len = out.len() - 18;
+    let bsize =
+        u16::try_from(cdata_len + 25).map_err(|_| io::Error::other("BGZF block exceeds 64 KiB"))?;
+    out[16..18].copy_from_slice(&bsize.to_le_bytes());
     let mut crc = Crc::new();
     crc.update(data);
-    let bsize = u16::try_from(cdata.len() + 25)
-        .map_err(|_| io::Error::other("BGZF block exceeds 64 KiB"))?;
-    let mut out = Vec::with_capacity(cdata.len() + 26);
-    out.extend_from_slice(&[
-        0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 0xff, 0x06, 0, 0x42, 0x43,
-    ]);
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&bsize.to_le_bytes());
-    out.extend_from_slice(&cdata);
     out.extend_from_slice(&crc.sum().to_le_bytes());
     let isize = u32::try_from(data.len()).map_err(|_| io::Error::other("BGZF isize"))?;
     out.extend_from_slice(&isize.to_le_bytes());
@@ -67,7 +84,12 @@ pub(crate) fn read_bgzf_batch(r: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut blocks = Vec::new();
     while blocks.len() < BGZF_BATCH_BLOCKS {
         let mut head = [0u8; 18];
-        let n = r.read(&mut head)?;
+        let n = loop {
+            match r.read(&mut head) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                other => break other?,
+            }
+        };
         if n == 0 {
             break;
         }
@@ -143,23 +165,32 @@ pub fn reg2bin(beg: usize, end: usize) -> u16 {
 
 const SEQ_NT16: &[u8; 16] = b"=ACMGRSVTWYHKDBN";
 
-fn nt16_code(b: u8) -> u8 {
-    match b.to_ascii_uppercase() {
-        b'A' => 1,
-        b'C' => 2,
-        b'G' => 4,
-        b'T' | b'U' => 8,
-        b'=' => 0,
-        _ => 15,
-    }
-}
+const NT16_LUT: [u8; 256] = {
+    let mut t = [15u8; 256];
+    t[b'A' as usize] = 1;
+    t[b'a' as usize] = 1;
+    t[b'C' as usize] = 2;
+    t[b'c' as usize] = 2;
+    t[b'G' as usize] = 4;
+    t[b'g' as usize] = 4;
+    t[b'T' as usize] = 8;
+    t[b't' as usize] = 8;
+    t[b'U' as usize] = 8;
+    t[b'u' as usize] = 8;
+    t[b'=' as usize] = 0;
+    t
+};
 
 /// Encode one alignment as a binary BAM record (`block_size` prefix included).
-pub fn encode_bam_record<S: std::hash::BuildHasher>(
+pub fn encode_bam_record<K, S>(
     aln: &TruthAlignment,
-    ref_ids: &HashMap<&str, i32, S>,
+    ref_ids: &HashMap<K, i32, S>,
     out: &mut Vec<u8>,
-) -> Result<(), SimError> {
+) -> Result<(), SimError>
+where
+    K: Borrow<str> + Eq + Hash,
+    S: std::hash::BuildHasher,
+{
     let ref_id = *ref_ids.get(aln.chrom.as_str()).unwrap_or(&-1);
     let next_ref = match aln.rnext.as_str() {
         "=" => ref_id,
@@ -167,12 +198,10 @@ pub fn encode_bam_record<S: std::hash::BuildHasher>(
         other => *ref_ids.get(other).unwrap_or(&-1),
     };
     // SAMv1 4.2.2: more than 65535 ops go to a `CG:B,I` tag behind a `<qlen>S<rlen>N` placeholder.
-    let span = cigar_ref_span(&aln.cigar).max(1);
+    let raw_span = cigar_ref_span(&aln.cigar);
+    let span = raw_span.max(1);
     let long = aln.cigar.len() > usize::from(u16::MAX);
-    let placeholder = [
-        CigarOp::S(aln.seq.len()),
-        CigarOp::N(cigar_ref_span(&aln.cigar)),
-    ];
+    let placeholder = [CigarOp::S(aln.seq.len()), CigarOp::N(raw_span)];
     let cigar: &[CigarOp] = if long { &placeholder } else { &aln.cigar };
     let n_cigar = u16::try_from(cigar.len()).unwrap_or(2);
     let l_name = u8::try_from(aln.qname.len() + 1)
@@ -197,8 +226,8 @@ pub fn encode_bam_record<S: std::hash::BuildHasher>(
     out.push(0);
     push_cigar(out, cigar);
     for pair in aln.seq.chunks(2) {
-        let hi = nt16_code(pair[0]) << 4;
-        out.push(hi | pair.get(1).map_or(0, |&b| nt16_code(b)));
+        let hi = NT16_LUT[usize::from(pair[0])] << 4;
+        out.push(hi | pair.get(1).map_or(0, |&b| NT16_LUT[usize::from(b)]));
     }
     out.extend(aln.qual.iter().map(|&q| q.saturating_sub(33)));
     push_truth_tags(aln, out);
@@ -276,6 +305,7 @@ pub fn decode_bam_filtered(
         read_len(&mut r)?;
     }
     let mut out = Vec::new();
+    let mut rec = Vec::new();
     while out.len() < max_keep {
         let mut len4 = [0u8; 4];
         match r.read_exact(&mut len4) {
@@ -284,7 +314,7 @@ pub fn decode_bam_filtered(
             Err(_) => return Err(bad("read error")),
         }
         let block_len = usize::try_from(i32::from_le_bytes(len4)).map_err(|_| bad("block"))?;
-        let mut rec = vec![0u8; block_len];
+        rec.resize(block_len, 0);
         r.read_exact(&mut rec)
             .map_err(|_| bad("truncated record"))?;
         let aln = decode_record(&rec, &names).ok_or_else(|| bad("record fields"))?;

@@ -23,6 +23,7 @@ mod fusion_lift;
 mod fusion_tests;
 pub mod genome;
 pub mod haplotype;
+mod homopolymer;
 pub mod libprep;
 pub mod library;
 pub mod loci;
@@ -47,7 +48,7 @@ pub use aligner_annotation::{KnownSplicing, in_aligner_gtf, is_hidden};
 pub use cigar::{
     AlignmentMeta, CigarOp, ReadBaseStep, ReplayEdit, TruthAlignment, cigar_read_len,
     cigar_ref_span, compose_and_verify_alignment, extract_cigar_introns, format_cigar, parse_cigar,
-    verify_read_invariant,
+    verify_read_invariant, write_cigar,
 };
 pub use cohort::{build_de_truth, build_gene_ase_priors};
 pub use cohort_model::{
