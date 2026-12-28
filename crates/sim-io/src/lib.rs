@@ -590,7 +590,7 @@ fn read_junctions_tsv(path: &Path) -> Result<Vec<JunctionTruth>, SimError> {
                 Strand::Plus
             },
             motif: String::from(c[7]),
-            event_kind: SpliceEventKind::Annotated,
+            event_kind: SpliceEventKind::parse_str(c[8]),
             is_annotated: c[9] == "true",
             psi_truth: c[10].parse().unwrap_or(0.5),
             read_count: c[11].parse().unwrap_or(0),

@@ -359,7 +359,8 @@ fn decode_record(rec: &[u8], names: &[String]) -> Option<TruthAlignment> {
     let next_pos = le_i32(rec, 24)?;
     let tlen = le_i32(rec, 28)?;
     let mut at = 32;
-    let qname = String::from_utf8_lossy(rec.get(at..at + l_name - 1)?).into_owned();
+    let name_len = l_name.checked_sub(1)?;
+    let qname = String::from_utf8_lossy(rec.get(at..at + name_len)?).into_owned();
     at += l_name;
     let cigar = decode_cigar(rec.get(at..at + 4 * n_cigar)?)?;
     at += 4 * n_cigar;
@@ -418,8 +419,10 @@ fn decode_cigar(b: &[u8]) -> Option<Vec<CigarOp>> {
                 1 => Some(CigarOp::I(n)),
                 2 => Some(CigarOp::D(n)),
                 3 => Some(CigarOp::N(n)),
-                4 | 5 => Some(CigarOp::S(n)),
-                _ => Some(CigarOp::S(0)),
+                4 => Some(CigarOp::S(n)),
+                // 5=H, 6=P consume neither SEQ nor reference.
+                5 | 6 => Some(CigarOp::S(0)),
+                _ => None,
             }
         })
         .filter(|op| !matches!(op, Some(CigarOp::S(0))))
@@ -539,5 +542,27 @@ mod tests {
         let back = decode_record(&rec[4..], &[String::from("c1")]).expect("decode");
         assert_eq!(back.cigar, cigar);
         assert_eq!((back.tx_id.as_str(), back.hp), ("T", 1));
+    }
+
+    #[test]
+    fn decode_cigar_ignores_hard_clips_and_rejects_zero_l_name() {
+        // 10H (op 5), 50M (op 0), 3S (op 4), 8H (op 5)
+        let raw: Vec<u8> = [
+            (10u32 << 4) | 5,
+            50u32 << 4,
+            (3u32 << 4) | 4,
+            (8u32 << 4) | 5,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        assert_eq!(
+            decode_cigar(&raw),
+            Some(vec![CigarOp::M(50), CigarOp::S(3)])
+        );
+        // l_name == 0 at byte 8 must return None rather than panicking on underflow.
+        let mut corrupt = vec![0u8; 40];
+        corrupt[8] = 0;
+        assert!(decode_record(&corrupt, &[String::from("c1")]).is_none());
     }
 }

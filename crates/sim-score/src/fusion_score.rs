@@ -95,10 +95,25 @@ fn bedpe_cols(tsv: &Tsv) -> Result<[usize; 4], SimError> {
     ])
 }
 
-/// Header-indexed table whose header line may start with `#` (Arriba, STAR-Fusion, BEDPE).
+/// Header-indexed table whose header line may follow `##` metadata lines and start with `#`.
 fn read_table(path: &Path) -> Result<Tsv, SimError> {
     let raw = std::fs::read_to_string(path).map_err(|e| io_err(path, e))?;
-    Ok(Tsv::parse(raw.strip_prefix('#').unwrap_or(&raw)))
+    let mut out = String::with_capacity(raw.len());
+    let mut saw_head = false;
+    for line in raw.lines() {
+        if line.is_empty() || line.starts_with("##") {
+            continue;
+        }
+        if saw_head {
+            out.push_str(line);
+            out.push('\n');
+        } else {
+            out.push_str(line.strip_prefix('#').unwrap_or(line));
+            out.push('\n');
+            saw_head = true;
+        }
+    }
+    Ok(Tsv::parse(&out))
 }
 
 fn bedpe_pair(row: &[String], [c1, e1, c2, e2]: [usize; 4]) -> Option<Pair> {
@@ -224,7 +239,7 @@ mod tests {
             ),
             (
                 "calls.bedpe",
-                "chrom1\tstart1\tend1\tchrom2\tstart2\tend2\nchr1\t1239\t1240\tchr2\t5839\t5840\nchr3\t4\t5\tchr4\t8\t9\n",
+                "##fileformat=BEDPE\n#chrom1\tstart1\tend1\tchrom2\tstart2\tend2\nchr1\t1239\t1240\tchr2\t5839\t5840\nchr3\t4\t5\tchr4\t8\t9\n",
             ),
         ];
         for (name, body) in calls {

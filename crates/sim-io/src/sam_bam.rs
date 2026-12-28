@@ -27,7 +27,11 @@ pub fn render_sam_header(sample_id: &str, mode: ReadMode, chroms: &[Chrom]) -> S
         "@RG\tID:{sample_id}\tSM:{sample_id}\tPL:{}",
         mode.sam_platform()
     );
-    out.push_str("@PG\tID:pulsar-sim\tPN:pulsar-sim\tVN:0.2.0\n");
+    out.push_str(concat!(
+        "@PG\tID:pulsar-sim\tPN:pulsar-sim\tVN:",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    ));
     out
 }
 
@@ -225,24 +229,24 @@ fn parse_sam_line(line: &str) -> Result<Option<TruthAlignment>, SimError> {
 fn parse_sam_tags(tags: &[&str]) -> (u32, Strand, u8, u32, String, String) {
     let mut nm = 0u32;
     let mut strand = Strand::Plus;
-    let mut hp = 1u8;
-    let mut ps = 1u32;
+    let mut hp = 0u8;
+    let mut ps = 0u32;
     let mut tx_id = String::new();
     let mut gene_id = String::new();
 
     for &t in tags {
         if let Some(v) = t.strip_prefix("NM:i:") {
             nm = v.parse().unwrap_or(0);
-        } else if let Some(v) = t.strip_prefix("XS:A:") {
+        } else if let Some(v) = t.strip_prefix("XS:A:").or_else(|| t.strip_prefix("ts:A:")) {
             strand = if v == "-" {
                 Strand::Minus
             } else {
                 Strand::Plus
             };
         } else if let Some(v) = t.strip_prefix("HP:i:") {
-            hp = v.parse().unwrap_or(1);
+            hp = v.parse().unwrap_or(0);
         } else if let Some(v) = t.strip_prefix("PS:i:") {
-            ps = v.parse().unwrap_or(1);
+            ps = v.parse().unwrap_or(0);
         } else if let Some(v) = t.strip_prefix("ZT:Z:") {
             tx_id = String::from(v);
         } else if let Some(v) = t.strip_prefix("ZG:Z:") {
@@ -250,4 +254,37 @@ fn parse_sam_tags(tags: &[&str]) -> (u32, Strand, u8, u32, String, String) {
         }
     }
     (nm, strand, hp, ps, tx_id, gene_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sam_and_bam_agree_on_missing_hp_ps_and_ts_strand() {
+        let sam = "@SQ\tSN:chr1\tLN:1000\n\
+                   r1\t0\tchr1\t10\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tNM:i:0\tts:A:-\n\
+                   r2\t0\tchr1\t20\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\tNM:i:0\tHP:i:2\tPS:i:99\n";
+        let alns = parse_sam_str(sam).expect("sam");
+        assert_eq!(
+            (alns[0].hp, alns[0].ps, alns[0].xs_strand),
+            (0, 0, Strand::Minus)
+        );
+        assert_eq!((alns[1].hp, alns[1].ps), (2, 99));
+        let dir = std::env::temp_dir().join("pulsar_sim_sam_bam_parity");
+        std::fs::create_dir_all(&dir).expect("dir");
+        let bam_path = dir.join("t.bam");
+        let chroms = vec![Chrom {
+            name: String::from("chr1"),
+            seq: vec![b'A'; 1000],
+        }];
+        write_bam_file(&bam_path, "S", ReadMode::Sr, &chroms, &alns).expect("write bam");
+        let back = read_sam_or_bam(&bam_path).expect("read bam");
+        assert_eq!(
+            (back[0].hp, back[0].ps, back[0].xs_strand),
+            (0, 0, Strand::Minus)
+        );
+        assert_eq!((back[1].hp, back[1].ps), (2, 99));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

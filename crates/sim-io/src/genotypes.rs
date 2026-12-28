@@ -10,14 +10,53 @@ use sim_core::{
     winners_curse_z,
 };
 
-use crate::parsers::{parse_vcf_column, parse_vcf_record, read_text_file};
+use crate::parsers::{for_each_chunk, parse_vcf_record, read_text_file};
 
-/// Phased variants of panel sample `sample` in the VCF at `path`.
+/// Phased variants of panel sample `sample` in the VCF at `path` (streamed in chunks).
 pub fn parse_vcf_sample(
     path: impl AsRef<Path>,
     sample: &str,
 ) -> Result<Vec<PhasedVariant>, SimError> {
-    parse_vcf_column(&read_text_file(path)?, Some(sample))
+    let mut col: Option<usize> = None;
+    let mut out = Vec::new();
+    for_each_chunk(path.as_ref(), |block| {
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("#CHROM") {
+                col = Some(
+                    trimmed
+                        .split('\t')
+                        .skip(9)
+                        .position(|c| c == sample)
+                        .map(|i| i + 9)
+                        .ok_or_else(|| {
+                            SimError::InvalidInput(format!("VCF has no sample '{sample}'"))
+                        })?,
+                );
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let c = col.unwrap_or(9);
+            let cols: Vec<&str> = trimmed.split('\t').collect();
+            if cols.len() <= c {
+                return Err(SimError::InvalidInput(format!(
+                    "invalid VCF line: {trimmed}"
+                )));
+            }
+            if matches!(cols[6], "PASS" | ".") {
+                out.extend(parse_vcf_record(&cols, c));
+            }
+        }
+        Ok(())
+    })?;
+    if col.is_none() {
+        return Err(SimError::InvalidInput(format!(
+            "VCF has no sample '{sample}'"
+        )));
+    }
+    Ok(out)
 }
 
 /// `chrom_pos_ref_alt[_b38]` (`GTEx` style) -> `(chrom, pos_1b, ref, alt)`.
@@ -88,6 +127,21 @@ fn shrink_factor(c: &[&str]) -> Option<f64> {
         .then(|| winners_curse_z(z, thr) / z)
 }
 
+fn parse_sample_cols(line: &str, samples: &[String]) -> Result<Vec<usize>, SimError> {
+    let names: Vec<&str> = line.trim().split('\t').collect();
+    samples
+        .iter()
+        .map(|s| {
+            names
+                .iter()
+                .skip(9)
+                .position(|n| n == s)
+                .map(|i| i + 9)
+                .ok_or_else(|| SimError::InvalidInput(format!("genotype_vcf has no sample '{s}'")))
+        })
+        .collect()
+}
+
 /// QTL genotypes of every cohort sample (`None` without `genotype_vcf`). QTLs whose lead variant is
 /// not in the VCF are dropped (absent is not the same as homozygous reference).
 pub fn load_cohort_genotypes(design: &CohortDesign) -> Result<Option<CohortGenotypes>, SimError> {
@@ -98,24 +152,33 @@ pub fn load_cohort_genotypes(design: &CohortDesign) -> Result<Option<CohortGenot
         Some(p) => parse_qtl_tsv(&read_text_file(p)?, design.eqtl_winners_curse)?,
         None => Vec::new(),
     };
-    let raw = read_text_file(vcf)?;
-    let head = raw
-        .lines()
-        .find(|l| l.starts_with("#CHROM"))
-        .ok_or_else(|| SimError::InvalidInput(String::from("genotype_vcf has no #CHROM header")))?;
-    let names: Vec<&str> = head.split('\t').collect();
-    let cols = design
-        .genotype_samples
-        .iter()
-        .map(|s| {
-            names
-                .iter()
-                .position(|n| n == s)
-                .ok_or_else(|| SimError::InvalidInput(format!("genotype_vcf has no sample '{s}'")))
-        })
-        .collect::<Result<Vec<usize>, SimError>>()?;
-    let mut haps = vec![Vec::new(); cols.len()];
-    let mut it = qtl_haps(&raw, &cols, &qtls).into_iter();
+    let mut want: HashMap<(String, usize), Vec<usize>> = HashMap::new();
+    for (k, q) in qtls.iter().enumerate() {
+        if let Some((c, p, ..)) = variant_key(&q.variant_id) {
+            want.entry((c, p)).or_default().push(k);
+        }
+    }
+    let mut cols: Option<Vec<usize>> = None;
+    let mut found: Vec<Option<Vec<(bool, bool)>>> = vec![None; qtls.len()];
+    for_each_chunk(vcf, |block| {
+        for line in block.lines() {
+            if line.starts_with("#CHROM") {
+                cols = Some(parse_sample_cols(line, &design.genotype_samples)?);
+            } else if !line.starts_with('#')
+                && let Some(sample_cols) = cols.as_deref()
+            {
+                scan_qtl_line(line, sample_cols, &qtls, &want, &mut found);
+            }
+        }
+        Ok(())
+    })?;
+    let Some(sample_cols) = cols else {
+        return Err(SimError::InvalidInput(String::from(
+            "genotype_vcf has no #CHROM header",
+        )));
+    };
+    let mut haps = vec![Vec::new(); sample_cols.len()];
+    let mut it = found.into_iter();
     qtls.retain(|_| match it.next().flatten() {
         Some(gt) => {
             haps.iter_mut().zip(gt).for_each(|(h, g)| h.push(g));
@@ -130,46 +193,41 @@ pub fn load_cohort_genotypes(design: &CohortDesign) -> Result<Option<CohortGenot
     }))
 }
 
-/// Per QTL, the `(H1, H2)` alt carriage at its lead variant in each sample column (`None`: not in the VCF).
-fn qtl_haps(raw: &str, cols: &[usize], qtls: &[Qtl]) -> Vec<Option<Vec<(bool, bool)>>> {
-    let mut want: HashMap<(String, usize), Vec<usize>> = HashMap::new();
-    for (k, q) in qtls.iter().enumerate() {
-        if let Some((c, p, ..)) = variant_key(&q.variant_id) {
-            want.entry((c, p)).or_default().push(k);
-        }
-    }
-    let mut found: Vec<Option<Vec<(bool, bool)>>> = vec![None; qtls.len()];
-    for line in raw.lines().filter(|l| !l.starts_with('#')) {
-        let f: Vec<&str> = line.splitn(3, '\t').collect();
-        let Some(ks) = f
-            .get(1)
-            .and_then(|p| p.parse().ok())
-            .and_then(|p: usize| want.get(&(f[0].to_owned(), p)))
-        else {
+fn scan_qtl_line(
+    line: &str,
+    cols: &[usize],
+    qtls: &[Qtl],
+    want: &HashMap<(String, usize), Vec<usize>>,
+    found: &mut [Option<Vec<(bool, bool)>>],
+) {
+    let f: Vec<&str> = line.splitn(3, '\t').collect();
+    let Some(ks) = f
+        .get(1)
+        .and_then(|p| p.parse().ok())
+        .and_then(|p: usize| want.get(&(f[0].to_owned(), p)))
+    else {
+        return;
+    };
+    let rec: Vec<&str> = line.split('\t').collect();
+    for &k in ks {
+        let Some((_, _, r, a)) = variant_key(&qtls[k].variant_id) else {
             continue;
         };
-        let rec: Vec<&str> = line.split('\t').collect();
-        for &k in ks {
-            let Some((_, _, r, a)) = variant_key(&qtls[k].variant_id) else {
-                continue;
-            };
-            if rec.get(3) != Some(&r.as_str())
-                || !rec
-                    .get(4)
-                    .is_some_and(|alts| alts.split(',').any(|x| x == a))
-            {
-                continue;
-            }
-            let hap = |col: usize| {
-                parse_vcf_record(&rec, col)
-                    .iter()
-                    .find(|v| v.alt_bases == a.as_bytes())
-                    .map_or((false, false), |v| (v.h1_alt, v.h2_alt))
-            };
-            found[k] = Some(cols.iter().map(|&c| hap(c)).collect());
+        if rec.get(3) != Some(&r.as_str())
+            || !rec
+                .get(4)
+                .is_some_and(|alts| alts.split(',').any(|x| x == a))
+        {
+            continue;
         }
+        let hap = |col: usize| {
+            parse_vcf_record(&rec, col)
+                .iter()
+                .find(|v| v.alt_bases == a.as_bytes())
+                .map_or((false, false), |v| (v.h1_alt, v.h2_alt))
+        };
+        found[k] = Some(cols.iter().map(|&c| hap(c)).collect());
     }
-    found
 }
 
 /// `cohort/truth_qtl.tsv`: one row per applied QTL, phased genotype (`H1|H2` alt dosage) per sample.

@@ -117,11 +117,66 @@ mod tests {
         let mut untagged = b.alignments.clone();
         for a in &mut untagged {
             a.gene_id.clear();
-            a.hp = 1;
-            a.ps = 1;
+            a.hp = 0;
+            a.ps = 0;
         }
         let u = score_bundle(&b, &untagged, Some(&b.variants));
-        assert!(u.ase_spearman_r > 0.75 && u.asj_f1 > 0.75 && u.mec_switch_error < 0.05);
+        assert!(u.mec_switch_error < 0.05);
+        // Zero-variant bundle must not leak ground-truth `t_aln.hp` into untagged alignments.
+        let mut no_vars = b.clone();
+        no_vars.variants.clear();
+        let leaked = score_bundle(&no_vars, &untagged, Some(&[]));
+        assert!(
+            leaked.asj_f1.abs() < 1e-9,
+            "untagged 0-variant alignments must not leak truth HP: {}",
+            leaked.asj_f1
+        );
+    }
+
+    #[test]
+    fn duplicate_snps_cannot_exceed_f1_one_and_phasing_sorts_by_position() {
+        let mut b = make_test_bundle();
+        let snp = b.variants.iter().find(|v| v.is_snv()).expect("snp").clone();
+        let mut lower_dup = snp.clone();
+        lower_dup.ref_bases.make_ascii_lowercase();
+        lower_dup.alt_bases.make_ascii_lowercase();
+        b.variants = vec![snp.clone()];
+        let r = score_bundle(&b, &b.alignments, Some(&[snp, lower_dup]));
+        assert!(
+            (r.snp_f1.expect("snp") - (2.0 / 3.0)).abs() < 1e-9,
+            "duplicate SNP must score F1 = 2/3, got {:?}",
+            r.snp_f1
+        );
+        // Flip HP on the second genomic half of one phase block; interleaved reads must still show
+        // exactly one genomic switch rather than zero or random transitions.
+        let ps = b.alignments[0].ps;
+        let mut positions: Vec<usize> = b
+            .alignments
+            .iter()
+            .filter(|a| a.ps == ps)
+            .map(|a| a.pos_0b)
+            .collect();
+        positions.sort_unstable();
+        let mid = positions[positions.len().div_euclid(2)];
+        let mut switched = b.alignments.clone();
+        for a in &mut switched {
+            if a.ps == ps && a.pos_0b >= mid {
+                a.hp = if a.hp == 1 { 2 } else { 1 };
+            }
+        }
+        let s = score_bundle(&b, &switched, None);
+        assert!(s.mec_switch_error > 0.0, "must detect genomic phase switch");
+        // Distant unphased reads (hp=0, ps=0) must not create a fake chromosome-wide phase block.
+        let base_n50 = score_bundle(&b, &b.alignments, None).phase_block_n50;
+        let mut with_unphased = b.alignments.clone();
+        if let Some(a) = with_unphased.last_mut() {
+            (a.hp, a.ps, a.pos_0b) = (0, 0, a.pos_0b + 500_000);
+        }
+        let n50 = score_bundle(&b, &with_unphased, None).phase_block_n50;
+        assert!(
+            n50 <= base_n50 + 500,
+            "unphased ps=0 read inflated phase_block_n50: {base_n50} -> {n50}"
+        );
     }
 
     #[test]

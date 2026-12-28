@@ -125,10 +125,11 @@ fn rng_for(cfg: &SimConfig, spec: &EventSpec) -> ChaCha8Rng {
     ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "event", &spec.id, 0))
 }
 
-pub(crate) fn alt_base(spec: &EventSpec) -> Result<Option<u8>, SimError> {
+pub(crate) fn alt_base(spec: &EventSpec, ref_b: u8) -> Result<Option<u8>, SimError> {
     match spec.alt.as_deref().map(str::as_bytes) {
         None => Ok(None),
-        Some([b @ (b'A' | b'C' | b'G' | b'T')]) => Ok(Some(*b)),
+        Some([b @ (b'A' | b'C' | b'G' | b'T')]) if *b != ref_b.to_ascii_uppercase() => Ok(Some(*b)),
+        Some([b'A' | b'C' | b'G' | b'T']) => Err(bad(spec, "alt base equals reference base")),
         Some(_) => Err(bad(spec, "alt must be a single base A/C/G/T")),
     }
 }
@@ -334,7 +335,7 @@ fn pseudoexon_causal_variant(
         .into_iter()
         .find(|&(p, c)| p == pos && c != ref_b)
         .map(|(_, c)| c);
-    let alt = alt_base(spec)?
+    let alt = alt_base(spec, ref_b)?
         .or(canon)
         .unwrap_or_else(|| transition(ref_b));
     Ok(causal_snv(spec, &tx.chrom, pos, (ref_b, alt), hap))
@@ -494,7 +495,7 @@ fn ptc_event(
         .get(pos)
         .copied()
         .ok_or_else(|| bad(spec, "PTC off chromosome"))?;
-    let alt = alt_base(spec)?.unwrap_or_else(|| transition(ref_b));
+    let alt = alt_base(spec, ref_b)?.unwrap_or_else(|| transition(ref_b));
     let hap = spec.haplotype.unwrap_or(1);
     let r = if cfg.nmd_inhibition {
         1.0

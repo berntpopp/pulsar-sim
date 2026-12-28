@@ -44,11 +44,14 @@ pub fn parse_vcf_column(raw: &str, sample: Option<&str>) -> Result<Vec<PhasedVar
     let mut col = 9;
     let mut out = Vec::new();
     for line in raw.lines() {
-        if let Some(head) = line.trim().strip_prefix("#CHROM") {
+        let trimmed = line.trim();
+        if trimmed.starts_with("#CHROM") {
             if let Some(name) = sample {
-                col = head
+                col = trimmed
                     .split('\t')
+                    .skip(9)
                     .position(|c| c == name)
+                    .map(|i| i + 9)
                     .ok_or_else(|| SimError::InvalidInput(format!("VCF has no sample '{name}'")))?;
             }
             continue;

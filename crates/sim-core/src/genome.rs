@@ -113,6 +113,29 @@ impl SpliceEventKind {
             Self::Contamination => "contamination",
         }
     }
+
+    /// Parse a truth-table `event_kind` label back into a `SpliceEventKind`.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Self {
+        match raw.trim() {
+            "SE" => Self::ExonSkip,
+            "A5SS" => Self::Alt5SS,
+            "A3SS" => Self::Alt3SS,
+            "MXE" => Self::MutuallyExclusive,
+            "RI" => Self::IntronRetention,
+            "NAGNAG" => Self::NagNag,
+            "micro_exon" => Self::MicroExon,
+            "cryptic_pseudoexon" => Self::CrypticPseudoexon,
+            "dog" => Self::DownstreamOfGene,
+            "poison_exon" => Self::PoisonExon,
+            "readthrough_chimera" => Self::ReadthroughChimera,
+            "fusion" => Self::Fusion,
+            "splicing_noise" => Self::SplicingNoise,
+            "pre_mrna" => Self::PreMrna,
+            "contamination" => Self::Contamination,
+            _ => Self::Annotated,
+        }
+    }
 }
 
 /// Transcript isoform with ordered genomic exons (`start_0b < end_0b`, sorted ascending).

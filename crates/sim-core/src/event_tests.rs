@@ -376,3 +376,24 @@ fn version_less_gene_ids_match_versioned_annotation() {
     let out = simulate_run(&cfg, Some(reference), None).expect("versioned ids resolve");
     assert_eq!(row(&out, "V").gene_id, "GENE3.7");
 }
+
+#[test]
+fn explicit_alt_equal_to_ref_is_rejected() {
+    let reference = crate::genome::build_synthetic_reference(&SimConfig::default());
+    let g1 = reference
+        .transcripts
+        .iter()
+        .find(|t| t.tx_id == "GENE1.1")
+        .expect("GENE1.1");
+    let pos_0b = g1.exons[0].start_0b + 20;
+    let ref_b = char::from(reference.chrom_seq(&g1.chrom).expect("chrom")[pos_0b]);
+    let cfg = cfg_with(
+        &format!(
+            "[[event]]\nid = \"NOOP\"\nkind = \"ptc_nmd\"\ngene = \"GENE1\"\npos = {}\nalt = \"{ref_b}\"\n",
+            pos_0b + 1
+        ),
+        10,
+    );
+    let err = plan_run(&cfg, Some(reference), None, None).unwrap_err();
+    assert!(err.to_string().contains("equals reference"), "{err}");
+}

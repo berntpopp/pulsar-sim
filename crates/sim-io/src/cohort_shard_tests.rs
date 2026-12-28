@@ -86,6 +86,21 @@ fn sharded_cohort_plus_merge_equals_unsharded_run() {
     let seed = SimConfig::default().seed;
     let tally = |s: &str| out.join(s).join("cohort_tally.json");
     assert!(merge_err(seed.wrapping_add(1)).contains("does not match"));
+    // Changing simulation parameters with the same seed/read_count must also fail merge.
+    let changed_cfg = SimConfig {
+        out_dir: out.clone(),
+        sub_rate: 0.05,
+        ..SimConfig::default()
+    };
+    let design = CohortDesign::parse_toml_str(DESIGN).expect("design");
+    let mut plan = plan_run(&changed_cfg, None, None, None).expect("plan");
+    let cohort = plan_cohort(&changed_cfg, &design, &plan.reference, None).expect("cohort");
+    assert!(
+        simulate_cohort_part(&changed_cfg, &mut plan, &cohort, CohortPart::Merge)
+            .unwrap_err()
+            .to_string()
+            .contains("does not match")
+    );
     fs::copy(tally("CTRL_02"), tally("CTRL_01")).expect("cp");
     assert!(merge_err(seed).contains("does not match"));
     fs::remove_file(tally("CTRL_01")).expect("rm");

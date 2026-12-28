@@ -197,7 +197,7 @@ fn sequence_fragment<R: Rng + ?Sized, T: TraceView + ?Sized>(
     let (mol, trace, editing_sites, (frag_start, frag_end, r1_sense)) = ctx;
     let umi = crate::libprep::read_umi(cfg, mol.origin_idx, mol.mol_idx);
     let qname = crate::libprep::sr_qname(cfg, mol.mol_idx, umi.as_ref().map(|u| u.1.as_str()));
-    let rlen = cfg.read_len.min(trace.trace_len().div_euclid(2).max(30));
+    let rlen = cfg.read_len;
     let r1_left = (p_tx.tx.strand == Strand::Plus) == r1_sense;
     let ins = rlen.min(frag_end - frag_start);
     let artifact = if cfg.strandedness == Strandedness::Reverse && r1_sense {
@@ -548,7 +548,18 @@ mod platform_tests {
         cfg.frag_len_sd = 90.0;
         cfg.read_count = 60;
         let out = simulate_run(&cfg, None, None).expect("2x250");
-        assert!(out.r1_fastq.iter().any(|r| r.seq.len() == 250));
+        assert!(out.r1_fastq.iter().all(|r| r.seq.len() == 250));
+        // Short transcripts (< 2 * read_len) keep fixed read_len via adapter read-through.
+        let mut short_ref = crate::genome::build_synthetic_reference(&cfg);
+        short_ref.transcripts.truncate(1);
+        short_ref.transcripts[0].exons = vec![crate::genome::Exon {
+            start_0b: 400,
+            end_0b: 510,
+        }];
+        let mut short_cfg = SimConfig::for_mode(ReadMode::Sr);
+        (short_cfg.read_len, short_cfg.read_count) = (150, 20);
+        let short_out = simulate_run(&short_cfg, Some(short_ref), None).expect("short tx");
+        assert!(short_out.r1_fastq.iter().all(|r| r.seq.len() == 150));
         let mut hifi = SimConfig::for_mode(ReadMode::Hifi);
         hifi.read_count = 200;
         hifi.chimera_rate = 0.1;

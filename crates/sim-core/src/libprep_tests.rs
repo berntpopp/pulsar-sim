@@ -53,6 +53,31 @@ fn pcr_duplicate_copies_its_originals_fragment() {
 }
 
 #[test]
+fn legacy_pcr_dup_rate_does_not_starve_low_cdf_transcripts() {
+    let mut cfg = sr(1200);
+    cfg.pcr_dup_rate = 0.4;
+    let plan = crate::engine::plan_run(&cfg, None, None, None).expect("plan");
+    let low_tx: std::collections::HashSet<&str> = plan
+        .prepared
+        .iter()
+        .zip(&plan.cdf)
+        .filter(|(_, c)| **c < 0.4)
+        .map(|(p, _)| p.tx.tx_id.as_str())
+        .collect();
+    assert!(!low_tx.is_empty(), "expected transcripts in bottom 40% CDF");
+    let out = simulate_run(&cfg, None, None).expect("sim");
+    let low_hits = out
+        .truth_reads
+        .iter()
+        .filter(|r| low_tx.contains(r.tx_id.as_str()))
+        .count();
+    assert!(
+        low_hits > 100,
+        "bottom-CDF transcripts starved under pcr_dup_rate: {low_hits}"
+    );
+}
+
+#[test]
 fn branching_families_are_chunk_independent_and_scale_with_complexity() {
     let mut cfg = sr(5000);
     branching(&mut cfg, 0.5);

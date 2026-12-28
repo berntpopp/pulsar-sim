@@ -155,7 +155,7 @@ fn causal_variant(
     let ref_b = *seq
         .get(pos)
         .ok_or_else(|| bad(spec, "variant off chromosome"))?;
-    let alt = alt_base(spec)?.unwrap_or_else(|| transition(ref_b));
+    let alt = alt_base(spec, ref_b)?.unwrap_or_else(|| transition(ref_b));
     let hap = spec.haplotype.unwrap_or(1);
     Ok(Some(causal_snv(spec, chrom, pos, (ref_b, alt), hap)))
 }

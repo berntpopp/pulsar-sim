@@ -98,21 +98,26 @@ pub fn parse_cigar(raw: &str) -> Result<Vec<CigarOp>, SimError> {
             if num == 0 {
                 return Err(SimError::InvalidInput(format!("invalid CIGAR '{raw}'")));
             }
-            let op = match ch {
-                'M' | '=' | 'X' => CigarOp::M(num),
-                'I' => CigarOp::I(num),
-                'D' => CigarOp::D(num),
-                'N' => CigarOp::N(num),
-                'S' | 'H' => CigarOp::S(num),
+            match ch {
+                'M' | '=' | 'X' => push_cigar_op(&mut ops, CigarOp::M(num)),
+                'I' => push_cigar_op(&mut ops, CigarOp::I(num)),
+                'D' => push_cigar_op(&mut ops, CigarOp::D(num)),
+                'N' => push_cigar_op(&mut ops, CigarOp::N(num)),
+                'S' => push_cigar_op(&mut ops, CigarOp::S(num)),
+                'H' | 'P' => {}
                 _ => {
                     return Err(SimError::InvalidInput(format!(
                         "unsupported CIGAR op '{ch}' in '{raw}'"
                     )));
                 }
-            };
-            push_cigar_op(&mut ops, op);
+            }
             num = 0;
         }
+    }
+    if num != 0 {
+        return Err(SimError::InvalidInput(format!(
+            "trailing digits in CIGAR '{raw}'"
+        )));
     }
     Ok(ops)
 }
@@ -562,5 +567,13 @@ mod tests {
                 assert_eq!((cigar, edits, nm), (want, e, n + 2), "gap {from}..{to}");
             }
         }
+    }
+
+    #[test]
+    fn parse_cigar_drops_hard_clips_and_rejects_trailing_digits() {
+        let ops = parse_cigar("10H50M2I5S20H").expect("valid");
+        assert_eq!(ops, vec![CigarOp::M(50), CigarOp::I(2), CigarOp::S(5)]);
+        assert_eq!(cigar_read_len(&ops), 57);
+        assert!(parse_cigar("50M10").is_err());
     }
 }

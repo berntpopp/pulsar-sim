@@ -264,6 +264,12 @@ fn qtl_table_and_genotype_design_are_validated() {
         crate::parse_vcf_column(head, Some("P2")).is_err(),
         "unknown panel sample"
     );
+    for meta in ["", "POS", "FORMAT"] {
+        assert!(
+            crate::parse_vcf_column(head, Some(meta)).is_err(),
+            "metadata column '{meta}' must not match a sample"
+        );
+    }
 }
 
 /// `technical_tsv` cohort at `threads`: every output file, keyed by relative path.

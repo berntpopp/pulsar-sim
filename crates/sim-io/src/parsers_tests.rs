@@ -33,6 +33,16 @@ fn gencode_tags_set_isoform_weights() {
 }
 
 #[test]
+fn gtf_id_extraction_ignores_prefixed_sibling_attributes() {
+    let gtf = "c\tsrc\texon\t1\t50\t.\t+\t.\tgene_id \"G1\"; gene_id_version \"2\"; transcript_id \"T1\"; transcript_id_version \"3\";\n";
+    let txs = parse_gtf_str(gtf).expect("parse");
+    assert_eq!(
+        (txs[0].gene_id.as_str(), txs[0].tx_id.as_str()),
+        ("G1", "T1")
+    );
+}
+
+#[test]
 fn bgzf_input_parses_like_plain_text_across_block_and_batch_edges() {
     let mut vcf = String::from(
         "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tS\n",

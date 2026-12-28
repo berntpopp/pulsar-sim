@@ -264,7 +264,7 @@ fn legacy_origin(cfg: &SimConfig, idx: usize) -> usize {
     let is_dup = |i: usize| {
         let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(
             cfg.seed,
-            "molecule",
+            "pcr_dup_legacy",
             &cfg.sample_id,
             i as u64,
         ));

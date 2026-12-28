@@ -124,8 +124,10 @@ pub enum CohortPart {
 /// One sample's share of the cohort tables (`<out>/<sample_id>/cohort_tally.json`).
 #[derive(Serialize, Deserialize)]
 struct SampleTally {
-    /// Plan fingerprint checked on merge (stale sidecar of another design / seed).
+    /// Plan fingerprint checked on merge (stale sidecar of another design / seed / config).
     sample_id: String,
+    seed: u64,
+    config_sha256: String,
     read_count: usize,
     molecules: usize,
     /// In `cohort.genes` order.
@@ -200,6 +202,8 @@ fn read_tally(
     let t: SampleTally = serde_json::from_str(&raw)
         .map_err(|e| SimError::Serialization(format!("{}: {e}", path.display())))?;
     if t.sample_id != s_cfg.sample_id
+        || t.seed != s_cfg.seed
+        || t.config_sha256 != s_cfg.config_sha256()?
         || t.read_count != s_cfg.read_count
         || t.gene_counts.len() != cohort.genes.len()
         || t.junction_reads.len() != cohort.splicing_outliers.len()
@@ -309,7 +313,7 @@ fn simulate_sample(
     if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
         let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false, None)?;
-        return Ok(sample_tally(cohort, &s_cfg, &tally, Vec::new()));
+        return sample_tally(cohort, &s_cfg, &tally, Vec::new());
     }
     let mut all = specs.clone();
     all.extend(cohort.qtl_events(i, &plan.reference));
@@ -324,7 +328,7 @@ fn simulate_sample(
         .filter(|r| specs.iter().any(|s| s.id == r.event_id))
         .map(|r| (s_cfg.sample_id.clone(), r))
         .collect();
-    Ok(sample_tally(cohort, &s_cfg, &tally, rows))
+    sample_tally(cohort, &s_cfg, &tally, rows)
 }
 
 fn sample_tally(
@@ -332,9 +336,11 @@ fn sample_tally(
     s_cfg: &SimConfig,
     tally: &RunTally,
     private_rows: Vec<(String, EventTruth)>,
-) -> SampleTally {
-    SampleTally {
+) -> Result<SampleTally, SimError> {
+    Ok(SampleTally {
         sample_id: s_cfg.sample_id.clone(),
+        seed: s_cfg.seed,
+        config_sha256: s_cfg.config_sha256()?,
         read_count: s_cfg.read_count,
         molecules: tally.molecules,
         gene_counts: cohort
@@ -348,7 +354,7 @@ fn sample_tally(
             .map(|o| tally.junction_reads(&o.chrom, o.intron_start_0b, o.intron_end_0b))
             .collect(),
         private_rows,
-    }
+    })
 }
 
 fn write(path: &Path, body: &str) -> Result<(), SimError> {
@@ -509,10 +515,10 @@ fn event_expression_tsv(
         let lfc = (usize_f(k) + 1.0).log2() - (lam + 1.0).log2();
         let _ = writeln!(
             out,
-            "{sample}\t{}\t{}\t{:?}\t{mu:.4}\t{lam:.4}\t{k}\t{lfc:.4}\t{:.4}\t{:.1}",
+            "{sample}\t{}\t{}\t{}\t{mu:.4}\t{lam:.4}\t{k}\t{lfc:.4}\t{:.4}\t{:.1}",
             r.gene_id,
             r.event_id,
-            r.kind,
+            r.kind.as_str(),
             lfc / residual_sd_log2(mu, gene.dispersion).max(1e-12),
             median_of_others(&real.counts[g], i)
         );

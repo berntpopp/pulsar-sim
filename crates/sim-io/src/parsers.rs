@@ -454,10 +454,16 @@ fn extract_gtf_ids(attrs: &str) -> (&str, &str) {
     let (mut gene_id, mut tx_id) = ("GENE1", "TX1");
     for part in attrs.split(';') {
         let p = part.trim();
-        if let Some(rest) = p.strip_prefix("gene_id") {
-            gene_id = rest.trim().trim_matches('"');
-        } else if let Some(rest) = p.strip_prefix("transcript_id") {
-            tx_id = rest.trim().trim_matches('"');
+        if let Some(rest) = p
+            .strip_prefix("gene_id")
+            .filter(|r| r.starts_with([' ', '\t', '=']))
+        {
+            gene_id = rest.trim().trim_start_matches('=').trim().trim_matches('"');
+        } else if let Some(rest) = p
+            .strip_prefix("transcript_id")
+            .filter(|r| r.starts_with([' ', '\t', '=']))
+        {
+            tx_id = rest.trim().trim_start_matches('=').trim().trim_matches('"');
         }
     }
     (gene_id, tx_id)

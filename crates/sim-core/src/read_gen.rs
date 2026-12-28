@@ -451,7 +451,7 @@ fn emit_base<R: Rng + ?Sized>(
         ed_hits.push((ed_idx, edited));
     }
     let p_sub = if cfg.read_mode == ReadMode::Sr {
-        sr_sub_prob(qual)
+        sr_sub_prob_scaled(qual, cfg.sub_rate)
     } else {
         (cfg.sub_rate * scale).min(1.0)
     };
@@ -465,6 +465,19 @@ fn emit_base<R: Rng + ?Sized>(
 /// Geuvadis `HiSeq` 2000 runs (`scripts/cluster/h4d_sr.py qerr`): Q2 is a "do not trust" marker,
 /// not `p = 0.63`, and the sparse Q3-Q10 bins sit near 12%. Q11+ stays Phred-calibrated.
 const SR_LOW_Q_ERR: [f64; 2] = [0.1436, 0.1177];
+
+/// Baseline `sr` `sub_rate` at which `sr_sub_prob` is calibrated without scaling.
+const DEFAULT_SR_SUB_RATE: f64 = 0.002;
+
+/// `sr` substitution probability scaled when `cfg.sub_rate` overrides the default.
+fn sr_sub_prob_scaled(qual: u8, sub_rate: f64) -> f64 {
+    let base = sr_sub_prob(qual);
+    if (sub_rate - DEFAULT_SR_SUB_RATE).abs() <= f64::EPSILON {
+        base
+    } else {
+        (base * (sub_rate / DEFAULT_SR_SUB_RATE)).clamp(0.0, 1.0)
+    }
+}
 
 /// `sr` substitution probability of a base with Phred+33 quality byte `qual`.
 fn sr_sub_prob(qual: u8) -> f64 {
@@ -561,6 +574,38 @@ mod tests {
         assert!(rel < 0.08, "observed {observed} vs expected {expected}");
         assert!((sr_sub_prob(b'#') - SR_LOW_Q_ERR[0]).abs() < 1e-12);
         assert!((sr_sub_prob(b'5') - phred_error_prob(b'5')).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sr_sub_rate_override_scales_substitutions() {
+        let trace = trace_of(&b"ACGTTGCAAGCT".repeat(20));
+        let count_subs = |sub_rate: f64| {
+            let mut cfg = SimConfig::for_mode(ReadMode::Sr);
+            (cfg.sub_rate, cfg.ins_rate, cfg.del_rate) = (sub_rate, 0.0, 0.0);
+            let mut rng = ChaCha8Rng::seed_from_u64(19);
+            (0..400)
+                .map(|_| {
+                    mutate_slice_to_steps(
+                        &mut rng,
+                        &cfg,
+                        (&trace, false, false),
+                        &[],
+                        &mut Vec::new(),
+                    )
+                    .iter()
+                    .zip(&trace)
+                    .filter(|(s, t)| s.base != t.base)
+                    .count()
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(count_subs(0.0), 0);
+        let base = count_subs(DEFAULT_SR_SUB_RATE);
+        let high = count_subs(0.02);
+        assert!(
+            high > base * 4,
+            "expected scaled subs: base={base}, high={high}"
+        );
     }
 
     #[test]

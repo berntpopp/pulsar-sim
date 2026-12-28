@@ -32,6 +32,11 @@ pub fn simulate_matched_to_dir(cfg: &SimConfig) -> Result<(), SimError> {
         Some(vp) => parse_vcf_file(vp)?,
         None => synthesize_phased_variants(cfg, &reference),
     };
+    let tpm = cfg
+        .expression_tsv
+        .as_ref()
+        .map(crate::parse_tpm_table)
+        .transpose()?;
     let mut base_txs = std::mem::take(&mut reference.transcripts);
     let has_events = !cfg.event.is_empty();
     let mut first_fa: Option<PathBuf> = None;
@@ -54,7 +59,7 @@ pub fn simulate_matched_to_dir(cfg: &SimConfig) -> Result<(), SimError> {
         } else {
             std::mem::take(&mut variants)
         };
-        let plan = plan_run(&m_cfg, Some(ref_in), Some(vars_in), None)?;
+        let plan = plan_run(&m_cfg, Some(ref_in), Some(vars_in), tpm.as_ref())?;
         let shared = first_fa.as_deref();
         stream_sample_to_dir(&m_cfg, &plan, true, shared)?;
         if first_fa.is_none() {
@@ -159,6 +164,35 @@ mod tests {
         for mode in ["ont-drna", "ont-cdna", "hifi"] {
             let gtf = fs::read_to_string(dir.join(mode).join("transcripts.gtf")).expect("gtf");
             assert_eq!(gtf, sr_gtf);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matched_honors_expression_tsv() {
+        let dir = std::env::temp_dir().join("pulsar_sim_matched_tpm_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let tpm_path = dir.join("tpm.tsv");
+        fs::write(&tpm_path, "GENE3\t1000.0\n").expect("write tpm");
+        let cfg = SimConfig {
+            out_dir: dir.join("out"),
+            read_count: 16,
+            seed: 42,
+            expression_tsv: Some(tpm_path),
+            ..SimConfig::for_mode(ReadMode::Sr)
+        };
+        simulate_matched_to_dir(&cfg).expect("matched tpm");
+        for mode in ["sr", "ont-drna", "ont-cdna", "hifi"] {
+            let reads = fs::read_to_string(cfg.out_dir.join(mode).join("truth_reads.tsv"))
+                .expect("truth_reads");
+            assert!(
+                reads
+                    .lines()
+                    .skip(1)
+                    .all(|l| l.split('\t').nth(2) == Some("GENE3")),
+                "{mode} did not honor expression_tsv"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }

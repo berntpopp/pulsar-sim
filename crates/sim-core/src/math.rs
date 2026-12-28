@@ -83,13 +83,6 @@ pub fn sample_beta<R: Rng + ?Sized>(rng: &mut R, alpha: f64, beta: f64) -> f64 {
     }
 }
 
-/// Sample a Negative Binomial count with `mean` and dispersion `r` via Gamma-Poisson mixture.
-pub fn sample_neg_binomial<R: Rng + ?Sized>(rng: &mut R, mean: f64, dispersion_r: f64) -> usize {
-    let r = dispersion_r.max(0.5);
-    let lambda = sample_gamma(rng, r, mean.max(0.1) / r);
-    sample_poisson(rng, lambda)
-}
-
 /// Sample a Poisson variate with rate `lambda`.
 pub fn sample_poisson<R: Rng + ?Sized>(rng: &mut R, lambda: f64) -> usize {
     if lambda <= 0.0 {
@@ -109,23 +102,6 @@ pub fn sample_poisson<R: Rng + ?Sized>(rng: &mut R, lambda: f64) -> usize {
             return k - 1;
         }
     }
-}
-
-/// Sample a Beta-Binomial allele count for `n` trials with mean ratio `pi` and overdispersion `rho`.
-pub fn sample_beta_binomial<R: Rng + ?Sized>(rng: &mut R, n: usize, pi: f64, rho: f64) -> usize {
-    let p_clamped = pi.clamp(0.001, 0.999);
-    let rho_clamped = rho.clamp(0.001, 0.25);
-    let total_conc = (1.0 - rho_clamped) / rho_clamped;
-    let alpha = p_clamped * total_conc;
-    let beta = (1.0 - p_clamped) * total_conc;
-    let theta = sample_beta(rng, alpha, beta);
-    let mut hits = 0usize;
-    for _ in 0..n {
-        if rng.gen_bool(theta.clamp(0.0, 1.0)) {
-            hits += 1;
-        }
-    }
-    hits
 }
 
 /// Sample ONT direct RNA (`dRNA`) 3'->5' truncation fraction in `[0.0, 0.85]`.

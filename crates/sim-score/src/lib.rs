@@ -1,6 +1,6 @@
 //! `sim-score` — Truth-vs-alignment and variant/phasing/splicing evaluator for `pulsar-sim`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 mod cohort_score;
@@ -288,18 +288,34 @@ fn eval_variants(truth_vars: &[PhasedVariant], cand_vars: &[PhasedVariant]) -> (
 mod indel_norm;
 use indel_norm::indel_subset_f1;
 
+type SnpKey<'a> = (&'a str, usize, Vec<u8>, Vec<u8>);
+
+fn snp_key(v: &PhasedVariant) -> SnpKey<'_> {
+    (
+        v.chrom.as_str(),
+        v.pos_0b,
+        v.ref_bases.to_ascii_uppercase(),
+        v.alt_bases.to_ascii_uppercase(),
+    )
+}
+
 fn variant_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
     if truth.is_empty() && cand.is_empty() {
         return 1.0;
     }
-    let truth_set: HashSet<(&str, usize, &[u8], &[u8])> = truth
-        .iter()
-        .map(|t| (t.chrom.as_str(), t.pos_0b, &*t.ref_bases, &*t.alt_bases))
-        .collect();
-    let tp = cand
-        .iter()
-        .filter(|c| truth_set.contains(&(c.chrom.as_str(), c.pos_0b, &*c.ref_bases, &*c.alt_bases)))
-        .count();
+    let mut avail: HashMap<SnpKey<'_>, usize> = HashMap::new();
+    for &t in truth {
+        *avail.entry(snp_key(t)).or_default() += 1;
+    }
+    let mut tp = 0usize;
+    for &c in cand {
+        if let Some(left) = avail.get_mut(&snp_key(c))
+            && *left > 0
+        {
+            *left -= 1;
+            tp += 1;
+        }
+    }
     f1_from_pr(
         usize_to_f64(tp) / usize_to_f64(cand.len().max(1)),
         usize_to_f64(tp) / usize_to_f64(truth.len().max(1)),
@@ -368,7 +384,7 @@ fn eval_editing_fpr(sites: &[RnaEditingSite], cand_vars: &[PhasedVariant]) -> f6
     if sites.is_empty() {
         return 0.0;
     }
-    let called: HashSet<(&str, usize)> = cand_vars
+    let called: std::collections::HashSet<(&str, usize)> = cand_vars
         .iter()
         .map(|v| (v.chrom.as_str(), v.pos_0b))
         .collect();
@@ -387,27 +403,31 @@ fn eval_phasing(
 ) -> (f64, usize) {
     let has_explicit_hp2 = cand.iter().any(|a| a.hp == 2);
     let mut concordant_vec = Vec::new();
-    let mut block_spans: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut block_spans: HashMap<(&str, u32), (usize, usize)> = HashMap::new();
 
     for t in truth {
         if let Some(&c) = cand_map.get(&(t.qname.as_str(), t.flag & 0xC0)) {
-            let c_hp = infer_read_haplotype(c, Some(t), vars_by_chrom, has_explicit_hp2);
+            let c_hp = infer_read_haplotype(c, vars_by_chrom, has_explicit_hp2);
             let c_ps = if has_explicit_hp2 { c.ps } else { t.ps };
             if c_hp != 0 {
-                concordant_vec.push((t.ps, c_hp == t.hp));
+                concordant_vec.push((t.chrom.as_str(), t.ps, t.pos_0b, c_hp == t.hp));
+                if c_ps != 0 {
+                    let c_end = c.pos_0b + cigar_ref_span(&c.cigar).max(1);
+                    let b = block_spans
+                        .entry((c.chrom.as_str(), c_ps))
+                        .or_insert((c.pos_0b, c_end));
+                    b.0 = b.0.min(c.pos_0b);
+                    b.1 = b.1.max(c_end);
+                }
             }
-            let b = block_spans
-                .entry(c_ps)
-                .or_insert((c.pos_0b, c.pos_0b + c.seq.len()));
-            b.0 = b.0.min(c.pos_0b);
-            b.1 = b.1.max(c.pos_0b + c.seq.len());
         }
     }
+    concordant_vec.sort_unstable_by_key(|&(chr, ps, pos, _)| (chr, ps, pos));
     let (mut switches, mut transitions) = (0usize, 0usize);
     for w in concordant_vec.windows(2) {
-        if w[0].0 == w[1].0 {
+        if w[0].0 == w[1].0 && w[0].1 == w[1].1 {
             transitions += 1;
-            if w[0].1 != w[1].1 {
+            if w[0].3 != w[1].3 {
                 switches += 1;
             }
         }
@@ -415,7 +435,7 @@ fn eval_phasing(
     let switch_err = usize_to_f64(switches) / usize_to_f64(transitions.max(1));
     let mut spans: Vec<(u32, usize, usize)> = block_spans
         .into_iter()
-        .map(|(ps, (a, b))| (ps, a, b))
+        .map(|((_, ps), (a, b))| (ps, a, b))
         .collect();
     spans.sort_unstable();
     (switch_err, compute_block_n50(spans))
@@ -440,7 +460,6 @@ fn compute_block_n50(block_spans: Vec<(u32, usize, usize)>) -> usize {
 
 fn infer_read_haplotype(
     c: &TruthAlignment,
-    t: Option<&TruthAlignment>,
     vars_by_chrom: &VarsByChrom<'_>,
     has_explicit_hp2: bool,
 ) -> u8 {
@@ -454,20 +473,7 @@ fn infer_read_haplotype(
     if h1_votes != h2_votes {
         return if h1_votes > h2_votes { 1 } else { 2 };
     }
-    if h1_votes > 0 {
-        return 0;
-    }
-    if let Some(t_aln) = t {
-        if c.chrom == t_aln.chrom
-            && c.pos_0b.abs_diff(t_aln.pos_0b) <= 5
-            && extract_cigar_introns(c.pos_0b, &c.cigar)
-                == extract_cigar_introns(t_aln.pos_0b, &t_aln.cigar)
-        {
-            return t_aln.hp;
-        }
-        return 0;
-    }
-    c.hp
+    0
 }
 
 fn count_variant_hap_votes(c: &TruthAlignment, chrom_vars: &[&PhasedVariant]) -> (usize, usize) {
@@ -557,13 +563,14 @@ fn eval_ase_and_asj(
     let truth_map: AlnMap<'_> = truth
         .alignments
         .iter()
+        .filter(|a| a.flag & 0x900 == 0)
         .map(|a| ((a.qname.as_str(), a.flag & 0xC0), a))
         .collect();
     let mut gene_counts: HashMap<&str, (usize, usize)> = HashMap::new();
     let mut phased_introns: Vec<(&str, usize, usize, u8)> = Vec::new();
     for a in cand.iter().filter(|a| a.flag & 0x904 == 0) {
         let t = truth_map.get(&(a.qname.as_str(), a.flag & 0xC0)).copied();
-        let hp = infer_read_haplotype(a, t, vars_by_chrom, has_explicit_hp2);
+        let hp = infer_read_haplotype(a, vars_by_chrom, has_explicit_hp2);
         let gid = if a.gene_id.is_empty() {
             t.filter(|ta| a.chrom == ta.chrom)
                 .map(|ta| ta.gene_id.as_str())

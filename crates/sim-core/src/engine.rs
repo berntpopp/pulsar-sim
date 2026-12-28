@@ -475,10 +475,13 @@ fn simulate_molecule_once(
     rng: &mut ChaCha8Rng,
 ) -> Result<MoleculeResult, SimError> {
     let base_ptx = plan.ptx(mol.tx_idx);
-    let partner = mol
-        .chimera_partner_tx_idx
-        .and_then(|i| plan.prepared.get(i))
-        .map(|p| plan.trace(p, Haplotype::H1));
+    let partner = (cfg.read_mode != ReadMode::Sr)
+        .then(|| {
+            mol.chimera_partner_tx_idx
+                .and_then(|i| plan.prepared.get(i))
+                .map(|p| plan.trace(p, Haplotype::H1))
+        })
+        .flatten();
     if let Some(model) = (base_ptx.tx.event_kind == SpliceEventKind::Fusion)
         .then(|| plan.events.fusion(&base_ptx.tx.tx_id))
         .flatten()
