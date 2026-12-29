@@ -1,19 +1,27 @@
 cff-version: 1.2.0
-message: "If you use pulsar-sim, please cite it as below."
 title: "pulsar-sim: deterministic diploid RNA-seq read simulator and ground-truth scoring suite"
+message: "If you use pulsar-sim in your research, please cite it using the metadata from this file."
 type: software
+abstract: >-
+  pulsar-sim is a clean-room, deterministic Rust diploid RNA-seq read simulator
+  and aligner-agnostic ground-truth scoring suite supporting short reads
+  (Illumina PE/SE), long reads (ONT directRNA/cDNA, PacBio HiFi), biological
+  splicing/fusion events, GTEx-calibrated cohorts, and streaming alignment,
+  variant, and outlier evaluation.
 authors:
   - family-names: Popp
     given-names: Bernt
+    affiliation: "Berlin Institute of Health at Charité – Universitätsmedizin Berlin"
+repository-code: "https://github.com/berntpopp/pulsar-sim"
+url: "https://github.com/berntpopp/pulsar-sim"
+license: MIT
 version: 0.2.8
 date-released: "2026-12-29"
-license:
-  - MIT
-  - Apache-2.0
-repository-code: "https://github.com/berntpopp/pulsar-sim"
 keywords:
-  - RNA-seq
+  - rna-seq
   - simulation
-  - long reads
+  - long-reads
   - splicing
   - benchmarking
+  - bioinformatics
+  - rust

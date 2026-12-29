@@ -44,16 +44,30 @@ step_loc() {
 }
 
 step_meta() {
-  local cargo_ver cff_ver bad=0
+  local cargo_ver cff_ver cargo_lic cff_lic bad=0
   cargo_ver=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^version[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/, ""); print; exit}' Cargo.toml)
   cff_ver=$(awk '/^version:[[:space:]]*/{sub(/^version:[[:space:]]*/, ""); gsub(/["'\''[:space:]]/, ""); print; exit}' CITATION.cff)
   if [[ -z $cargo_ver || $cargo_ver != "$cff_ver" ]]; then
     echo "version mismatch: Cargo.toml ($cargo_ver) != CITATION.cff ($cff_ver)" >&2
     bad=1
   fi
+  if ! grep -q "releases/tag/v${cargo_ver}" README.md; then
+    echo "version mismatch: README.md release badge does not reference v${cargo_ver}" >&2
+    bad=1
+  fi
+  cargo_lic=$(awk '/^\[workspace\.package\]/{f=1;next} /^\[/{f=0} f && /^license[[:space:]]*=/{gsub(/.*=[[:space:]]*"|".*/, ""); print; exit}' Cargo.toml)
+  cff_lic=$(awk '/^license:[[:space:]]*/{sub(/^license:[[:space:]]*/, ""); gsub(/["'\''[:space:]]/, ""); print; exit}' CITATION.cff)
+  if [[ $cargo_lic != "MIT" || $cff_lic != "MIT" ]]; then
+    echo "license mismatch: Cargo.toml ($cargo_lic) / CITATION.cff ($cff_lic) must both be MIT" >&2
+    bad=1
+  fi
+  if [[ ! -f LICENSE ]]; then
+    echo "missing required license file: LICENSE" >&2
+    bad=1
+  fi
   for f in LICENSE-MIT LICENSE-APACHE; do
-    if [[ ! -f $f ]]; then
-      echo "missing required license file: $f" >&2
+    if [[ -e $f ]]; then
+      echo "unexpected legacy license file: $f (use single root LICENSE)" >&2
       bad=1
     fi
   done

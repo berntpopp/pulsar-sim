@@ -1,6 +1,6 @@
 # AGENTS.md — `pulsar-sim`
 
-Clean-room deterministic diploid RNA-seq simulator and ground-truth alignment/splicing/phasing evaluator in Rust (`MIT OR Apache-2.0`). Read [`docs/RESEARCH.md`](docs/RESEARCH.md) first for the literature synthesis and capability matrix.
+Clean-room deterministic diploid RNA-seq simulator and ground-truth alignment/splicing/phasing evaluator in Rust (`MIT`). Read [`docs/RESEARCH.md`](docs/RESEARCH.md) first for the literature synthesis and capability matrix.
 
 ## Hard Rules
 1. **Complete Independence & Clean Room.** Implement strictly from published mathematical specifications and [`docs/RESEARCH.md`](docs/RESEARCH.md). Share zero code, coordinate helpers, or assumptions with `PULSAR` or any aligner under test. Never copy, port, or translate GPL/LGPL source code (`BEERS2`, `CAMPAREE`, `RSEM`, `ASimulatoR`, `ART`, `splice_sim`, `NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, `AsaruSim`).
@@ -14,4 +14,4 @@ Clean-room deterministic diploid RNA-seq simulator and ground-truth alignment/sp
 - **Crate DAG (dependencies point left only):**
   `sim-core` (pure, sync, zero filesystem I/O) ← `sim-io` (FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM, truth TSV/JSON writers, `.prov.json` + `.config.toml` sidecars) ← `sim-score` (truth-vs-alignment scoring) ← `sim-cli` (`pulsar-sim` binary).
 - **Budgets (`clippy.toml` + `scripts/check.sh`):** Function `<= 60` code lines, `<= 5` params, cognitive complexity `<= 15`, file `<= 700` lines, zero `unwrap`/`expect`/`panic` on production data paths, permissive dependencies only (`cargo deny check`).
-- **Verification commands:** `scripts/check.sh` (fast: `fmt`, `lint`, `loc`, `test` via `cargo nextest`) and `scripts/check.sh full` (+ `doctest`, `docs`, `shear`, `typos`, `deny`).
+- **Verification commands:** `scripts/check.sh` (fast: `fmt`, `lint`, `loc`, `test` via `cargo nextest`) and `scripts/check.sh full` (+ `doctest`, `docs`, `shear`, `typos`, `deny`, `meta`).
