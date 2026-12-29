@@ -14,11 +14,13 @@ use crate::haplotype::{
     AsjTruth, DifferentialGeneTruth, GeneAseTruth, Haplotype, JunctionTruth, PhasedVariant,
     RnaEditingSite, SpliceOutlierTruth, TxBase, exon_variants,
 };
-use crate::homopolymer::homopolymer_run_mults;
 #[cfg(test)]
-use crate::homopolymer::{homopolymer_multiplier, homopolymer_mults, homopolymer_run_at};
+use crate::homopolymer::{homopolymer_multiplier, homopolymer_mults};
+use crate::homopolymer::{homopolymer_run_at, homopolymer_run_mults};
 use crate::math::{sample_indel_len, sample_polya_len, usize_to_f64};
-use crate::quality::{phred_error_prob, sample_quality_track};
+use crate::quality::{
+    depress_hp_flank_qual, phred_error_prob, qual_error_weight, sample_quality_track,
+};
 use crate::sites::SiteIndex;
 
 /// Single FASTQ read record.
@@ -372,6 +374,88 @@ pub(crate) fn append_polya_soft_clip<R: Rng + ?Sized>(
     }
 }
 
+/// Depress the emitted quality of the last 2 non-soft-clip bases on a homopolymer indel.
+fn depress_upstream_flank(out: &mut [ReadBaseStep], hp_len: usize) {
+    let mut left = 2usize;
+    for step in out.iter_mut().rev() {
+        if step.is_soft_clip {
+            continue;
+        }
+        step.qual = depress_hp_flank_qual(step.qual, hp_len);
+        left -= 1;
+        if left == 0 {
+            break;
+        }
+    }
+}
+
+/// Per-base `(del_prob, ins_prob)` combining platform rates, HP multipliers, and optional Q weight.
+fn base_indel_probs(
+    cfg: &SimConfig,
+    rates: (f64, f64),
+    run_mults: (f64, f64),
+    qual: u8,
+) -> (f64, f64) {
+    let (p_del, p_ins) = (rates.0 * run_mults.0, rates.1 * run_mults.1);
+    if cfg.qual_coupled_errors && cfg.read_mode != ReadMode::Sr {
+        let w = qual_error_weight(cfg, qual);
+        ((p_del * w).min(0.75), (p_ins * w).min(0.75))
+    } else {
+        (p_del, p_ins)
+    }
+}
+
+/// Tracking state for homopolymer-indel flanking quality depression.
+struct FlankState {
+    next: usize,
+    hp_len: usize,
+}
+
+impl FlankState {
+    fn on_hp_indel(&mut self, out: &mut [ReadBaseStep], enabled: bool, run_len: usize) {
+        if enabled && run_len >= 2 {
+            depress_upstream_flank(out, run_len);
+            self.next = 2;
+            self.hp_len = run_len;
+        }
+    }
+
+    fn emit_qual(&mut self, qual: u8) -> u8 {
+        if self.next > 0 {
+            self.next -= 1;
+            depress_hp_flank_qual(qual, self.hp_len)
+        } else {
+            qual
+        }
+    }
+}
+
+/// Emit an insertion run, depressing flanking and inserted qualities for homopolymer indels.
+fn push_insertion<R: Rng + ?Sized>(
+    rng: &mut R,
+    out: &mut Vec<ReadBaseStep>,
+    flank: &mut FlankState,
+    ctx: (&SimConfig, [u8; 3], usize),
+    base_qual: (u8, u8, u8),
+) {
+    let (cfg, len_cdf, run_len) = ctx;
+    let (base, qual, emit_qual) = base_qual;
+    let ins_len = sample_indel_len(rng, len_cdf);
+    flank.on_hp_indel(out, cfg.qual_coupled_errors, run_len);
+    let ins_qual = if cfg.qual_coupled_errors && run_len >= 2 {
+        depress_hp_flank_qual(qual, run_len)
+    } else {
+        emit_qual
+    };
+    let ins_step = ReadBaseStep {
+        ref_pos_0b: None,
+        base,
+        qual: ins_qual,
+        is_soft_clip: false,
+    };
+    out.extend(std::iter::repeat_n(ins_step, ins_len));
+}
+
 /// Apply per-base sequencing errors to a haplotype slice; returns genome-ordered read steps.
 ///
 /// `read = (slice, reverse, mate2)`: `reverse` reads right-to-left in genome order (cycle 0 is the
@@ -386,7 +470,6 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
 ) -> Vec<ReadBaseStep> {
     let (slice, reverse, mate2) = read;
     let total = slice.len();
-    // `sr` windows padded past the read (fixed-cycle reads) keep the `read_len`-cycle profile.
     let cycles = if cfg.read_mode == ReadMode::Sr {
         cfg.read_len.min(total)
     } else {
@@ -395,10 +478,12 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     let mut track = sample_quality_track(rng, cfg, mate2, cycles);
     track.resize(total.max(cycles), track.last().copied().unwrap_or(b'I'));
     let (scale, indel_scale) = per_read_error_scales(rng, cfg);
-    let (del_rate, ins_rate) = (cfg.del_rate * indel_scale, cfg.ins_rate * indel_scale);
+    let indel_rates = (cfg.del_rate * indel_scale, cfg.ins_rate * indel_scale);
     let len_cdf = indel_len_cdf(cfg);
     let mut out = Vec::with_capacity(total + 8);
-    let (mut skip_del, mut run_end, mut run_mults) = (0usize, 0usize, (1.0, 1.0));
+    let (mut skip_del, mut run_end, mut run_len, mut run_mults) =
+        (0usize, 0usize, 1usize, (1.0, 1.0));
+    let mut flank = FlankState { next: 0, hp_len: 1 };
     for (idx, item) in slice.iter().enumerate() {
         if skip_del > 0 && idx + 3 < total && item.ref_pos_0b.is_some() {
             skip_del -= 1;
@@ -407,34 +492,42 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
         let at_end = idx < 4 || idx + 6 >= total;
         if !at_end && idx >= run_end {
             (run_end, run_mults) = homopolymer_run_mults(cfg, slice, idx);
-        }
-        let p_del = del_rate * run_mults.0;
-        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < p_del {
-            skip_del = sample_indel_len(rng, len_cdf) - 1;
-            continue;
+            run_len = if cfg.qual_coupled_errors {
+                homopolymer_run_at(slice, idx).1
+            } else {
+                1
+            };
         }
         let qual = track[if reverse { total - 1 - idx } else { idx }];
-        let base = emit_base(
-            rng,
-            (cfg, scale),
-            item,
-            qual,
-            (editing_sites, &mut *ed_hits),
-        );
-        let step = |ref_pos_0b| ReadBaseStep {
-            ref_pos_0b,
+        let (p_del, p_ins) = base_indel_probs(cfg, indel_rates, run_mults, qual);
+        if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < p_del {
+            skip_del = sample_indel_len(rng, len_cdf) - 1;
+            flank.on_hp_indel(&mut out, cfg.qual_coupled_errors, run_len);
+            continue;
+        }
+        let base = emit_base(rng, (cfg, scale), item, qual, (editing_sites, ed_hits));
+        let emit_qual = flank.emit_qual(qual);
+        out.push(ReadBaseStep {
+            ref_pos_0b: item.ref_pos_0b,
             base,
-            qual,
+            qual: emit_qual,
             is_soft_clip: false,
-        };
-        out.push(step(item.ref_pos_0b));
-        if !at_end && rng.gen_range(0.0..1.0) < ins_rate * run_mults.1 {
-            out.extend(std::iter::repeat_n(
-                step(None),
-                sample_indel_len(rng, len_cdf),
-            ));
+        });
+        if !at_end && rng.gen_range(0.0..1.0) < p_ins {
+            push_insertion(
+                rng,
+                &mut out,
+                &mut flank,
+                (cfg, len_cdf, run_len),
+                (base, qual, emit_qual),
+            );
         }
     }
+    ensure_anchored(&mut out, slice);
+    out
+}
+
+fn ensure_anchored(out: &mut Vec<ReadBaseStep>, slice: &[TxBase]) {
     if out.iter().all(|s| s.ref_pos_0b.is_none()) && !slice.is_empty() {
         out.push(ReadBaseStep {
             ref_pos_0b: slice[0].ref_pos_0b,
@@ -443,10 +536,9 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
             is_soft_clip: false,
         });
     }
-    out
 }
 
-/// RNA editing then a sequencing substitution (quality-calibrated in `sr`, flat rate otherwise).
+/// RNA editing then a sequencing substitution (quality-calibrated in `sr` and when `qual_coupled_errors`).
 fn emit_base<R: Rng + ?Sized>(
     rng: &mut R,
     rate: (&SimConfig, f64),
@@ -466,6 +558,8 @@ fn emit_base<R: Rng + ?Sized>(
     }
     let p_sub = if cfg.read_mode == ReadMode::Sr {
         sr_sub_prob_scaled(qual, cfg.sub_rate)
+    } else if cfg.qual_coupled_errors {
+        (cfg.sub_rate * scale * qual_error_weight(cfg, qual)).min(0.75)
     } else {
         (cfg.sub_rate * scale).min(1.0)
     };

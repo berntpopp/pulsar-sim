@@ -4,7 +4,7 @@
   <a href="https://github.com/berntpopp/pulsar-sim/actions/workflows/ci.yml"><img src="https://github.com/berntpopp/pulsar-sim/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.99.1-dea584?logo=rust&logoColor=white" alt="Rust 1.99.1"></a>
-  <a href="https://github.com/berntpopp/pulsar-sim/releases/tag/v0.2.8"><img src="https://img.shields.io/badge/version-v0.2.8-informational" alt="Version v0.2.8"></a>
+  <a href="https://github.com/berntpopp/pulsar-sim/releases/tag/v0.2.9"><img src="https://img.shields.io/badge/version-v0.2.9-informational" alt="Version v0.2.9"></a>
   <a href="docs/known-limits.md"><img src="https://img.shields.io/badge/use-research%20only-lightgrey" alt="Research use only"></a>
 </p>
 

@@ -299,7 +299,7 @@ dependencies = [
 
 [[package]]
 name = "sim-cli"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "serde_json",
  "sim-core",
@@ -309,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "sim-core"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "rand",
  "rand_chacha",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "sim-io"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "flate2",
  "rayon",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "sim-score"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "serde",
  "serde_json",

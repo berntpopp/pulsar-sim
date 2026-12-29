@@ -1,0 +1,45 @@
+# Complete intron retention (k = 0, u_d/u_a >= 30) and low-k (k = 8..18) scenario preset.
+# Run with: `pulsar-sim simulate --config presets/complete_ir_low_k.toml --out-dir <dir>`
+#
+# - GENE1 intron 1 (chr1:660-1000, +): complete retention (psi = 1.0) -> k = 0 split reads,
+#   u_d >= 30 and u_a >= 30 non-split reads spanning donor/acceptor boundaries.
+# - GENE2 intron 2 (chr1:5640-6050, -): near-complete retention (psi = 0.95) -> k = 8..18
+#   split reads alongside high non-split retention support.
+seed = 42
+sample_id = "SIM_complete_ir_low_k"
+read_mode = "sr"
+read_count = 3600
+read_len = 150
+paired = true
+strandedness = "reverse"
+frag_len_mean = 320.0
+frag_len_sd = 35.0
+pre_mrna_fraction = 0.0
+splice_noise = 0.0
+synthetic_snp_count = 0
+synthetic_indel_count = 0
+exon_skip_count = 0
+nagnag_count = 0
+micro_exon_count = 0
+novel_canonical_count = 0
+cryptic_pseudoexon_count = 0
+intron_retention_count = 0
+adar_atoi_rate = 0.0
+apobec_ctou_rate = 0.0
+ase_skew_fraction = 0.0
+monoallelic_gene_count = 0
+de_gene_count = 0
+
+[[event]]
+id = "GENE1_complete_ir"
+kind = "intron_retention"
+gene = "GENE1"
+intron = 1
+psi = 1.0
+
+[[event]]
+id = "GENE2_low_k_ir"
+kind = "intron_retention"
+gene = "GENE2"
+intron = 2
+psi = 0.95

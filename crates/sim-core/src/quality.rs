@@ -394,6 +394,43 @@ pub fn phred_error_prob(qual_ascii: u8) -> f64 {
     table[usize::from(qual_ascii)]
 }
 
+/// Trapezoidal mean of `min(10^(-Q/10), 0.5)` over a platform's marginal quantile table.
+fn marginal_mean_err(quantiles: &[u8; 21]) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..20 {
+        let width = QUANTILE_GRID[i + 1] - QUANTILE_GRID[i];
+        let e0 = phred_error_prob(quantiles[i].saturating_add(33)).min(0.5);
+        let e1 = phred_error_prob(quantiles[i + 1].saturating_add(33)).min(0.5);
+        sum += width * f64::midpoint(e0, e1);
+    }
+    sum.max(1e-6)
+}
+
+/// Mean-one per-base error multiplier `P(err | Q) / E[P(err | Q)]` for long-read QUAL coupling.
+///
+/// Strictly decreasing in `qual_ascii` across `Q >= 3` (`Q<10 > Q10-14 > Q15-19 > Q>=20`) while
+/// preserving the platform's marginal error rate. Returns `1.0` for `sr` (which uses `sr_sub_prob`).
+pub(crate) fn qual_error_weight(cfg: &SimConfig, qual_ascii: u8) -> f64 {
+    match profile_for(cfg, false) {
+        Profile::Shared(p) => {
+            let p_q = phred_error_prob(qual_ascii).min(0.5);
+            p_q / marginal_mean_err(&p.quantiles)
+        }
+        Profile::PerCycle(_) => 1.0,
+    }
+}
+
+/// Depress emitted Phred+33 quality of a base flanking (or inserted at) a homopolymer indel.
+///
+/// Drops `10..=18` Phred points with homopolymer run length (`hp_run_len >= 2`), floored at `Q3`
+/// without ever raising an already-lower quality byte.
+pub(crate) fn depress_hp_flank_qual(qual_ascii: u8, hp_run_len: usize) -> u8 {
+    let q = qual_ascii.saturating_sub(33);
+    let drop_q = u8::try_from(6 + hp_run_len.clamp(2, 6) * 2).unwrap_or(18);
+    let depressed = q.saturating_sub(drop_q).max(3).min(q);
+    depressed + 33
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,5 +510,17 @@ mod tests {
         assert_eq!(revio_bin(50, HifiQualityBins::RevioQ40), 40);
         assert!(HifiQualityBins::parse_str("revio-q50").is_ok());
         assert!(HifiQualityBins::parse_str("q50").is_err());
+    }
+
+    #[test]
+    fn qual_error_weight_is_strictly_monotone_and_flank_depression_lowers_q() {
+        let cfg = SimConfig::for_mode(ReadMode::OntDrna);
+        let weights: Vec<f64> = [5u8, 12, 17, 25]
+            .into_iter()
+            .map(|q| qual_error_weight(&cfg, q + 33))
+            .collect();
+        assert!(weights.windows(2).all(|w| w[0] > w[1]), "{weights:?}");
+        assert!(depress_hp_flank_qual(27 + 33, 5) < 27 + 33);
+        assert_eq!(depress_hp_flank_qual(2 + 33, 6), 2 + 33);
     }
 }

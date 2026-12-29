@@ -1,0 +1,17 @@
+# 25-sample cohort fixture design (`pulsar-sim cohort --design presets/cohort_25.toml --samples 25 --out-dir <dir>`).
+# Uses the existing `--samples` CLI flag and GTEx-calibrated NB dispersion / confounder defaults.
+samples = 25
+cases = 5
+depth = 2000.0
+depth_sdlog = 0.15
+batches = 2
+batch_sd = 0.12
+latent_factors = 3
+latent_sd = 0.25
+latent_decay = 0.7
+sex_sd = 0.1
+de_fraction = 0.05
+expression_outlier_freq = 0.01
+splicing_outlier_freq = 0.05
+splicing_delta_min = 0.3
+splicing_delta_max = 0.6

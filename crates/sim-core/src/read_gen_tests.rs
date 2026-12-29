@@ -148,3 +148,85 @@ fn zero_alloc_haplotype_len_gc_matches_full_trace() {
         }
     }
 }
+
+#[test]
+fn qual_coupled_rna004_error_rates_are_strictly_monotone_across_q_bins() {
+    let mut cfg = SimConfig::for_mode(ReadMode::OntDrna);
+    cfg.qual_coupled_errors = true;
+    cfg.ins_rate = 0.0;
+    cfg.del_rate = 0.0;
+    let trace = trace_of(&b"ACGTTGCAAGCT".repeat(25));
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let mut errs = [0usize; 4];
+    let mut totals = [0usize; 4];
+    let bin = |q: u8| match q {
+        0..=9 => 0,
+        10..=14 => 1,
+        15..=19 => 2,
+        _ => 3,
+    };
+    for _ in 0..2000 {
+        let steps =
+            mutate_slice_to_steps(&mut rng, &cfg, (&trace, false, false), &[], &mut Vec::new());
+        for (s, t) in steps.iter().zip(&trace) {
+            let b = bin(s.qual.saturating_sub(33));
+            totals[b] += 1;
+            errs[b] += usize::from(s.base != t.base);
+        }
+    }
+    let rates: Vec<f64> = errs
+        .iter()
+        .zip(&totals)
+        .map(|(&e, &n)| usize_to_f64(e) / usize_to_f64(n.max(1)))
+        .collect();
+    assert!(totals.iter().all(|&n| n >= 500), "totals {totals:?}");
+    assert!(
+        rates.windows(2).all(|w| w[0] > w[1]),
+        "expected strictly monotone Q<10 > Q10-14 > Q15-19 > Q>=20, got {rates:?}"
+    );
+}
+
+#[test]
+fn hp_indels_depress_emitted_flanking_qualities() {
+    let mut cfg = SimConfig::for_mode(ReadMode::OntDrna);
+    cfg.qual_coupled_errors = true;
+    cfg.sub_rate = 0.0;
+    let trace = trace_of(&b"ACGTAAAAAACGT".repeat(20));
+    let mut rng = ChaCha8Rng::seed_from_u64(7);
+    let (mut flank_sum, mut flank_n, mut other_sum, mut other_n) = (0usize, 0usize, 0usize, 0usize);
+    for _ in 0..500 {
+        let steps =
+            mutate_slice_to_steps(&mut rng, &cfg, (&trace, false, false), &[], &mut Vec::new());
+        let mut is_flank = vec![false; steps.len()];
+        for i in 0..steps.len() {
+            let is_ins = steps[i].ref_pos_0b.is_none();
+            let is_del = i + 1 < steps.len()
+                && matches!(
+                    (steps[i].ref_pos_0b, steps[i + 1].ref_pos_0b),
+                    (Some(a), Some(b)) if b > a + 1
+                );
+            if is_ins || is_del {
+                for slot in &mut is_flank[i.saturating_sub(1)..=(i + 1).min(steps.len() - 1)] {
+                    *slot = true;
+                }
+            }
+        }
+        for (i, s) in steps.iter().enumerate() {
+            let q = usize::from(s.qual.saturating_sub(33));
+            if is_flank[i] {
+                flank_sum += q;
+                flank_n += 1;
+            } else {
+                other_sum += q;
+                other_n += 1;
+            }
+        }
+    }
+    assert!(flank_n >= 100 && other_n >= 1000);
+    let mean_flank = usize_to_f64(flank_sum) / usize_to_f64(flank_n);
+    let mean_other = usize_to_f64(other_sum) / usize_to_f64(other_n);
+    assert!(
+        mean_flank + 5.0 < mean_other,
+        "expected depressed flank Q: flank={mean_flank:.2}, other={mean_other:.2}"
+    );
+}

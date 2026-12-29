@@ -357,6 +357,9 @@ pub struct SimConfig {
     pub libprep: LibPrep,
     /// RNA degradation before poly(A) capture (`sr`): fragment-start density `exp(-k d)`, `d` kb from the 3' end.
     pub degradation_per_kb: Option<f64>,
+    /// Couple LR per-base errors to `P(err | Q, HP)` and depress flanking quals on HP indels.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub qual_coupled_errors: bool,
 }
 
 impl Default for SimConfig {
@@ -420,6 +423,7 @@ impl Default for SimConfig {
             aligner_gtf_hide_fraction: None,
             libprep: LibPrep::default(),
             degradation_per_kb: None,
+            qual_coupled_errors: false,
         }
     }
 }
