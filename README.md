@@ -5,11 +5,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.99.1-dea584?logo=rust&logoColor=white" alt="Rust 1.99.1"></a>
   <a href="https://github.com/berntpopp/pulsar-sim/releases/tag/v0.2.8"><img src="https://img.shields.io/badge/version-v0.2.8-informational" alt="Version v0.2.8"></a>
+  <a href="docs/known-limits.md"><img src="https://img.shields.io/badge/use-research%20only-lightgrey" alt="Research use only"></a>
 </p>
 
 `pulsar-sim` simulates diploid RNA-seq reads with known splicing, fusion, editing, and expression changes, then scores any aligner or caller against that truth. It supports short reads (Illumina PE/SE) and long reads (ONT direct RNA/cDNA, PacBio HiFi), and is developed as an independent companion to [PULSAR](https://github.com/berntpopp/PULSAR).
-
-> **Research software.** `pulsar-sim` is not a medical device and is not certified for clinical diagnostic use.
 
 ## Install
 
