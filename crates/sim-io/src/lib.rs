@@ -2,6 +2,7 @@
 
 mod aligner_gtf;
 pub mod bam;
+pub mod bgzf;
 #[cfg(test)]
 mod cohort_geno_tests;
 pub mod cohort_io;
@@ -12,6 +13,7 @@ mod cohort_shard_tests;
 pub mod genotypes;
 mod matched;
 pub mod parsers;
+mod realism_io;
 pub mod sam_bam;
 pub mod truth_events;
 mod vcf;
@@ -20,17 +22,18 @@ pub mod writer;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sim_core::{
     AllelicRegime, AsjTruth, DifferentialGeneTruth, EditingEnzyme, EmpiricalProfile, EventTruth,
-    GeneAseTruth, JunctionTruth, PhasedVariant, RealismReport, RnaEditingSite, RunPlan, RunTally,
-    RunTruth, SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand,
-    TruthAlignment, finalize_truth, stream_run,
+    GeneAseTruth, JunctionTruth, PhasedVariant, RnaEditingSite, RunPlan, RunTally, RunTruth,
+    SimConfig, SimError, SimRunOutput, SpliceEventKind, SpliceOutlierTruth, Strand, TruthAlignment,
+    finalize_truth, stream_run,
 };
 
+pub use bgzf::{BamView, BgzfReader};
 pub use cohort_io::{
     CohortPart, load_cohort_design, load_cohort_technical, parse_tpm_table,
     simulate_cohort_counts_only, simulate_cohort_part, simulate_cohort_to_dir,
@@ -42,9 +45,10 @@ pub use parsers::{
     parse_vcf_column, parse_vcf_file, parse_vcf_str, read_fastq_file, read_fastq_file_limited,
     read_text_file, write_fasta_file, write_fastq_file, write_gtf_file, write_vcf_file,
 };
+pub use realism_io::write_realism_outputs;
 pub use sam_bam::{
-    parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, write_bam_file,
-    write_sam_file,
+    parse_sam_str, read_primary_alignments, read_sam_or_bam, render_sam_string, visit_sam_or_bam,
+    write_bam_file, write_sam_file,
 };
 pub use truth_events::{load_events_file, write_dog_tsv, write_events_tsv, write_fusions};
 pub use writer::{RunWriter, prehash_inputs};
@@ -101,7 +105,7 @@ pub struct LoadedTruthBundle {
 
 /// Truth alignments of a simulation directory: `truth.bam` (always written), else `truth.sam`.
 #[must_use]
-pub fn truth_alignment_path(dir: &Path) -> std::path::PathBuf {
+pub fn truth_alignment_path(dir: &Path) -> PathBuf {
     let bam = dir.join("truth.bam");
     if bam.exists() {
         bam
@@ -162,20 +166,28 @@ pub fn write_simulation_outputs(
 
 pub(crate) use matched::write_reference_files;
 
+/// Cached shared-site cohort VCF body written by the first non-forked sample.
+pub(crate) struct SharedVcf {
+    pub(crate) path: PathBuf,
+    pub(crate) body_offset: u64,
+    pub(crate) has_fusions: bool,
+}
+
 /// Stream a run straight to disk: bounded memory regardless of `read_count`.
 pub fn simulate_to_dir(cfg: &SimConfig, plan: &RunPlan) -> Result<ProvenanceManifest, SimError> {
-    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true, None)?;
+    let (manifest, ..) = stream_sample_to_dir(cfg, plan, true, None, None)?;
     Ok(manifest)
 }
 
-/// Stream one sample to `cfg.out_dir`; returns the manifest, the streamed truth tally, and the
-/// finalised event truth rows.
+/// Stream one sample to `cfg.out_dir`; returns the manifest, streamed truth tally, finalised event
+/// truth rows, and the VCF body offset (for shared-site cohort copying).
 pub(crate) fn stream_sample_to_dir(
     cfg: &SimConfig,
     plan: &RunPlan,
     standalone: bool,
     shared_fasta: Option<&Path>,
-) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>), SimError> {
+    shared_vcf: Option<&SharedVcf>,
+) -> Result<(ProvenanceManifest, RunTally, Vec<EventTruth>, u64), SimError> {
     let (streamed, copied) = std::thread::scope(|s| {
         // The reference copy does not depend on the reads: write it while they stream.
         let copy = standalone.then(|| {
@@ -198,10 +210,10 @@ pub(crate) fn stream_sample_to_dir(
     copied?;
     let truth = finalize_truth(cfg, plan, &tally);
     let de = standalone.then_some(plan.de_truth.as_slice());
-    write_tables(cfg, &plan.variants, &truth, de)?;
+    let vcf_offset = write_tables(cfg, &plan.variants, &truth, de, shared_vcf)?;
     aligner_gtf::write_junction_novelty(cfg, &plan.reference.transcripts, &truth.junction_truth)?;
     let manifest = write_sidecars(cfg, digests, tally.alignments)?;
-    Ok((manifest, tally, truth.event_truth))
+    Ok((manifest, tally, truth.event_truth, vcf_offset))
 }
 
 /// Write reference, annotation, and all non-read truth tables for a run.
@@ -217,7 +229,7 @@ pub fn write_truth_tables(cfg: &SimConfig, run: &SimRunOutput) -> Result<(), Sim
         junction_truth: run.junction_truth.clone(),
         outlier_truth: run.outlier_truth.clone(),
     };
-    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth))?;
+    write_tables(cfg, &run.variants, &truth, Some(&run.de_truth), None)?;
     aligner_gtf::write_junction_novelty(cfg, &run.reference.transcripts, &truth.junction_truth)
 }
 
@@ -228,15 +240,31 @@ fn write_tables(
     variants: &[PhasedVariant],
     truth: &RunTruth,
     de: Option<&[DifferentialGeneTruth]>,
-) -> Result<(), SimError> {
+    shared_vcf: Option<&SharedVcf>,
+) -> Result<u64, SimError> {
     let out_dir = &cfg.out_dir;
     fs::create_dir_all(out_dir).map_err(|e| io_err(out_dir, e))?;
     let p = |name: &str| out_dir.join(name);
+    let vcf_offset = std::sync::atomic::AtomicU64::new(0);
     // Independent files: write them in parallel (the variant VCF alone is ~180 MB on HG002).
     let jobs: [TableJob<'_>; 11] = [
         Box::new(|| {
+            let dst = p("truth_variants.vcf");
             let fusions = &truth.fusion_truth;
-            write_vcf_file(p("truth_variants.vcf"), &cfg.sample_id, variants, fusions)
+            if let Some(sv) = shared_vcf
+                && sv.has_fusions != fusions.is_empty()
+            {
+                return vcf::copy_vcf_body(
+                    &dst,
+                    &cfg.sample_id,
+                    sv.has_fusions,
+                    &sv.path,
+                    sv.body_offset,
+                );
+            }
+            let off = vcf::write_vcf_file_offset(&dst, &cfg.sample_id, variants, fusions)?;
+            vcf_offset.store(off, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
         }),
         Box::new(|| {
             let fusions = &truth.fusion_truth;
@@ -259,7 +287,8 @@ fn write_tables(
             _ => truth_events::write_umi_tsv(&p("truth_umi.tsv"), cfg),
         }),
     ];
-    jobs.par_iter().try_for_each(|job| job())
+    jobs.par_iter().try_for_each(|job| job())?;
+    Ok(vcf_offset.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 fn write_sidecars(
@@ -434,7 +463,15 @@ fn write_outliers_tsv(path: &Path, rows: &[SpliceOutlierTruth]) -> Result<(), Si
 /// Load a `LoadedTruthBundle` from a simulation directory on disk.
 pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundle, SimError> {
     let dir = truth_dir.as_ref();
-    let alignments = read_sam_or_bam(truth_alignment_path(dir))?;
+    let mut bundle = load_truth_meta(dir)?;
+    bundle.alignments = read_sam_or_bam(truth_alignment_path(dir))?;
+    Ok(bundle)
+}
+
+/// Load non-alignment ground-truth tables from `truth_dir` (`alignments` stays empty so callers can
+/// stream `truth.bam` directly with bounded memory).
+pub fn load_truth_meta(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundle, SimError> {
+    let dir = truth_dir.as_ref();
     let variants = parse_vcf_file(dir.join("truth_variants.vcf"))?;
     let editing_sites = read_editing_tsv(&dir.join("truth_editing.tsv"))?;
     let gene_ase_rows = read_ase_tsv(&dir.join("truth_ase.tsv"))?;
@@ -443,7 +480,7 @@ pub fn load_truth_bundle(truth_dir: impl AsRef<Path>) -> Result<LoadedTruthBundl
     let outlier_truth = read_outliers_tsv(&dir.join("truth_outliers.tsv"))?;
     let de_truth = read_de_tsv(&dir.join("truth_de.tsv")).unwrap_or_default();
     Ok(LoadedTruthBundle {
-        alignments,
+        alignments: Vec::new(),
         variants,
         editing_sites,
         ase_truth: gene_ase_rows,
@@ -622,67 +659,6 @@ fn read_outliers_tsv(path: &Path) -> Result<Vec<SpliceOutlierTruth>, SimError> {
         });
     }
     Ok(out)
-}
-
-/// Write the `H4` realism JSON and Markdown report files.
-pub fn write_realism_outputs(
-    report: &RealismReport,
-    json_path: impl AsRef<Path>,
-    md_path: impl AsRef<Path>,
-    git_sha: &str,
-) -> Result<(), SimError> {
-    if let Some(parent) = json_path.as_ref().parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    }
-    if let Some(parent) = md_path.as_ref().parent() {
-        fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
-    }
-    let json_str =
-        serde_json::to_string_pretty(report).map_err(|e| SimError::Serialization(e.to_string()))?;
-    fs::write(json_path.as_ref(), json_str).map_err(|e| io_err(json_path, e))?;
-    let md_str = render_realism_markdown(report, git_sha);
-    fs::write(md_path.as_ref(), md_str).map_err(|e| io_err(md_path, e))
-}
-
-fn render_realism_markdown(report: &RealismReport, git_sha: &str) -> String {
-    let mut out = String::new();
-    let verdict = if report.all_passed { "PASS" } else { "FAIL" };
-    let _ = writeln!(
-        out,
-        "# `pulsar-sim` Realism Report (`H4`, mode `{}`)\n\n- **Gate Verdict:** `{verdict}`\n- **Real:** `{}`\n- **Simulated:** `{}`\n- **Git SHA:** `{git_sha}`\n",
-        report.mode.as_str(),
-        report.real_source,
-        report.sim_source
-    );
-    out.push_str("| Metric | N real | N sim | Real median | Sim median | `D_KS` | `W_1 / IQR` | Gate |\n|---|---:|---:|---:|---:|---:|---:|---|\n");
-    for r in &report.continuous {
-        let g = if r.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(
-            out,
-            "| `{}` | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | `{g}` |",
-            r.id, r.n_real, r.n_sim, r.ref_median, r.sim_median, r.d_ks, r.w1_iqr
-        );
-    }
-    out.push_str("\n| Metric | Categories | Real probs | Sim probs | `JSD (bits)` | Gate |\n|---|---|---|---|---:|---|\n");
-    let fmt = |v: &[f64]| {
-        v.iter()
-            .map(|x| format!("{x:.4}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    for d in &report.discrete {
-        let g = if d.passed { "PASS" } else { "FAIL" };
-        let _ = writeln!(
-            out,
-            "| `{}` | `{}` | {} | {} | {:.5} | `{g}` |",
-            d.id,
-            d.categories.join(", "),
-            fmt(&d.ref_probs),
-            fmt(&d.sim_probs),
-            d.jsd_bits
-        );
-    }
-    out
 }
 
 #[cfg(test)]

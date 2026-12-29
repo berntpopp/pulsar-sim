@@ -6,12 +6,12 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
-use flate2::read::MultiGzDecoder;
 use sim_core::{
     Chrom, CigarOp, ReadMode, SimError, Strand, TruthAlignment, parse_cigar, write_cigar,
 };
 
 use crate::bam::{BGZF_EOF, decode_bam, encode_bam_header, encode_bam_record, write_bgzf_blocks};
+use crate::bgzf::{BamView, BgzfReader, visit_bam_records};
 use crate::io_err;
 
 /// Format the SAM text header (`@HD`, `@SQ`, `@RG`, `@PG`).
@@ -129,7 +129,7 @@ pub fn read_primary_alignments(
     let primary = |a: &TruthAlignment| a.flag & 0x904 == 0;
     if p.extension().is_some_and(|ext| ext == "bam") {
         let file = File::open(p).map_err(|e| io_err(p, e))?;
-        let reader = BufReader::new(MultiGzDecoder::new(BufReader::new(file)));
+        let reader = BgzfReader::new(BufReader::with_capacity(1 << 20, file));
         return crate::bam::decode_bam_filtered(reader, max_records, primary);
     }
     let reader = BufReader::new(File::open(p).map_err(|e| io_err(p, e))?);
@@ -151,7 +151,7 @@ pub fn read_sam_or_bam(path: impl AsRef<Path>) -> Result<Vec<TruthAlignment>, Si
     let p = path.as_ref();
     if p.extension().is_some_and(|ext| ext == "bam") {
         let file = File::open(p).map_err(|e| io_err(p, e))?;
-        return decode_bam(BufReader::new(MultiGzDecoder::new(BufReader::new(file))));
+        return decode_bam(BgzfReader::new(BufReader::with_capacity(1 << 20, file)));
     }
     let file = File::open(p).map_err(|e| io_err(p, e))?;
     let reader = BufReader::new(file);
@@ -163,6 +163,52 @@ pub fn read_sam_or_bam(path: impl AsRef<Path>) -> Result<Vec<TruthAlignment>, Si
         }
     }
     Ok(out)
+}
+
+/// Stream every record of a `.sam` or `.bam` file through `on_record` without retaining records.
+pub fn visit_sam_or_bam(
+    path: impl AsRef<Path>,
+    need_seq: impl Fn(u16, &str) -> bool,
+    mut on_record: impl FnMut(&BamView<'_>),
+) -> Result<(), SimError> {
+    let p = path.as_ref();
+    if p.extension().is_some_and(|ext| ext == "bam") {
+        let file = File::open(p).map_err(|e| io_err(p, e))?;
+        let reader = BgzfReader::new(BufReader::with_capacity(1 << 20, file));
+        return visit_bam_records(reader, need_seq, on_record);
+    }
+    let reader = BufReader::with_capacity(1 << 20, File::open(p).map_err(|e| io_err(p, e))?);
+    let mut cigar_buf = Vec::new();
+    for line_res in reader.lines() {
+        let line = line_res.map_err(|e| io_err(p, e))?;
+        let Some(aln) = parse_sam_line(&line)? else {
+            continue;
+        };
+        cigar_buf.clear();
+        cigar_buf.extend(aln.cigar.iter().map(|op| {
+            let len = u32::try_from(op.len()).unwrap_or(u32::MAX >> 4);
+            (len << 4) | op.bam_op_code()
+        }));
+        let seq = if need_seq(aln.flag, &aln.chrom) {
+            aln.seq.as_slice()
+        } else {
+            &[]
+        };
+        on_record(&BamView {
+            qname: aln.qname.as_bytes(),
+            ref_id: -1,
+            chrom: &aln.chrom,
+            pos_0b: aln.pos_0b,
+            flag: aln.flag,
+            nm: aln.nm,
+            hp: aln.hp,
+            ps: aln.ps,
+            gene_id: &aln.gene_id,
+            cigar_u32: &cigar_buf,
+            seq,
+        });
+    }
+    Ok(())
 }
 
 /// Parse a multi-line SAM string into `Vec<TruthAlignment>`.

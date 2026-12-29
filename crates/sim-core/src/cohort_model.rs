@@ -524,6 +524,7 @@ pub fn plan_cohort_with_qtl(
         .iter()
         .map(|s| draw_lambda_row(cfg, design, s, &genes))
         .collect();
+    crate::smn::apply_cohort_cn(cfg, &genes, &mut lambda);
     if design.exact_library_size {
         rescale_to_library_size(&samples, &mut lambda);
     }

@@ -316,7 +316,8 @@ pub struct RunTally {
     editing: Vec<(usize, usize)>,
     gene_hap: HashMap<String, (usize, usize)>,
     pub(crate) tx_hap: HashMap<String, (usize, usize)>,
-    junction_hap: HashMap<(String, usize, usize), (usize, usize)>,
+    chrom_ids: HashMap<String, usize>,
+    junction_hap: HashMap<(usize, usize, usize), (usize, usize)>,
     /// Junctions seen in splicing-noise molecules -> `(gene_id, tx_id, strand)`.
     noise_jx: HashMap<(String, usize, usize), (String, String, crate::genome::Strand)>,
     /// Fusion transcript -> `(split reads, spanning pairs)`.
@@ -333,12 +334,21 @@ impl RunTally {
     /// Alignment records spliced across intron `[start_0b, end_0b)` on `chrom`.
     #[must_use]
     pub fn junction_reads(&self, chrom: &str, start_0b: usize, end_0b: usize) -> usize {
-        self.junction_hap
-            .get(&(String::from(chrom), start_0b, end_0b))
+        self.chrom_ids
+            .get(chrom)
+            .and_then(|&cid| self.junction_hap.get(&(cid, start_0b, end_0b)))
             .map_or(0, |&(h1, h2)| h1 + h2)
     }
 
-    /// Remember the junctions of a splicing-noise molecule for its `truth_junctions.tsv` rows.
+    fn chrom_id(&mut self, chrom: &str) -> usize {
+        if let Some(&id) = self.chrom_ids.get(chrom) {
+            return id;
+        }
+        let id = self.chrom_ids.len();
+        self.chrom_ids.insert(String::from(chrom), id);
+        id
+    }
+
     fn record_noise(&mut self, mol: &MoleculeResult) {
         if mol.row.event_kind != SpliceEventKind::SplicingNoise {
             return;
@@ -380,11 +390,9 @@ impl RunTally {
             }
             for aln in &mol.alns {
                 self.alignments += 1;
+                let cid = self.chrom_id(&aln.chrom);
                 for (s, e) in extract_cigar_introns(aln.pos_0b, &aln.cigar) {
-                    let j = self
-                        .junction_hap
-                        .entry((aln.chrom.clone(), s, e))
-                        .or_default();
+                    let j = self.junction_hap.entry((cid, s, e)).or_default();
                     bump(j, aln.hp);
                 }
             }
@@ -394,21 +402,15 @@ impl RunTally {
 
 /// `bump` the counter for `key`, allocating the key only the first time it is seen.
 fn bump_key(map: &mut HashMap<String, (usize, usize)>, key: &str, hp: u8) {
-    if let Some(slot) = map.get_mut(key) {
-        bump(slot, hp);
-    } else {
-        let mut slot = (0, 0);
-        bump(&mut slot, hp);
-        map.insert(String::from(key), slot);
-    }
+    let slot = match map.get_mut(key) {
+        Some(s) => s,
+        None => map.entry(String::from(key)).or_default(),
+    };
+    bump(slot, hp);
 }
 
 const fn bump(slot: &mut (usize, usize), hp: u8) {
-    if hp == 2 {
-        slot.1 += 1;
-    } else {
-        slot.0 += 1;
-    }
+    if hp == 2 { slot.1 += 1 } else { slot.0 += 1 }
 }
 
 /// Per-sample truth tables finalized from a plan and its streaming tally.
@@ -562,6 +564,7 @@ where
         .map_err(|e| SimError::InvalidInput(format!("rayon pool init failed: {e}")))?;
     let mut tally = RunTally {
         editing: vec![(0, 0); plan.editing_sites.len()],
+        chrom_ids: plan.chrom_idx.clone(),
         ..RunTally::default()
     };
     let chunk_size = if cfg.read_mode == ReadMode::Sr {
@@ -627,13 +630,13 @@ pub fn finalize_truth(cfg: &SimConfig, plan: &RunPlan, tally: &RunTally) -> RunT
             g.h2_reads = h2;
         }
     }
-    let (mut junction_truth, asj_rows) =
-        build_junction_and_asj_tables(&plan.reference, &tally.junction_hap);
+    let jx_ref = (&tally.chrom_ids, &tally.junction_hap);
+    let (mut junction_truth, asj_rows) = build_junction_and_asj_tables(&plan.reference, jx_ref);
     append_noise_junctions(
         &plan.reference,
         &mut junction_truth,
         &tally.noise_jx,
-        &tally.junction_hap,
+        jx_ref,
     );
     let (event_truth, dog_truth) = finalize_events(&plan.events, &tally.tx_hap, &tally.gene_hap);
     RunTruth {

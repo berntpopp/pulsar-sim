@@ -14,7 +14,7 @@ use sim_core::{
 
 use crate::genotypes::{parse_vcf_sample, truth_qtl_tsv};
 use crate::truth_events::sample_events_tsv;
-use crate::{io_err, stream_sample_to_dir, write_reference_files};
+use crate::{SharedVcf, io_err, stream_sample_to_dir, write_reference_files};
 
 /// Load and validate a `cohort.toml` design.
 /// Not validated: callers apply CLI overrides, then call `CohortDesign::validate`.
@@ -170,6 +170,7 @@ pub fn simulate_cohort_part(
         }
     }
     let mut tallies = Vec::with_capacity(cohort.samples.len());
+    let mut shared_vcf: Option<SharedVcf> = None;
     for i in 0..cohort.samples.len() {
         let s_cfg = cohort.sample_config(cfg, i);
         let path = s_cfg.out_dir.join(TALLY);
@@ -179,7 +180,7 @@ pub fn simulate_cohort_part(
             _ => {
                 // A job killed mid-sample must not leave a previous run's sidecar for merge.
                 let _ = fs::remove_file(&path);
-                let t = simulate_sample(cfg, plan, cohort, i)?;
+                let t = simulate_sample(cfg, plan, cohort, i, &mut shared_vcf)?;
                 let json = serde_json::to_string(&t)
                     .map_err(|e| SimError::Serialization(e.to_string()))?;
                 write(&path, &json)?;
@@ -298,6 +299,7 @@ fn simulate_sample(
     plan: &mut RunPlan,
     cohort: &CohortPlan,
     i: usize,
+    shared_vcf: &mut Option<SharedVcf>,
 ) -> Result<SampleTally, SimError> {
     let s_cfg = cohort.sample_config(cfg, i);
     let expr = cohort.sample_expression(i);
@@ -312,7 +314,15 @@ fn simulate_sample(
     };
     if specs.is_empty() && genotype.is_none() {
         plan.set_expression(&s_cfg, &expr);
-        let (_, tally, _) = stream_sample_to_dir(&s_cfg, plan, false, None)?;
+        let (_, tally, _, vcf_off) =
+            stream_sample_to_dir(&s_cfg, plan, false, None, shared_vcf.as_ref())?;
+        if shared_vcf.is_none() {
+            *shared_vcf = Some(SharedVcf {
+                path: s_cfg.out_dir.join("truth_variants.vcf"),
+                body_offset: vcf_off,
+                has_fusions: !plan.events.fusions.is_empty(),
+            });
+        }
         return sample_tally(cohort, &s_cfg, &tally, Vec::new());
     }
     let mut all = specs.clone();
@@ -320,9 +330,9 @@ fn simulate_sample(
     let mut fork = plan.fork_with_events(&s_cfg, &all, genotype)?;
     cohort.apply_eqtl_ase(i, &mut fork.ase_truth);
     fork.set_expression(&s_cfg, &expr);
-    let run = stream_sample_to_dir(&s_cfg, &fork, false, None);
+    let run = stream_sample_to_dir(&s_cfg, &fork, false, None, None);
     plan.rejoin(fork);
-    let (_, tally, truth) = run?;
+    let (_, tally, truth, _) = run?;
     let rows = truth
         .into_iter()
         .filter(|r| specs.iter().any(|s| s.id == r.event_id))

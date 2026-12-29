@@ -61,7 +61,7 @@ pub fn simulate_matched_to_dir(cfg: &SimConfig) -> Result<(), SimError> {
         };
         let plan = plan_run(&m_cfg, Some(ref_in), Some(vars_in), tpm.as_ref())?;
         let shared = first_fa.as_deref();
-        stream_sample_to_dir(&m_cfg, &plan, true, shared)?;
+        stream_sample_to_dir(&m_cfg, &plan, true, shared, None)?;
         if first_fa.is_none() {
             first_fa = Some(m_cfg.out_dir.join("reference.fa"));
         }

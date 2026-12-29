@@ -182,11 +182,13 @@ pub enum ScenarioPreset {
     MecHubPhase,
     /// Multi-sample `FRASER 2.0`-style zero-sum splicing outlier cohort (`#14`).
     CohortOutlier,
+    /// `SMN1`/`SMN2` paralog locus: 100%-identical Exons 1–6 / Introns 1–6, `c.840C>T` 85% E7 skip, CN `0..4`.
+    Smn1Smn2,
 }
 
 impl ScenarioPreset {
-    /// All 10 canonical adversarial presets.
-    pub const ALL: [Self; 10] = [
+    /// All 11 canonical adversarial presets.
+    pub const ALL: [Self; 11] = [
         Self::ShortIndelGrid,
         Self::ShortDiscordantMates,
         Self::ShortNmSemantics,
@@ -197,6 +199,7 @@ impl ScenarioPreset {
         Self::AseFdrNull,
         Self::MecHubPhase,
         Self::CohortOutlier,
+        Self::Smn1Smn2,
     ];
 
     /// Parse a preset name from CLI input.
@@ -212,6 +215,7 @@ impl ScenarioPreset {
             "ase-fdr-null" => Ok(Self::AseFdrNull),
             "mec-hub-phase" => Ok(Self::MecHubPhase),
             "cohort-outlier" => Ok(Self::CohortOutlier),
+            "smn1-smn2" | "smn1_smn2" => Ok(Self::Smn1Smn2),
             other => Err(SimError::InvalidInput(format!(
                 "unknown scenario preset '{other}'"
             ))),
@@ -232,6 +236,7 @@ impl ScenarioPreset {
             Self::AseFdrNull => "ase-fdr-null",
             Self::MecHubPhase => "mec-hub-phase",
             Self::CohortOutlier => "cohort-outlier",
+            Self::Smn1Smn2 => "smn1-smn2",
         }
     }
 }
@@ -647,6 +652,15 @@ fn apply_scenario_overrides(cfg: &mut SimConfig, preset: ScenarioPreset) {
         }
         // Cohort outliers are injected by `pulsar-sim cohort` (`CohortDesign`), not per sample.
         ScenarioPreset::CohortOutlier => {}
+        ScenarioPreset::Smn1Smn2 => {
+            cfg.synthetic_snp_count = 0;
+            cfg.synthetic_indel_count = 0;
+            cfg.adar_atoi_rate = 0.0;
+            cfg.apobec_ctou_rate = 0.0;
+            cfg.ase_skew_fraction = 0.0;
+            cfg.monoallelic_gene_count = 0;
+            cfg.de_gene_count = 0;
+        }
     }
 }
 

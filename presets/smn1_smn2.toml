@@ -1,0 +1,31 @@
+# SMN1/SMN2 paralog scenario preset (`pulsar-sim simulate --config presets/smn1_smn2.toml`
+# or `pulsar-sim cohort --config presets/smn1_smn2.toml --samples 40 --cases 8`).
+#
+# Models the human 5q13 SMN1/SMN2 inverted duplication (Lefebvre et al. 1995 Cell 80:155;
+# Lorson et al. 1999 PNAS 96:6307):
+# - 8 exons ([180, 150, 200, 160, 140, 180, 54, 240] bp) and 7 canonical GT-AG introns;
+# - Exons 1-6 and Introns 1-6 are 100% sequence-identical between SMN1 and SMN2 (creating
+#   NH=2 multi-mapping across Introns 1-5 and testing paralog-consistent novel junction calls);
+# - SMN2 carries c.840C>T at +6 bp into 54 bp Exon 7, driving 85% Exon-7 skipping (SMN2.E7skip
+#   Psi = 0.85, SMN2.1 Psi = 0.15) plus one Exon-8 paralog SNV;
+# - Intron 4 carries a cryptic +30 bp GT donor motif;
+# - In `cohort` mode, SMN2 expression scales deterministically across copy numbers CN = 0..4.
+seed = 42
+sample_id = "SIM_smn1_smn2"
+read_mode = "sr"
+scenario = "smn1-smn2"
+read_count = 4000
+read_len = 150
+paired = true
+strandedness = "reverse"
+frag_len_mean = 320.0
+frag_len_sd = 35.0
+pre_mrna_fraction = 0.0
+splice_noise = 0.0
+synthetic_snp_count = 0
+synthetic_indel_count = 0
+adar_atoi_rate = 0.0
+apobec_ctou_rate = 0.0
+ase_skew_fraction = 0.0
+monoallelic_gene_count = 0
+de_gene_count = 0

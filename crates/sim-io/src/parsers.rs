@@ -13,7 +13,7 @@ use sim_core::{
     Chrom, Exon, FastqRecord, ReferenceData, SimError, SpliceEventKind, Strand, Transcript,
 };
 
-use crate::bam::{is_bgzf_header, read_bgzf_batch};
+use crate::bgzf::BgzfReader;
 use crate::io_err;
 pub(crate) use crate::vcf::parse_vcf_record;
 pub use crate::vcf::{parse_vcf_column, parse_vcf_file, parse_vcf_str, write_vcf_file};
@@ -45,13 +45,12 @@ pub(crate) fn for_each_chunk(
     mut f: impl FnMut(&str) -> Result<(), SimError>,
 ) -> Result<(), SimError> {
     let mut file = BufReader::with_capacity(1 << 20, File::open(p).map_err(|e| io_err(p, e))?);
-    let head = file.fill_buf().map_err(|e| io_err(p, e))?;
-    if is_bgzf_header(head) {
-        return bgzf_chunks(p, file, f);
-    }
-    let gz = head.starts_with(&[0x1f, 0x8b]);
+    let gz = file
+        .fill_buf()
+        .map_err(|e| io_err(p, e))?
+        .starts_with(&[0x1f, 0x8b]);
     let mut rd: Box<dyn BufRead> = if gz {
-        Box::new(BufReader::with_capacity(1 << 20, MultiGzDecoder::new(file)))
+        Box::new(BufReader::with_capacity(1 << 20, BgzfReader::new(file)))
     } else {
         Box::new(file)
     };
@@ -64,36 +63,6 @@ pub(crate) fn for_each_chunk(
             return Ok(());
         }
         f(&block)?;
-    }
-}
-
-/// [`for_each_chunk`] for BGZF input: batches of blocks are inflated in parallel, then handed
-/// on in whole lines. `ponytail:` a block whose extra field holds more than `BC` is rejected.
-fn bgzf_chunks(
-    p: &Path,
-    mut file: impl Read,
-    mut f: impl FnMut(&str) -> Result<(), SimError>,
-) -> Result<(), SimError> {
-    let mut text: Vec<u8> = Vec::new();
-    loop {
-        let batch = read_bgzf_batch(&mut file).map_err(|e| io_err(p, e))?;
-        let done = batch.is_empty();
-        text.extend_from_slice(&batch);
-        let cut = if done {
-            text.len()
-        } else {
-            text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
-        };
-        let block = std::str::from_utf8(&text[..cut]).map_err(|e| {
-            SimError::InvalidInput(format!("{} is not UTF-8 text: {e}", p.display()))
-        })?;
-        if !block.is_empty() {
-            f(block)?;
-        }
-        text.drain(..cut);
-        if done {
-            return Ok(());
-        }
     }
 }
 

@@ -61,7 +61,8 @@ fn breakpoint(raw: &str) -> Option<(String, usize)> {
 }
 
 /// Breakpoint pairs of a call table: Arriba `breakpoint1/2`, STAR-Fusion `LeftBreakpoint` /
-/// `RightBreakpoint`, or headed BEDPE (`chrom1 .. end1 chrom2 .. end2`, `end` = 1-based base).
+/// `RightBreakpoint`, native PULSAR `chrom_a bp_a_0b chrom_b bp_b_0b` (0-based -> `+1` 1-based),
+/// or headed BEDPE (`chrom1 .. end1 chrom2 .. end2`, `end` = 1-based base).
 fn read_pairs(tsv: &Tsv) -> Result<BTreeSet<Pair>, SimError> {
     let named = [
         ("breakpoint1", "breakpoint2"),
@@ -77,12 +78,32 @@ fn read_pairs(tsv: &Tsv) -> Result<BTreeSet<Pair>, SimError> {
         };
         return Ok(tsv.rows.iter().filter_map(pair).collect());
     }
+    if tsv.has("chrom_a") && tsv.has("bp_a_0b") && tsv.has("chrom_b") && tsv.has("bp_b_0b") {
+        let cols = [
+            tsv.col("chrom_a")?,
+            tsv.col("bp_a_0b")?,
+            tsv.col("chrom_b")?,
+            tsv.col("bp_b_0b")?,
+        ];
+        return Ok(tsv
+            .rows
+            .iter()
+            .filter_map(|r| pulsar_fusion_pair(r, cols))
+            .collect());
+    }
     let cols = bedpe_cols(tsv)?;
     Ok(tsv
         .rows
         .iter()
         .filter_map(|r| bedpe_pair(r, cols))
         .collect())
+}
+
+/// Convert native PULSAR 0-based `bp_a_0b`/`bp_b_0b` to 1-based `end1`/`end2` coordinates (`+1`).
+fn pulsar_fusion_pair(row: &[String], [c1, b1, c2, b2]: [usize; 4]) -> Option<Pair> {
+    let p1 = cell(row, b1).parse::<usize>().ok()?.checked_add(1)?;
+    let p2 = cell(row, b2).parse::<usize>().ok()?.checked_add(1)?;
+    Some((cell(row, c1).to_owned(), p1, cell(row, c2).to_owned(), p2))
 }
 
 /// `chrom1 end1 chrom2 end2` column indices.
@@ -255,6 +276,16 @@ mod tests {
         }
         let strict = score_fusions(&truth, &dir.join("arriba.tsv"), 2).expect("strict");
         assert_eq!(strict.tp_calls, 0);
+        let pulsar = write(
+            &dir,
+            "pulsar_fusions.tsv",
+            "chrom_a\tbp_a_0b\tstrand_a\tchrom_b\tbp_b_0b\tstrand_b\tn_reads\tread_ids\tgene_a\tgene_b\n\
+             chr1\t1239\t+\tchr2\t5839\t-\t15\tr1\tG1\tG2\n\
+             chr1\t5000\t+\tchr1\t9000\t+\t2\tr2\tG1\tG3\n",
+        );
+        let exact = score_fusions(&truth, &pulsar, 0).expect("pulsar tolerance 0");
+        assert_eq!((exact.n_truth, exact.n_calls, exact.tp_calls), (2, 2, 2));
+        assert!((exact.f1 - 1.0).abs() < 1e-12);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! VCF v4.3 parser and streaming writer (`truth_variants.vcf`).
 
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -127,6 +127,25 @@ pub(crate) fn parse_vcf_record(cols: &[&str], col: usize) -> Vec<PhasedVariant> 
         .collect()
 }
 
+fn format_vcf_header(sample_id: &str, has_fusions: bool) -> String {
+    let mut h = String::from(
+        "##fileformat=VCFv4.3\n##source=pulsar-sim\n\
+         ##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n",
+    );
+    if has_fusions {
+        h.push_str(
+            "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n",
+        );
+        h.push_str("##INFO=<ID=MATEID,Number=.,Type=String,Description=\"ID of mate breakend\">\n");
+    }
+    h.push_str("##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n");
+    h.push_str("##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n");
+    h.push_str("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t");
+    h.push_str(sample_id);
+    h.push('\n');
+    h
+}
+
 /// Write phased germline variants to a VCF v4.3 file (`truth_variants.vcf`).
 ///
 /// Causal event variants carry the event id in both `ID` and `INFO/EVENT`.
@@ -136,23 +155,23 @@ pub fn write_vcf_file(
     variants: &[PhasedVariant],
     fusions: &[FusionTruth],
 ) -> Result<(), SimError> {
+    write_vcf_file_offset(path, sample_id, variants, fusions).map(|_| ())
+}
+
+/// Like [`write_vcf_file`], returning the byte offset immediately after the `#CHROM` header line
+/// so cohort samples sharing identical variant sites can copy the body in 1 pass.
+pub(crate) fn write_vcf_file_offset(
+    path: impl AsRef<Path>,
+    sample_id: &str,
+    variants: &[PhasedVariant],
+    fusions: &[FusionTruth],
+) -> Result<u64, SimError> {
     let p = path.as_ref();
-    let write = || -> std::io::Result<()> {
+    let write = || -> io::Result<u64> {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(p)?);
-        out.write_all(b"##fileformat=VCFv4.3\n##source=pulsar-sim\n")?;
-        out.write_all(b"##INFO=<ID=EVENT,Number=1,Type=String,Description=\"Simulated biological event implemented by this causal variant (truth_events.tsv)\">\n")?;
-        if !fusions.is_empty() {
-            out.write_all(b"##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">\n")?;
-            out.write_all(
-                b"##INFO=<ID=MATEID,Number=.,Type=String,Description=\"ID of mate breakend\">\n",
-            )?;
-        }
-        out.write_all(b"##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Phased Genotype\">\n")?;
-        out.write_all(b"##FORMAT=<ID=PS,Number=1,Type=Integer,Description=\"Phase Set\">\n")?;
-        writeln!(
-            out,
-            "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample_id}"
-        )?;
+        let header = format_vcf_header(sample_id, !fusions.is_empty());
+        out.write_all(header.as_bytes())?;
+        let body_offset = header.len() as u64;
         let mut bnds = bnd_lines(variants, fusions);
         bnds.reverse();
         for (i, v) in variants.iter().enumerate() {
@@ -185,9 +204,30 @@ pub fn write_vcf_file(
         for (_, line) in bnds.into_iter().rev() {
             out.write_all(line.as_bytes())?;
         }
-        out.flush()
+        out.flush()?;
+        Ok(body_offset)
     };
     write().map_err(|e| io_err(p, e))
+}
+
+/// Write a cohort sample's VCF header and stream-copy the shared variant body from `src_path`
+/// starting at `body_offset` (`copy_file_range` on Linux, byte-identical to `write_vcf_file`).
+pub(crate) fn copy_vcf_body(
+    dst_path: &Path,
+    sample_id: &str,
+    has_fusions: bool,
+    src_path: &Path,
+    body_offset: u64,
+) -> Result<(), SimError> {
+    let header = format_vcf_header(sample_id, has_fusions);
+    let mut dst = File::create(dst_path).map_err(|e| io_err(dst_path, e))?;
+    dst.write_all(header.as_bytes())
+        .map_err(|e| io_err(dst_path, e))?;
+    let mut src = File::open(src_path).map_err(|e| io_err(src_path, e))?;
+    src.seek(SeekFrom::Start(body_offset))
+        .map_err(|e| io_err(src_path, e))?;
+    io::copy(&mut src, &mut dst).map_err(|e| io_err(dst_path, e))?;
+    Ok(())
 }
 
 /// VCF 4.3 `BND` lines of each fusion's causal SV with the index of the first variant they precede

@@ -38,6 +38,7 @@ mod read_ends;
 pub mod read_gen;
 pub mod realism;
 pub mod sites;
+mod smn;
 mod splice_noise;
 mod trace_window;
 

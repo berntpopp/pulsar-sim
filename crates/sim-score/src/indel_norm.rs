@@ -15,8 +15,16 @@ const MAX_REPEAT_SHIFT_BP: usize = 32;
 /// remaining candidates with the closest unused repeat-shifted equivalent so scoring is
 /// independent of candidate VCF ordering.
 pub(crate) fn indel_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant]) -> f64 {
+    indel_subset_prf(truth, cand).2
+}
+
+/// Like [`indel_subset_f1`], returning `(precision, recall, f1)`.
+pub(crate) fn indel_subset_prf(
+    truth: &[&PhasedVariant],
+    cand: &[&PhasedVariant],
+) -> (f64, f64, f64) {
     if truth.is_empty() && cand.is_empty() {
-        return 1.0;
+        return (1.0, 1.0, 1.0);
     }
     let mut by_chrom: HashMap<&str, Vec<(&PhasedVariant, bool)>> = HashMap::new();
     for &t in truth {
@@ -55,10 +63,9 @@ pub(crate) fn indel_subset_f1(truth: &[&PhasedVariant], cand: &[&PhasedVariant])
             tp += 1;
         }
     }
-    f1_from_pr(
-        usize_to_f64(tp) / usize_to_f64(cand.len().max(1)),
-        usize_to_f64(tp) / usize_to_f64(truth.len().max(1)),
-    )
+    let p = usize_to_f64(tp) / usize_to_f64(cand.len().max(1));
+    let r = usize_to_f64(tp) / usize_to_f64(truth.len().max(1));
+    (p, r, f1_from_pr(p, r))
 }
 
 fn claim_closest_shifted(list: &mut [(&PhasedVariant, bool)], c: &PhasedVariant) -> bool {

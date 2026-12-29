@@ -141,10 +141,16 @@ fn truth_keys(tsv: &Tsv) -> Result<HashSet<Key>, SimError> {
 
 fn call_pvalues(tsv: &Tsv, format: CallFormat) -> Result<BTreeMap<Key, f64>, SimError> {
     let (s, p) = match format {
-        CallFormat::PulsarFraser | CallFormat::Generic => {
-            (tsv.col("sample_id")?, tsv.col("p_value")?)
-        }
-        CallFormat::Outrider => (tsv.col("sampleID")?, tsv.col("pValue")?),
+        CallFormat::PulsarFraser | CallFormat::Generic => (
+            tsv.col("sample_id").or_else(|_| tsv.col("sample"))?,
+            tsv.col("p_value")?,
+        ),
+        CallFormat::Outrider => (
+            tsv.col("sampleID")
+                .or_else(|_| tsv.col("sample"))
+                .or_else(|_| tsv.col("sample_id"))?,
+            tsv.col("pValue").or_else(|_| tsv.col("p_value"))?,
+        ),
     };
     let id = |r: &[String]| -> Result<String, SimError> {
         Ok(match format {
@@ -154,8 +160,12 @@ fn call_pvalues(tsv: &Tsv, format: CallFormat) -> Result<BTreeMap<Key, f64>, Sim
                 cell(r, tsv.col("donor_0b")?),
                 cell(r, tsv.col("acceptor_0b")?)
             ),
-            CallFormat::Outrider => cell(r, tsv.col("geneID")?).to_owned(),
-            CallFormat::Generic => cell(r, tsv.col("id")?).to_owned(),
+            CallFormat::Outrider => {
+                cell(r, tsv.col("geneID").or_else(|_| tsv.col("gene_id"))?).to_owned()
+            }
+            CallFormat::Generic => {
+                cell(r, tsv.col("id").or_else(|_| tsv.col("gene_id"))?).to_owned()
+            }
         })
     };
     let mut out: BTreeMap<Key, f64> = BTreeMap::new();
@@ -336,6 +346,32 @@ mod tests {
         assert_eq!((s.n_truth, s.n_calls, s.tp, s.fp), (2, 3, 1, 1));
         assert!((s.recall - 0.5).abs() < 1e-12 && (s.precision - 0.5).abs() < 1e-12);
         assert!((s.auprc - 0.75).abs() < 1e-9, "auprc {}", s.auprc);
+        let native_out = dir.join("pulsar_outrider.tsv");
+        fs::write(
+            &native_out,
+            "sample\tgene_id\tp_value\nS1\tG1\t1e-9\nS2\tG2\t1e-6\n",
+        )
+        .expect("w");
+        for fmt in [CallFormat::Outrider, CallFormat::Generic] {
+            let n = score_outliers(&truth, &native_out, fmt, 0.01).expect("native outrider");
+            assert_eq!((n.tp, n.fp), (2, 0));
+            assert!((n.auprc - 1.0).abs() < 1e-12);
+        }
+        let sp_truth = dir.join("sp_truth.tsv");
+        fs::write(
+            &sp_truth,
+            "sample_id\tchrom\tintron_start_0b\tintron_end_0b\nS1\tchr1\t100\t200\n",
+        )
+        .expect("w");
+        let sp_calls = dir.join("splice_screen.tsv");
+        fs::write(
+            &sp_calls,
+            "sample\tchrom\tdonor_0b\tacceptor_0b\tp_value\nS1\tchr1\t100\t200\t1e-7\n",
+        )
+        .expect("w");
+        let sp = score_outliers(&sp_truth, &sp_calls, CallFormat::PulsarFraser, 0.01).expect("sp");
+        assert_eq!((sp.tp, sp.fp), (1, 0));
+        assert!((sp.auprc - 1.0).abs() < 1e-12);
         let _ = fs::remove_dir_all(&dir);
     }
 

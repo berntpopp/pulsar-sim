@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::io::{self, Read, Write};
 
-use flate2::read::GzDecoder;
 use flate2::{Compress, Compression, Crc, FlushCompress, Status};
 use rayon::prelude::*;
 use sim_core::{Chrom, CigarOp, SimError, Strand, TruthAlignment, cigar_ref_span};
@@ -72,50 +71,6 @@ pub fn write_bgzf_blocks<W: Write>(out: &mut W, data: &[u8]) -> io::Result<()> {
 /// A BGZF block header: gzip + `FEXTRA` with exactly the `BC` (block size) subfield (`SAMv1` 4.1).
 pub(crate) fn is_bgzf_header(h: &[u8]) -> bool {
     h.len() >= 18 && h[..4] == [0x1f, 0x8b, 8, 4] && h[10..16] == [6, 0, b'B', b'C', 2, 0]
-}
-
-/// BGZF blocks inflated per batch in parallel (~64 KiB of text each; tiny in tests to cross
-/// batch boundaries).
-const BGZF_BATCH_BLOCKS: usize = if cfg!(test) { 2 } else { 512 };
-
-/// Read up to [`BGZF_BATCH_BLOCKS`] blocks and inflate them in parallel (CRC and size checked);
-/// empty at end of file.
-pub(crate) fn read_bgzf_batch(r: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut blocks = Vec::new();
-    while blocks.len() < BGZF_BATCH_BLOCKS {
-        let mut head = [0u8; 18];
-        let n = loop {
-            match r.read(&mut head) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                other => break other?,
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        r.read_exact(&mut head[n..])?;
-        let bsize = usize::from(u16::from_le_bytes([head[16], head[17]])) + 1;
-        if !is_bgzf_header(&head) || bsize < 26 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "not a BGZF block",
-            ));
-        }
-        let mut block = head.to_vec();
-        block.resize(bsize, 0);
-        r.read_exact(&mut block[18..])?;
-        blocks.push(block);
-    }
-    let parts: Vec<Vec<u8>> = blocks
-        .par_iter()
-        .map(|b| {
-            let mut out = Vec::with_capacity(1 << 16);
-            GzDecoder::new(b.as_slice())
-                .read_to_end(&mut out)
-                .map(|_| out)
-        })
-        .collect::<io::Result<_>>()?;
-    Ok(parts.concat())
 }
 
 /// Encode the binary BAM header (`BAM\1`, SAM text, reference dictionary).
@@ -325,7 +280,7 @@ pub fn decode_bam_filtered(
     Ok(out)
 }
 
-fn read_len(r: &mut impl Read) -> Result<usize, SimError> {
+pub(crate) fn read_len(r: &mut impl Read) -> Result<usize, SimError> {
     let mut b = [0u8; 4];
     r.read_exact(&mut b)
         .map_err(|_| SimError::InvalidInput(String::from("malformed BAM: truncated int")))?;
@@ -333,17 +288,17 @@ fn read_len(r: &mut impl Read) -> Result<usize, SimError> {
         .map_err(|_| SimError::InvalidInput(String::from("malformed BAM: negative length")))
 }
 
-fn skip(r: &mut impl Read, n: usize) -> Result<(), SimError> {
+pub(crate) fn skip(r: &mut impl Read, n: usize) -> Result<(), SimError> {
     io::copy(&mut r.take(n as u64), &mut io::sink())
         .map(|_| ())
         .map_err(|_| SimError::InvalidInput(String::from("malformed BAM: truncated header")))
 }
 
-fn le_i32(b: &[u8], at: usize) -> Option<i32> {
+pub(crate) fn le_i32(b: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn le_u16(b: &[u8], at: usize) -> Option<u16> {
+pub(crate) fn le_u16(b: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
 }
 
@@ -486,6 +441,40 @@ fn decode_tags(mut b: &[u8]) -> Option<Tags> {
             (b"ZT", b'Z') => t.zt = text(),
             (b"ZG", b'Z') => t.zg = text(),
             (b"CG", b'B') if b[0] == b'I' => t.cg = decode_cigar(b.get(5..used)?),
+            _ => {}
+        }
+        b = b.get(used..)?;
+    }
+    Some(t)
+}
+
+pub(crate) struct TagView<'a> {
+    pub(crate) nm: u32,
+    pub(crate) hp: u8,
+    pub(crate) ps: u32,
+    pub(crate) zg: &'a [u8],
+    pub(crate) cg_bytes: Option<&'a [u8]>,
+}
+
+/// Zero-allocation scan of BAM auxiliary tags for scoring (`NM`, `HP`, `PS`, `ZG`, `CG`).
+pub(crate) fn decode_tags_view(mut b: &[u8]) -> Option<TagView<'_>> {
+    let mut t = TagView {
+        nm: 0,
+        hp: 0,
+        ps: 0,
+        zg: &[],
+        cg_bytes: None,
+    };
+    while b.len() >= 3 {
+        let (tag, ty) = ([b[0], b[1]], b[2]);
+        b = &b[3..];
+        let (used, v) = scalar(ty, b)?;
+        match (&tag, ty) {
+            (b"NM", _) => t.nm = u32::try_from(v).unwrap_or(0),
+            (b"HP", _) => t.hp = u8::try_from(v).unwrap_or(0),
+            (b"PS", _) => t.ps = u32::try_from(v).unwrap_or(0),
+            (b"ZG", b'Z') => t.zg = b.get(..used.saturating_sub(1))?,
+            (b"CG", b'B') if b.first() == Some(&b'I') => t.cg_bytes = b.get(5..used),
             _ => {}
         }
         b = b.get(used..)?;

@@ -343,11 +343,17 @@ fn weights_to_cdf(raw: &[(f64, f64)]) -> (Vec<f64>, Vec<f64>) {
     (cdf, hap_probs)
 }
 
+/// `(chrom_ids, junction_hap)` indexed by numeric chromosome id.
+pub(crate) type JunctionHapMap<'a> = (
+    &'a HashMap<String, usize>,
+    &'a HashMap<(usize, usize, usize), (usize, usize)>,
+);
+
 /// Build `JunctionTruth` and `AsjTruth` tables from streamed per-haplotype junction counts.
 #[must_use]
 pub(crate) fn build_junction_and_asj_tables(
     reference: &ReferenceData,
-    junction_hap: &HashMap<(String, usize, usize), (usize, usize)>,
+    (chrom_ids, junction_hap): JunctionHapMap<'_>,
 ) -> (Vec<JunctionTruth>, Vec<AsjTruth>) {
     let mut j_rows = Vec::new();
     let mut asj_rows = Vec::new();
@@ -356,6 +362,7 @@ pub(crate) fn build_junction_and_asj_tables(
         let Some(seq) = reference.chrom_seq(&tx.chrom) else {
             continue;
         };
+        let cid = chrom_ids.get(&tx.chrom).copied();
         for (intron_start, intron_end) in tx.introns() {
             let j_id = format!(
                 "{}:{}-{}:{}",
@@ -367,8 +374,8 @@ pub(crate) fn build_junction_and_asj_tables(
             if !seen.insert(j_id.clone()) {
                 continue;
             }
-            let (h1_cnt, h2_cnt) = junction_hap
-                .get(&(tx.chrom.clone(), intron_start, intron_end))
+            let (h1_cnt, h2_cnt) = cid
+                .and_then(|id| junction_hap.get(&(id, intron_start, intron_end)))
                 .copied()
                 .unwrap_or((0, 0));
             let motif = extract_intron_motif(seq, intron_start, intron_end, tx.strand);
@@ -415,7 +422,7 @@ pub(crate) fn append_noise_junctions(
     reference: &ReferenceData,
     rows: &mut Vec<JunctionTruth>,
     noise: &HashMap<(String, usize, usize), (String, String, Strand)>,
-    junction_hap: &HashMap<(String, usize, usize), (usize, usize)>,
+    (chrom_ids, junction_hap): JunctionHapMap<'_>,
 ) {
     let known: HashSet<(&str, usize, usize)> = rows
         .iter()
@@ -425,8 +432,9 @@ pub(crate) fn append_noise_junctions(
         .iter()
         .filter(|((c, s, e), _)| !known.contains(&(c.as_str(), *s, *e)))
         .map(|((c, s, e), (gene, tx, strand))| {
-            let (h1, h2) = junction_hap
-                .get(&(c.clone(), *s, *e))
+            let (h1, h2) = chrom_ids
+                .get(c)
+                .and_then(|&cid| junction_hap.get(&(cid, *s, *e)))
                 .copied()
                 .unwrap_or((0, 0));
             let motif = reference.chrom_seq(c).map_or_else(

@@ -157,3 +157,25 @@ fn tpm_table_parses_salmon_and_headerless() {
     assert!(parse_tpm_table(&plain).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn vcf_body(s: &str) -> &str {
+    s.split_once("CTRL_01\n")
+        .or_else(|| s.split_once("CTRL_02\n"))
+        .or_else(|| s.split_once("CASE_02\n"))
+        .expect("hdr")
+        .1
+}
+
+#[test]
+fn shared_site_cohort_vcf_matches_direct_write_byte_for_byte() {
+    let out = run_cohort(2, "shared_vcf_parity");
+    let first = fs::read_to_string(out.join("CTRL_01/truth_variants.vcf")).expect("first");
+    let second = fs::read_to_string(out.join("CTRL_02/truth_variants.vcf")).expect("second");
+    let last = fs::read_to_string(out.join("CASE_02/truth_variants.vcf")).expect("last");
+    assert!(first.contains("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tCTRL_01\n"));
+    assert!(second.contains("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tCTRL_02\n"));
+    assert!(last.contains("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tCASE_02\n"));
+    assert_eq!(vcf_body(&first), vcf_body(&second));
+    assert_eq!(vcf_body(&first), vcf_body(&last));
+    let _ = fs::remove_dir_all(&out);
+}

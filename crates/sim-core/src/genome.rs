@@ -231,6 +231,9 @@ impl ReferenceData {
 /// Build a deterministic synthetic multi-gene diploid-ready reference genome and transcriptome.
 #[must_use]
 pub fn build_synthetic_reference(cfg: &SimConfig) -> ReferenceData {
+    if cfg.scenario == Some(crate::config::ScenarioPreset::Smn1Smn2) {
+        return crate::smn::build_smn_reference(cfg);
+    }
     let mut rng = ChaCha8Rng::from_seed(derive_rng_seed(cfg.seed, "genome", &cfg.sample_id, 0));
     let mut chr1 = generate_chrom_sequence(&mut rng, 18_000);
     let mut chr2 = generate_chrom_sequence(&mut rng, 16_000);

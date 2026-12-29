@@ -134,7 +134,7 @@ type Calls = BTreeMap<JunctionKey, (f64, f64)>;
 fn read_calls(path: &Path, sample: &str) -> Result<Calls, SimError> {
     let tsv = Tsv::read(path)?;
     let (sid, chrom, donor, acc) = (
-        tsv.col("sample_id")?,
+        tsv.col("sample_id").or_else(|_| tsv.col("sample"))?,
         tsv.col("chrom")?,
         tsv.col("donor_0b")?,
         tsv.col("acceptor_0b")?,
