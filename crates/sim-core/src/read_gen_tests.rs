@@ -230,3 +230,38 @@ fn hp_indels_depress_emitted_flanking_qualities() {
         "expected depressed flank Q: flank={mean_flank:.2}, other={mean_other:.2}"
     );
 }
+
+#[test]
+fn sr_mode_is_unaffected_by_qual_coupled_errors() {
+    let mut cfg_off = SimConfig::for_mode(ReadMode::Sr);
+    cfg_off.ins_rate = 0.02;
+    cfg_off.del_rate = 0.02;
+    let mut cfg_on = cfg_off.clone();
+    cfg_on.qual_coupled_errors = true;
+    let trace = trace_of(&b"ACGTAAAAAACGT".repeat(12));
+    let mut rng_off = ChaCha8Rng::seed_from_u64(99);
+    let mut rng_on = ChaCha8Rng::seed_from_u64(99);
+    for i in 0..200 {
+        let a = mutate_slice_to_steps(
+            &mut rng_off,
+            &cfg_off,
+            (&trace, i % 2 == 0, i % 3 == 0),
+            &[],
+            &mut Vec::new(),
+        );
+        let b = mutate_slice_to_steps(
+            &mut rng_on,
+            &cfg_on,
+            (&trace, i % 2 == 0, i % 3 == 0),
+            &[],
+            &mut Vec::new(),
+        );
+        assert_eq!(a.len(), b.len());
+        for (sa, sb) in a.iter().zip(&b) {
+            assert_eq!(
+                (sa.ref_pos_0b, sa.base, sa.qual, sa.is_soft_clip),
+                (sb.ref_pos_0b, sb.base, sb.qual, sb.is_soft_clip)
+            );
+        }
+    }
+}

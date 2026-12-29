@@ -435,14 +435,14 @@ fn push_insertion<R: Rng + ?Sized>(
     rng: &mut R,
     out: &mut Vec<ReadBaseStep>,
     flank: &mut FlankState,
-    ctx: (&SimConfig, [u8; 3], usize),
+    ctx: (bool, [u8; 3], usize),
     base_qual: (u8, u8, u8),
 ) {
-    let (cfg, len_cdf, run_len) = ctx;
+    let (lr_qual, len_cdf, run_len) = ctx;
     let (base, qual, emit_qual) = base_qual;
     let ins_len = sample_indel_len(rng, len_cdf);
-    flank.on_hp_indel(out, cfg.qual_coupled_errors, run_len);
-    let ins_qual = if cfg.qual_coupled_errors && run_len >= 2 {
+    flank.on_hp_indel(out, lr_qual, run_len);
+    let ins_qual = if lr_qual && run_len >= 2 {
         depress_hp_flank_qual(qual, run_len)
     } else {
         emit_qual
@@ -480,6 +480,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
     let (scale, indel_scale) = per_read_error_scales(rng, cfg);
     let indel_rates = (cfg.del_rate * indel_scale, cfg.ins_rate * indel_scale);
     let len_cdf = indel_len_cdf(cfg);
+    let lr_qual = cfg.qual_coupled_errors && cfg.read_mode != ReadMode::Sr;
     let mut out = Vec::with_capacity(total + 8);
     let (mut skip_del, mut run_end, mut run_len, mut run_mults) =
         (0usize, 0usize, 1usize, (1.0, 1.0));
@@ -492,7 +493,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
         let at_end = idx < 4 || idx + 6 >= total;
         if !at_end && idx >= run_end {
             (run_end, run_mults) = homopolymer_run_mults(cfg, slice, idx);
-            run_len = if cfg.qual_coupled_errors {
+            run_len = if lr_qual {
                 homopolymer_run_at(slice, idx).1
             } else {
                 1
@@ -502,7 +503,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
         let (p_del, p_ins) = base_indel_probs(cfg, indel_rates, run_mults, qual);
         if !at_end && item.ref_pos_0b.is_some() && rng.gen_range(0.0..1.0) < p_del {
             skip_del = sample_indel_len(rng, len_cdf) - 1;
-            flank.on_hp_indel(&mut out, cfg.qual_coupled_errors, run_len);
+            flank.on_hp_indel(&mut out, lr_qual, run_len);
             continue;
         }
         let base = emit_base(rng, (cfg, scale), item, qual, (editing_sites, ed_hits));
@@ -518,7 +519,7 @@ pub(crate) fn mutate_slice_to_steps<R: Rng + ?Sized>(
                 rng,
                 &mut out,
                 &mut flank,
-                (cfg, len_cdf, run_len),
+                (lr_qual, len_cdf, run_len),
                 (base, qual, emit_qual),
             );
         }
