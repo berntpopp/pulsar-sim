@@ -19,7 +19,7 @@ Report vulnerabilities privately through GitHub Security Advisories:
 
 Please include:
 
-- The `pulsar-sim` version or git commit SHA (`pulsar-sim --version`).
+- The `pulsar-sim` version (`pulsar-sim --version`), plus the git commit SHA (`git rev-parse --short HEAD`) if built from source.
 - A minimal input or command that reproduces the issue (for example, malformed FASTA/FASTQ/GTF/VCF/SAM/BAM/TOML inputs causing out-of-bounds access, memory exhaustion, or path traversal).
 - Your assessment of impact.
 

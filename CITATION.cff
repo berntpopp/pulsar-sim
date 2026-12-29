@@ -5,7 +5,7 @@ type: software
 abstract: >-
   pulsar-sim is a clean-room, deterministic Rust diploid RNA-seq read simulator
   and aligner-agnostic ground-truth scoring suite supporting short reads
-  (Illumina PE/SE), long reads (ONT directRNA/cDNA, PacBio HiFi), biological
+  (Illumina PE/SE), long reads (ONT direct RNA/cDNA, PacBio HiFi), biological
   splicing/fusion events, GTEx-calibrated cohorts, and streaming alignment,
   variant, and outlier evaluation.
 authors:

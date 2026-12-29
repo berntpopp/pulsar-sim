@@ -1,6 +1,10 @@
 # Scoring, Scenarios & Benchmarks
 
-Reference for `pulsar-sim` evaluation subcommands, `v0.2.8` streaming & stratified scoring, built-in adversarial scenarios, shipped `presets/`, and the `H4`–`H22` validation ledger. For simulation flags and cohort design, see [`cli-guide.md`](cli-guide.md).
+[← Documentation index](README.md)
+
+Reference for `pulsar-sim` evaluation subcommands, streaming and stratified scoring, built-in `--scenario` presets, shipped `presets/` files, and the `H4`–`H22` validation ledger. For simulation flags and cohort design, see [`cli-guide.md`](cli-guide.md); for scope limits and realism gaps, see [`known-limits.md`](known-limits.md).
+
+---
 
 ## Aligner-Agnostic Scoring Suite
 
@@ -12,7 +16,7 @@ Reference for `pulsar-sim` evaluation subcommands, `v0.2.8` streaming & stratifi
 pulsar-sim score --truth-dir out/demo --sam aligned.bam [--vcf calls.vcf] [--out score.json]
 ```
 
-In `v0.2.8`, `score` streams both the candidate SAM/BAM (via a compact `40 B/rec` arena and pure-Rust `BgzfReader` fallback) and `truth.bam` directly, keeping memory bounded (`1.57 GiB` peak RSS and `1m03s` wall time on `10M` PE reads, `17/17` metric parity).
+`pulsar-sim score` streams both the candidate SAM/BAM and `truth.bam` directly, scoring 10 million read pairs in 1m03s using 1.57 GiB of RAM.
 
 **`ScoreReport` fields:**
 
@@ -26,18 +30,20 @@ In `v0.2.8`, `score` streams both the candidate SAM/BAM (via a compact `40 B/rec
 
 ### Cohort & Fusion Scoring (`score-*`)
 
+> **AUPRC note:** When scoring PULSAR splicing outliers for AUPRC, run `pulsar splice-screen --all` so the table contains every tested cell rather than only filtered top-`k` or FDR calls.
+
 ```bash
 # Expression or splicing outlier p-values (precision, recall, AUPRC)
-pulsar-sim score-outliers --truth cohort/truth_splicing_outliers.tsv --calls splice_outliers.tsv \
+pulsar-sim score-outliers --truth out/cohort/cohort/truth_splicing_outliers.tsv --calls splice_outliers.tsv \
   --format pulsar-fraser|outrider|generic [--alpha 0.05] [--out outliers_score.json]
 
 # Gene-level count correlation against realised cohort truth
-pulsar-sim score-counts --truth cohort/truth_counts.tsv --counts sample.counts.tsv \
+pulsar-sim score-counts --truth out/cohort/cohort/truth_counts.tsv --counts sample.counts.tsv \
   [--sample CASE_01] [--out counts_score.json]
 
 # Per-sample FRASER junction count agreement (optionally stratified on truth splicing outliers)
 pulsar-sim score-junction-counts --truth-dir out/cohort/CASE_01 --calls sample.fraser.tsv \
-  [--outliers cohort/truth_splicing_outliers.tsv] [--out junc_score.json]
+  [--outliers out/cohort/cohort/truth_splicing_outliers.tsv] [--out junc_score.json]
 
 # Fusion breakpoint precision, recall, F1, by SV class and junction support bin
 pulsar-sim score-fusions --truth out/demo/truth_fusions.tsv --calls fusions.tsv \
@@ -51,9 +57,11 @@ pulsar-sim score-fusions --truth out/demo/truth_fusions.tsv --calls fusions.tsv 
   - `generic`: `sample_id` (or `sample`), `id` (or `gene_id`), `p_value`
 - `score-fusions`: auto-detects Arriba (`breakpoint1`/`breakpoint2`), STAR-Fusion / CTAT-LR-Fusion (`LeftBreakpoint`/`RightBreakpoint`), native PULSAR (`chrom_a`/`bp_a_0b`/`chrom_b`/`bp_b_0b`, converted from 0-based to 1-based), or headed BEDPE (`chrom1`/`end1`/`chrom2`/`end2`).
 
+---
+
 ## Built-in Adversarial Scenarios (`--scenario`)
 
-Run any of the 11 canonical presets with `pulsar-sim simulate --scenario <name> --out-dir <dir>`:
+These 11 scenarios are built into the `pulsar-sim` binary and run without a config file via `pulsar-sim simulate --scenario <name> --out-dir <dir>`:
 
 | Scenario | Focus |
 |---|---|
@@ -69,7 +77,11 @@ Run any of the 11 canonical presets with `pulsar-sim simulate --scenario <name> 
 | `cohort-outlier` | Multi-sample `FRASER 2.0`-style zero-sum splicing outlier cohort |
 | `smn1-smn2` (`v0.2.8`) | Human 5q13 `SMN1`/`SMN2` inverted-duplication paralog locus: 100%-identical Exons/Introns 1–6 (`NH=2` multi-mapping), `SMN2 c.840C>T` driving 85% Exon-7 skipping, Exon-8 paralog SNV, cryptic Intron-4 `+30 bp` donor, and deterministic `CN = 0..4` scaling in `cohort` mode |
 
-## Shipped Presets (`presets/`)
+---
+
+## Shipped Preset Files (`presets/`)
+
+Separate from the 11 built-in `--scenario` presets above, the repository ships 6 standalone preset files in `presets/` (5 TOML config, event, and library-prep files plus 1 technical-covariate TSV):
 
 | Preset | Purpose |
 |---|---|
@@ -80,12 +92,16 @@ Run any of the 11 canonical presets with `pulsar-sim simulate --scenario <name> 
 | [`presets/libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml) | Experimental GRCh38 `[libprep]` with rDNA/chrM `[[loci]]` (`H22`, non-default) |
 | [`presets/technical_geuvadis_lcl.tsv`](../presets/technical_geuvadis_lcl.tsv) | Per-sample technical covariate table from 80 Geuvadis LCL libraries (`H21`) |
 
+---
+
 ## Realism & Benchmark Ledger (`H4`–`H22`)
 
-Realism gates run via `pulsar-sim realism --mode <mode> (--real-bam <bam> | --real-fastq <fq.gz>) [--fasta <ref.fa.gz>] [--sim-dir <dir>]`. End-to-end PULSAR validation runs via [`scripts/e2e_pulsar.sh`](../scripts/e2e_pulsar.sh) and SLURM cluster harnesses via [`scripts/cluster_run.sh`](../scripts/cluster_run.sh).
+Realism checks run via `pulsar-sim realism --mode <mode> (--real-bam <bam> | --real-fastq <fq.gz>) [--fasta <ref.fa.gz>] [--sim-dir <dir>]`. End-to-end PULSAR validation runs via [`scripts/e2e_pulsar.sh`](../scripts/e2e_pulsar.sh) and SLURM cluster harnesses via [`scripts/cluster_run.sh`](../scripts/cluster_run.sh).
 
-- **Whole-genome scaling ([`H15`](../results/H15_performance.md)):** `10M` GRCh38 `2×150` PE pairs + HG002 phased VCF in `3.91 min` (`5.81 GiB` peak RSS, 16T; `2.33×` speedup over `v0.2-maturity`); `200k` HiFi reads in `0.50 min` (`6.27 GiB` RSS, 16T); `26/26` byte-identical output comparisons.
-- **Cross-simulator realism ([`H13`](../results/H13_cross_simulator.md), [`H13b`](../results/H13b_simulator_gaps.md)):** Against Polyester, RSEM, ART, Flux, BEERS2, Trans-NanoSim, PBSIM3, IsoSeqSim, and SQANTI-SIM on held-out real runs, `pulsar-sim` achieves the most metric cells within the real-vs-real floor on `sr`, ONT cDNA, and HiFi, ties Trans-NanoSim on RNA004 HEK293T (`H4b`), and is the only simulator with self-verified truth across all 9 feature classes.
+- **Whole-genome scaling ([`H15`](../results/H15_performance.md)):** `10M` GRCh38 `2×150` PE pairs + HG002 phased VCF in `3.91 min` (`5.81 GiB` peak RSS, 16 threads; `2.33×` speedup over `v0.2-maturity`); `200k` HiFi reads in `0.50 min` (`6.27 GiB` RSS, 16 threads); `26/26` byte-identical output comparisons.
+- **Cross-simulator realism ([`H13`](../results/H13_cross_simulator.md), [`H13b`](../results/H13b_simulator_gaps.md)):** Against Polyester, RSEM, ART, Flux, BEERS2, Trans-NanoSim, PBSIM3, IsoSeqSim, and SQANTI-SIM on held-out real datasets, `pulsar-sim` stays within the natural variation seen between two real runs of the same platform on more read- and alignment-distribution metrics than any other simulator for Illumina short reads, ONT cDNA, and PacBio HiFi, and ties Trans-NanoSim on ONT RNA004 (HEK293T). It is also the only tested simulator that emits genome-coordinate ground truth across all four platforms with novel junctions, pseudoexons, intron retention, read-through transcripts, VCF-backed ASE, differential expression, and multi-sample cohorts.
+
+> **Missed realism targets:** Several pre-registered experiments missed part of their real-data targets — notably per-sample cohort genotypes (`H16`, passed 4 of 6 gates), per-sample technical covariates and winner's-curse eQTL correction (`H21`, passed 2 of 5 gates), and experimental rRNA/chrM contamination loci (`H22`, passed 1 of 5 gates). See [`known-limits.md`](known-limits.md) for a plain-English summary and the linked reports below for full gate tables.
 
 | Id | Question & Measured Outcome | Report |
 |---|---|---|
@@ -101,12 +117,12 @@ Realism gates run via `pulsar-sim realism --mode <mode> (--real-bam <bam> | --re
 | `H13` / `H13b` | Cross-simulator benchmark & gap closers | [`H13`](../results/H13_cross_simulator.md), [`H13b`](../results/H13b_simulator_gaps.md) |
 | `H14` | Junction-outlier caller: beta-binomial benchmark & matched-budget Rust screen ablation | [`H14`](../results/H14_junction_threshold.md) |
 | `H15` | Streaming parser/writer performance (`2.33×` faster on 10M GRCh38 PE, `26/26` byte-identical) | [`H15`](../results/H15_performance.md) |
-| `H16` | Per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis (4/6 gates) | [`H16`](../results/H16_cohort_genotypes.md) |
+| `H16` | Per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis (passed 4 of 6 gates) | [`H16`](../results/H16_cohort_genotypes.md) |
 | `H17` | Gene fusions: Seraseq v4 panel on GRCh38 (Arriba recall `0.95`, CTAT-LR-Fusion HiFi `0.83`) | [`H17`](../results/H17_fusions.md) |
 | `H18` | `aligner.gtf` with 10% hidden isoforms: novel-junction recall by class (PULSAR / STAR / HISAT2) | [`H18`](../results/H18_aligner_gtf.md) |
 | `H19` | Poison exon (`SCN1A` 20N): observed Ψ and gene-count drop match model | [`H19`](../results/H19_poison_exon.md) |
 | `H20` / `H20b` | Opt-in `[libprep]` GC/start/PCR fit on Geuvadis (`r = 0.975`) & Beta PCR efficiency tail diagnosis | [`H20`](../results/H20_library_prep.md), [`H20b`](../results/H20b_dup_tail.md) |
-| `H21` | Per-sample technical covariates + winner's-curse eQTL correction vs 80 held-out Geuvadis (2/5 gates) | [`H21`](../results/H21_cohort_confounders.md) |
-| `H22` | `[[loci]]` rRNA/chrM contamination + Dirichlet-process hot spots & `exact_library_size` (1/5 gates) | [`H22`](../results/H22_rrna_loci.md) |
+| `H21` | Per-sample technical covariates + winner's-curse eQTL correction vs 80 held-out Geuvadis (passed 2 of 5 gates) | [`H21`](../results/H21_cohort_confounders.md) |
+| `H22` | `[[loci]]` rRNA/chrM contamination + Dirichlet-process hot spots & `exact_library_size` (passed 1 of 5 gates) | [`H22`](../results/H22_rrna_loci.md) |
 
 *(Note: `H7b`, `H7c`, and `H11` were simulated prior to the `v0.2` splicing-noise, pre-mRNA, and GTEx count defaults; their published numbers remain tied to the git SHA recorded in each report.)*

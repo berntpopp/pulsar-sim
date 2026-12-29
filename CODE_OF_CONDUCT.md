@@ -58,10 +58,12 @@ representative at an online or offline event.
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainers via the repository at
-<https://github.com/berntpopp/pulsar-sim>. All complaints will be reviewed and
-investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior should be
+reported privately to the repository maintainers via the private contact email
+listed on the maintainer's GitHub profile (<https://github.com/berntpopp>) or
+through the private reporting channel in [`SECURITY.md`](SECURITY.md). Do not
+open a public issue for Code of Conduct reports. All complaints will be reviewed
+and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
@@ -120,7 +122,7 @@ version 2.1, available at
 [https://www.contributor-covenant.org/version/2/1/code_of_conduct.html][v2.1].
 
 Community Impact Guidelines were inspired by
-[Mozilla's Mozilla Community Participation Guidelines][mozilla].
+[Mozilla's code of conduct enforcement ladder][mozilla].
 
 For answers to common questions about this Code of Conduct, see the FAQ at
 [https://www.contributor-covenant.org/faq.html][faq]. Translations are available
@@ -128,6 +130,6 @@ at [https://www.contributor-covenant.org/translations.html][translations].
 
 [homepage]: https://www.contributor-covenant.org
 [v2.1]: https://www.contributor-covenant.org/version/2/1/code_of_conduct.html
-[mozilla]: https://github.com/mozilla/governance
+[mozilla]: https://github.com/mozilla/diversity
 [faq]: https://www.contributor-covenant.org/faq.html
 [translations]: https://www.contributor-covenant.org/translations.html
