@@ -1,6 +1,6 @@
-# `pulsar-sim` — Literature & Capability Synthesis (`berntpopp/PULSAR#31`)
+# `pulsar-sim` — Literature & Capability Synthesis (`berntpopp/pulsar#31`)
 
-This document synthesizes the findings of four independent primary-source research audits (`R1` Short-Read Simulators, `R2` Long-Read Simulators, `R3` Biological Layers, `R4` Realism & Validation Methodology) and reconciles them against the initial hypothesis in [`berntpopp/PULSAR#31`](https://github.com/berntpopp/PULSAR/issues/31).
+This document synthesizes the findings of four independent primary-source research audits (`R1` Short-Read Simulators, `R2` Long-Read Simulators, `R3` Biological Layers, `R4` Realism & Validation Methodology) and reconciles them against the initial hypothesis in [`berntpopp/pulsar#31`](https://github.com/berntpopp/pulsar/issues/31).
 
 ---
 
@@ -41,7 +41,7 @@ Every entry below was audited against primary publications (DOI/PMID), public so
 
 ---
 
-## 2. Reconciliations & Updates to Issue `berntpopp/PULSAR#31`
+## 2. Reconciliations & Updates to Issue `berntpopp/pulsar#31`
 
 Our independent multi-agent audit confirmed the core thesis of `#31` while identifying four specific factual refinements:
 
@@ -71,7 +71,7 @@ All default distributions in `pulsar-sim` are grounded in published population a
 2. **Strand-Aware RNA Editing (`ADAR` A-to-I & `APOBEC` C-to-U):**
    - **ADAR (`A-to-I`, sequenced as `A→G` on `+` strand and `T→C` on `-` strand):** 90% concentrated in `Alu`/dsRNA windows (`300 bp` clusters of 5–15 sites), depleted of `5'-G` (~9% weight) and enriched for `5'-U` (~52% weight, `5'-UAG-3'` favored; Eggington et al. 2011 *Nat Commun* `10.1038/ncomms1324`), with per-site editing level $\phi_e \sim \text{Beta}(0.3, 8.0)$ (median ~2–5%, tail to 95%; Tan et al. 2017 *Nature* `10.1038/nature24041`).
    - **APOBEC (`C-to-U`, sequenced as `C→T` on `+` strand and `G→A` on `-` strand):** Enriched in `5'-[A/U]CA-3'` (`5'-UCA-3'`) motifs at $\phi_e \sim \text{Beta}(0.4, 12.0)$ (Blanc et al. 2014 *JBC* `10.1074/jbc.M114.579417`).
-   - Crucially, every edited site is emitted in `truth_editing.tsv` (`chrom, pos_0b, strand, enzyme, motif, phi, edited_reads, total_reads`) and **excluded** from `truth_variants.vcf` so variant/phasing evaluators penalize false SNP calls at RNA editing sites (`berntpopp/PULSAR#28`).
+   - Crucially, every edited site is emitted in `truth_editing.tsv` (`chrom, pos_0b, strand, enzyme, motif, phi, edited_reads, total_reads`) and **excluded** from `truth_variants.vcf` so variant/phasing evaluators penalize false SNP calls at RNA editing sites (`berntpopp/pulsar#28`).
 3. **Splicing Events & Adversarial Alignment Scenarios (`#22`–`#30`):**
    - Classical events (`SE`, `A5SS`, `A3SS`, `MXE`, `RI` intron retention), plus **NAGNAG tandem acceptors** ($\Delta = \pm 3\text{ bp}$, $\Psi \sim \text{Beta}(1.5, 1.5)$; Bradley et al. 2012 *PLoS Genet* `10.1371/journal.pgen.1002639`) and **ultra-short micro-exons** ($3\text{–}27\text{ bp}$, frame-preserving $3k$ enriched ~75%; Irimia et al. 2014 *Cell* `10.1016/j.cell.2014.11.035`).
    - **Cohort Outlier Injection (`FRASER 2.0` / `OUTRIDER` semantics):** Matches `FRASER::injectOutliers` (Mertes et al. 2021 *Nat Commun* 12:529 `10.1038/s41467-020-20573-7`, PMID 33483494; Scheller et al. 2023 *AJHG* 110:2056 `10.1016/j.ajhg.2023.10.014`, PMID 38006880 — splicing outliers on the Intron Jaccard Index): for primary junction $j$ in outlier sample $s$ with baseline $\mu_{j,s}$ and $|\Delta\Psi_{j,s}| \sim \text{Uniform}(0.20, 0.80)$, split counts are shifted zero-sum across competing junctions ($\Delta k_{j,s} = \text{round}(N_s \cdot \Delta\Psi_{j,s})$), alongside optional rare splice-disrupting (`\pm 1,2` GT-AG) or deep-intronic pseudoexon-activating variants + NMD attenuation ($\alpha_{\text{NMD}} \sim \text{Beta}(3, 7)$, mean ~0.30; Lindeboom et al. 2016 *Nat Genet* `10.1038/ng.3664`).

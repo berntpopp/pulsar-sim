@@ -8,7 +8,7 @@
   <a href="docs/known-limits.md"><img src="https://img.shields.io/badge/use-research%20only-lightgrey" alt="Research use only"></a>
 </p>
 
-`pulsar-sim` simulates diploid RNA-seq reads with known splicing, fusion, editing, and expression changes, then scores any aligner or caller against that truth. It supports short reads (Illumina PE/SE) and long reads (ONT direct RNA/cDNA, PacBio HiFi), and is developed as an independent companion to [PULSAR](https://github.com/berntpopp/PULSAR).
+`pulsar-sim` simulates diploid RNA-seq reads with known splicing, fusion, editing, and expression changes, then scores any aligner or caller against that truth. It supports short reads (Illumina PE/SE) and long reads (ONT direct RNA/cDNA, PacBio HiFi), and is developed as an independent companion to [PULSAR](https://github.com/berntpopp/pulsar).
 
 ## Install
 
