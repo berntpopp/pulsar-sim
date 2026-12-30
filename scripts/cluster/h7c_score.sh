@@ -13,12 +13,12 @@ set -euo pipefail
 SET=${1:?setup dir} KIND=${2:?sr|long}
 TAG=${H7C_TAG:?set H7C_TAG}
 HERE=${H7C_SCRIPTS:?sbatch runs a spool copy: set H7C_SCRIPTS to the scripts/cluster checkout}
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 SIM=${H7C_SIM:-$SCR/h7c/target_sim/release/pulsar-sim}
 ANALYSES=${H7C_ANALYSES:-$SCR/h7c/src/pulsar-analyses}  # master ca92ce6
-PY=$WORK/miniforge/envs/annotation/bin/python3
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 export PATH=${H7C_ENV:-$SCR/h7c/env}/bin:$PATH  # samtools for h7c_count.py (own env: STAR 2.7.11b, HISAT2 2.2.1, minimap2 2.31, samtools 1.23)
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 A=$SET/align_$TAG S=$SET/scores_$TAG && mkdir -p "$S"
 samples=$(tail -n +2 "$SET/sim/cohort/samples.tsv" | cut -f1)
 score_sample() {  # one sample's junction/count scores and (CTRL_01, CASE_01) alignment scores

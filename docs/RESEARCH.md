@@ -81,7 +81,7 @@ All default distributions in `pulsar-sim` are grounded in published population a
 ## 4. Design Decisions & What We Deliberately Don't Build
 
 ### 4.1 Core Architectural Decisions
-1. **Strict Clean-Room Independence:** `pulsar-sim` is a separate repository (`MIT OR Apache-2.0`) with zero shared crates, coordinate helpers, or seed/chaining code from `PULSAR`.
+1. **Strict Clean-Room Independence:** `pulsar-sim` is a separate repository (`MIT`) with zero shared crates, coordinate helpers, or seed/chaining code from `pulsar`.
 2. **Exact Haplotype-to-Reference CIGAR Composition & Self-Verification:**
    - Every read is sampled from a haplotype transcript molecule $(H_h, t)$, converted through the transcript's genomic exon chain and haplotype VCF indels/SNVs into a true reference-coordinate `CIGAR` (`M/I/D/N/S`) and true `NM:i`.
    - Before writing any read, `sim-core` executes a **mandatory internal invariant check**:
@@ -133,7 +133,7 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 ## 5. Licence & Clean-Room Compliance Notes
 
 - All GPL-2.0 / GPL-3.0 simulators (`RSEM`, `ART`, `art_modern`, `BEERS2`, `CAMPAREE`, `ASimulatoR`, `splice_sim`, `NanoSim`/`Trans-NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, `AsaruSim`) were audited strictly via their published papers and mathematical equations. **Zero lines of GPL/LGPL source code were copied, ported, or translated.**
-- All `pulsar-sim` code is original clean-room Rust under `MIT OR Apache-2.0`, enforced via `cargo deny check`.
+- All `pulsar-sim` code is original clean-room Rust under `MIT`, enforced via `cargo deny check`.
 
 ### Gemini 4 Carbon brainstorm on long-read realism (2026-11-12, `agy` CLI)
 
@@ -147,7 +147,7 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 
 ## 6. Comparison with `tralala-sim` (2026-11-12)
 
-`../tralala-sim` (same author, Rust, pre-release v0.1) simulates diploid tandem-repeat haplotypes from data-only locus packs and hands each haplotype to a read simulator through TOML command adapters (PBSIM3, ReSeq2, NanoSim) or a built-in `native_basic` one. It is a DNA/WGS tool; `pulsar-sim` is a transcriptome tool with its own clean-room error models. Compared design by design:
+`tralala-sim` (same author, Rust, pre-release v0.1) simulates diploid tandem-repeat haplotypes from data-only locus packs and hands each haplotype to a read simulator through TOML command adapters (PBSIM3, ReSeq2, NanoSim) or a built-in `native_basic` one. It is a DNA/WGS tool; `pulsar-sim` is a transcriptome tool with its own clean-room error models. Compared design by design:
 
 | Area | tralala-sim | pulsar-sim | Decision |
 |---|---|---|---|
@@ -157,7 +157,7 @@ Benchmark-design pitfalls we guard against (Gemini 4 brainstorm, cross-checked w
 | Golden regressions | golden parity files (G1–G16) and blessed argv fixtures (`TRALALA_BLESS=1`) | statistical gates (H4–H10) but no byte-level golden for a small run | open: add one blessed golden hash for a tiny synthetic run so unintended model changes show up in `check.sh` |
 | Truth formats | `truth.vcf` + catalogues for ExpansionHunter/TRGT/LongTR/straglr/strkit | truth BAM/SAM, VCF, junction/event/ASE/outlier/DE TSVs | equivalent in spirit; formats differ by domain |
 | Packaging | static musl binary, container, CITATION.cff, bioconda draft, one ADR per dependency | none of these | open maturity item (release work, no model impact) |
-| Repeat loci | Markov-chain repeat units conditioned on exact length | not modelled | idea: repeat expansions that act through RNA (DMPK 3' UTR CTG, C9orf72 intronic G4C2 retention, FGF14 GAA) could take tralala haplotypes as the template for transcription; deferred until PULSAR has a repeat-aware track |
+| Repeat loci | Markov-chain repeat units conditioned on exact length | not modelled | idea: repeat expansions that act through RNA (DMPK 3' UTR CTG, C9orf72 intronic G4C2 retention, FGF14 GAA) could take tralala haplotypes as the template for transcription; deferred until pulsar has a repeat-aware track |
 
 ## 7. GeneFoundry / PubTator3 literature sweep (2026-11-13)
 

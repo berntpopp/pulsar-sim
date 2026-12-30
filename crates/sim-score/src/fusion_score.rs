@@ -61,7 +61,7 @@ fn breakpoint(raw: &str) -> Option<(String, usize)> {
 }
 
 /// Breakpoint pairs of a call table: Arriba `breakpoint1/2`, STAR-Fusion `LeftBreakpoint` /
-/// `RightBreakpoint`, native PULSAR `chrom_a bp_a_0b chrom_b bp_b_0b` (0-based -> `+1` 1-based),
+/// `RightBreakpoint`, native pulsar `chrom_a bp_a_0b chrom_b bp_b_0b` (0-based -> `+1` 1-based),
 /// or headed BEDPE (`chrom1 .. end1 chrom2 .. end2`, `end` = 1-based base).
 fn read_pairs(tsv: &Tsv) -> Result<BTreeSet<Pair>, SimError> {
     let named = [
@@ -99,7 +99,7 @@ fn read_pairs(tsv: &Tsv) -> Result<BTreeSet<Pair>, SimError> {
         .collect())
 }
 
-/// Convert native PULSAR 0-based `bp_a_0b`/`bp_b_0b` to 1-based `end1`/`end2` coordinates (`+1`).
+/// Convert native pulsar 0-based `bp_a_0b`/`bp_b_0b` to 1-based `end1`/`end2` coordinates (`+1`).
 fn pulsar_fusion_pair(row: &[String], [c1, b1, c2, b2]: [usize; 4]) -> Option<Pair> {
     let p1 = cell(row, b1).parse::<usize>().ok()?.checked_add(1)?;
     let p2 = cell(row, b2).parse::<usize>().ok()?.checked_add(1)?;

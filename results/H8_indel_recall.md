@@ -89,4 +89,4 @@ SIM=<this commit>/target/release/pulsar-sim sbatch ... scripts/cluster/h8_indel_
 ```
 
 Raw JSON: `results/raw/H8_{diag,score}_{pulsar,mm2}[_fixed].json`; working dir
-`$SCRATCH/users/$USER/indel_diag/`.
+`$SCRATCH/indel_diag/`.

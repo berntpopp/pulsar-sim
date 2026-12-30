@@ -12,8 +12,8 @@
 # <root>/data holds the data_manifest.toml GTEx files (gene_reads_*_v8_*.gct.gz, annotations).
 set -euo pipefail
 S=${1:?scripts dir} SIM=${2:?pulsar-sim}
-PY=${H12_PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
-G=$HOME/work/PULSAR/data/raw/h9_large
+PY=${H12_PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
+G=$HOME/work/pulsar/data/raw/h9_large
 A=data/GTEx_Analysis_v8_Annotations_SampleAttributesDS.txt P=data/GTEx_Analysis_v8_Annotations_SubjectPhenotypesDS.txt
 for t in lcl:cells_ebv-transformed_lymphocytes fib:cells_cultured_fibroblasts; do
   [[ -s fit_${t%%:*}/params.json ]] || "$PY" -I "$S/fit_expression.py" "data/gene_reads_2017-06-05_v8_${t#*:}.gct.gz" "$A" "$P" "$G/gencode.v46.gtf" "fit_${t%%:*}" >/dev/null

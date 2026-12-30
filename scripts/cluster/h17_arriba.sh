@@ -10,10 +10,10 @@
 #   sbatch h17_arriba.sh <R1.fq.gz> <R2.fq.gz> <out_dir>
 set -euo pipefail
 R1=${1:?R1} R2=${2:?R2} OUT=${3:?out}
-F=$SCRATCH/users/$USER/fusion
+F=${SCRATCH:-/tmp/pulsar-scratch}/fusion
 E=$F/env_arriba
-IDX=$SCRATCH/users/$USER/competitor_bench/index/star
-D=$SCRATCH/users/$USER/pulsar_h9/data/raw/h9_large
+IDX=${SCRATCH:-/tmp/pulsar-scratch}/competitor_bench/index/star
+D=${SCRATCH:-/tmp/pulsar-scratch}/pulsar_h9/data/raw/h9_large
 mkdir -p "$OUT"
 cd "$OUT"
 "$E/bin/STAR" --runThreadN "${SLURM_CPUS_PER_TASK:-16}" --genomeDir "$IDX" --genomeLoad NoSharedMemory \

@@ -6,9 +6,9 @@
 #
 # Never downloads a full run: `curl | samtools fastq | head` stops after N_READS reads.
 set -euo pipefail
-OUT=${FIT_OUT:-$SCRATCH/users/$USER/fit_platforms}
+OUT=${FIT_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/fit_platforms}
 BIN=$HOME/work/pulsar_bin
-REF=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
+REF=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa
 N_READS=${N_READS:-200000}
 T=${SLURM_CPUS_PER_TASK:-16}
 mkdir -p "$OUT" && cd "$OUT"

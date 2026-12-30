@@ -11,7 +11,7 @@
 #   sbatch --array=1-<n> h7c_compare.sh <setup_dir> <sr-pe|sr-se|ont-drna|ont-cdna|hifi> <reverse|unstranded>
 set -euo pipefail
 SET=${1:?setup dir} MODE=${2:?mode} STRAND=${3:-reverse}
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 I=$SCR/competitor_bench/index
 T=${SLURM_CPUS_PER_TASK:-16}
 export PATH=${H7C_ENV:-$SCR/h7c/env}/bin:$PATH  # own env, same versions as H10

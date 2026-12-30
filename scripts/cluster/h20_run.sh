@@ -12,10 +12,10 @@
 #   sbatch -c 2 --mem 8G h20_run.sh real <individual>
 #   sbatch -c 16 --mem 48G -t 4:00:00 h20_run.sh sim <label> <seed> <pairs> <libprep.toml|none> truth|align
 set -euo pipefail
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 W=$SCR/libprep
-D=$HOME/work/PULSAR/data/raw/h9_large # GRCh38 + GENCODE v46 (read only)
-export PATH=$WORK/users/$USER/miniforge/envs/freebayes/bin:$PATH # samtools
+D=$HOME/work/pulsar/data/raw/h9_large # GRCh38 + GENCODE v46 (read only)
+export PATH=${WORK_ROOT:-$HOME}/miniforge/envs/freebayes/bin:$PATH # samtools
 PULSAR=$SCR/deprec/target_pulsar_fix5/release/pulsar # as H16 (fix/outrider-calibration d6cfcab)
 PIDX=$SCR/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
 SIM=$W/target/release/pulsar-sim

@@ -5,10 +5,10 @@
 #
 #   SB_OUT=$SCR/simbench scripts/cluster/simbench_premrna_fit.sh <pulsar-sim> <sr|cdna|drna|hifi>
 set -eu
-B=${SB_OUT:-$SCRATCH/users/$USER/simbench}
+B=${SB_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/simbench}
 bin=$1 p=$2
-FA=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
-GTF=$SCRATCH/users/$USER/competitor_bench/index/gencode.fa_contigs.gtf
+FA=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa
+GTF=${SCRATCH:-/tmp/pulsar-scratch}/competitor_bench/index/gencode.fa_contigs.gtf
 O=$B/fit/premrna/$p
 mkdir -p "$O" && cd "$O"
 case $p in

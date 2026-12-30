@@ -2,10 +2,10 @@
 # H8: CIGAR indel-recall diagnosis of PULSAR vs pulsar-sim truth on a ~500k-pair subsample of H7 CTRL_01.
 # sbatch -p short -c 8 --mem 32G -t 2:00:00 scripts/cluster/h8_indel_diag.sh
 set -euo pipefail
-S=$SCRATCH/users/$USER
+S=${SCRATCH:-/tmp/pulsar-scratch}
 D=$S/indel_diag; B=~/work/pulsar_bin; SIM=${SIM:-$HOME/work/pulsar-sim-v0.2-maturity/target/release/pulsar-sim}
 T=$S/h7_cohort/sim/CTRL_01; C=$S/h7_cohort/align/CTRL_01.bam
-REF=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
+REF=${PULSAR_ROOT:-$PWD}/data/raw/h9_large/GRCh38.fa
 PY=$(dirname "$0")/h8_indel_diag.py
 FRAC=42.047   # samtools -s hashes QNAME: the same seed selects the same pairs in both BAMs
 mkdir -p "$D/truth_sub" && cd "$D"

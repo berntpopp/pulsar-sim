@@ -4,10 +4,10 @@
 #
 #   scripts/cluster_run.sh --cpus 16 --mem 32G --time 1:00:00 -- bash -c 'cargo build --release -q && scripts/cluster/h9_event_matrix.sh'
 set -euo pipefail
-REF=${FIT_OUT:-$SCRATCH/users/$USER/fit_platforms}/h4
-OUT=${H9_OUT:-$SCRATCH/users/$USER/h9_event_matrix}
+REF=${FIT_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/fit_platforms}/h4
+OUT=${H9_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h9_event_matrix}
 BIN=$PWD/target/release/pulsar-sim
-PY=$WORK/miniforge/envs/annotation/bin/python3
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 T=${SLURM_CPUS_PER_TASK:-16}
 mkdir -p "$OUT" results/raw
 "$PY" -I scripts/cluster/h9_event_matrix.py pick "$REF/ref.gtf" "$OUT"

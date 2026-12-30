@@ -7,12 +7,12 @@
 #
 # Never downloads a full run: `curl | ... | head` stops after N_READS reads (see data_manifest.toml).
 set -euo pipefail
-OUT=${H4B_OUT:-$SCRATCH/users/$USER/h4b_validate}
-FIT=${FIT_OUT:-$SCRATCH/users/$USER/fit_platforms}
+OUT=${H4B_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h4b_validate}
+FIT=${FIT_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/fit_platforms}
 SIM=${PULSAR_SIM:-$PWD/target/release/pulsar-sim}
 RAW=$PWD/results/raw
 TOOLS=$HOME/work/pulsar_bin
-REFDIR=$HOME/work/PULSAR/data/raw/h9_large
+REFDIR=$HOME/work/pulsar/data/raw/h9_large
 REF=$REFDIR/GRCh38.fa
 N_READS=${N_READS:-200000}
 T=${SLURM_CPUS_PER_TASK:-16}

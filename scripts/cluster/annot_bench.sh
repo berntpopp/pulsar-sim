@@ -14,10 +14,10 @@
 # Every aligner gets only simA/aligner.gtf: PULSAR an index built on it, STAR a 2-pass genome with it as
 # sjdb, HISAT2 a plain genome index plus its splice sites (as H13b gap 5). Seed 42 throughout.
 set -euo pipefail
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 A=${ANNOT_ROOT:-$SCR/annot}
 SIM=$A/target_sim/release/pulsar-sim PULSAR=$A/target_pulsar/release/pulsar
-D=$HOME/work/PULSAR/data/raw/h9_large FA=$D/GRCh38.fa GTF=$D/gencode.v46.gtf
+D=$HOME/work/pulsar/data/raw/h9_large FA=$D/GRCh38.fa GTF=$D/gencode.v46.gtf
 E=$SCR/h7c/env/bin HERE=$A/src/scripts/cluster I=$A/index
 export SAMTOOLS=$E/samtools PATH=$E:$PATH
 T=${SLURM_CPUS_PER_TASK:-16}

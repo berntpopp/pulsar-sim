@@ -6,10 +6,10 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=64G
 #SBATCH --time=4:00:00
-#SBATCH --output=$SCRATCH/simperf/h15/logs/%x.%j.log
+#SBATCH --output=${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15/logs/%x.%j.log
 # time.sbatch <sr10m|hifi> <threads>: 3 reps, base/perf interleaved; a 1000-read run per rep = load+plan cost.
 set -uo pipefail
-source $SCRATCH/simperf/h15/common.sh
+source ${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15/common.sh
 case $1 in
   sr10m) A="simulate --mode sr --reads 10000000 --read-len 150 $REF --gzip --no-sam" ;;
   hifi) A="simulate --mode hifi --reads 200000 $REF --gzip --no-sam" ;;

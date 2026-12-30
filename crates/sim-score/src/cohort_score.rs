@@ -68,7 +68,7 @@ pub(crate) fn cell(row: &[String], idx: usize) -> &str {
 /// Outlier call table format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallFormat {
-    /// PULSAR `--out-fraser` (`sample_id chrom donor_0b acceptor_0b ... p_value`).
+    /// pulsar `--out-fraser` (`sample_id chrom donor_0b acceptor_0b ... p_value`).
     PulsarFraser,
     /// OUTRIDER `results()` table (`geneID sampleID pValue`).
     Outrider,
@@ -277,7 +277,7 @@ pub struct CountScore {
     pub called_total: f64,
 }
 
-/// Score a gene count table (PULSAR `--out-counts`: `gene_id ... raw_fragments`, or `gene_id<TAB>count`)
+/// Score a gene count table (pulsar `--out-counts`: `gene_id ... raw_fragments`, or `gene_id<TAB>count`)
 /// against one sample column of `cohort/truth_counts.tsv`.
 pub fn score_counts(
     truth: &Path,

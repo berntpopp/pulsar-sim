@@ -15,13 +15,13 @@
 #   sbatch --array=1-80 -c 16 --mem 48G -t 4:00:00 h16_run.sh align G|S
 #   sbatch --array=1-80 -c 2 --mem 8G h16_run.sh ase real|G
 set -euo pipefail
-G=$SCRATCH/users/$USER/geno
-SCR=$SCRATCH/users/$USER
-BC=$WORK/users/$USER/miniforge/envs/bcftools/bin/bcftools
-SAMTOOLS=$WORK/users/$USER/miniforge/envs/plasmicheck/bin/samtools
+G=${SCRATCH:-/tmp/pulsar-scratch}/geno
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
+BC=${WORK_ROOT:-$HOME}/miniforge/envs/bcftools/bin/bcftools
+SAMTOOLS=${WORK_ROOT:-$HOME}/miniforge/envs/plasmicheck/bin/samtools
 PULSAR=$SCR/deprec/target_pulsar_fix5/release/pulsar # fix/outrider-calibration d6cfcab
 PIDX=$SCR/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 SIM=$G/target_sim/release/pulsar-sim
 T=${SLURM_CPUS_PER_TASK:-16}
 i=${SLURM_ARRAY_TASK_ID:-0}

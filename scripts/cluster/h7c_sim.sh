@@ -12,9 +12,9 @@
 set -euo pipefail
 SET=${1:?setup dir} N=${2:?samples} CASES=${3:?cases} DEPTH=${4:?depth} EVENTS=${5:?events toml}
 shift 5
-SIM=${H7C_SIM:-$SCRATCH/users/$USER/h7c/target_sim/release/pulsar-sim}
-D=$HOME/work/PULSAR/data/raw/h9_large
-Q=$SCRATCH
+SIM=${H7C_SIM:-${SCRATCH:-/tmp/pulsar-scratch}/h7c/target_sim/release/pulsar-sim}
+D=$HOME/work/pulsar/data/raw/h9_large
+Q=${SCRATCH:-/tmp/pulsar-scratch}
 mkdir -p "$SET"
 [[ -s $SET/sim/cohort/truth_splicing_outliers.tsv ]] && exit 0
 free_gb=$((($(getfattr --only-values -n ceph.quota.max_bytes $Q) - $(getfattr --only-values -n ceph.dir.rbytes $Q)) / 1000000000))

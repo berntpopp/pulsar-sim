@@ -6,9 +6,9 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=48G
 #SBATCH --time=4:00:00
-#SBATCH --output=$SCRATCH/simperf/h15/logs/%x.%j.log
+#SBATCH --output=${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15/logs/%x.%j.log
 set -uo pipefail
-source $SCRATCH/simperf/h15/common.sh
+source ${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15/common.sh
 printf 'depth = 200000\nbatches = 2\n' >$R/design4.toml
 export SHA=1
 for t in 1 8; do for tag in base perf; do

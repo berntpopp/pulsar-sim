@@ -10,10 +10,10 @@
 #       model = patched model, random expression | full = patched model + LOO expression table.
 set -euo pipefail
 SRC=$PWD
-IN=${H4B_OUT:-$SCRATCH/users/$USER/h4b_validate}/sr
-O=${H4D_OUT:-$SCRATCH/users/$USER/h4d_sr}
+IN=${H4B_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h4b_validate}/sr
+O=${H4D_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h4d_sr}
 BASE_REV=${BASE_REV:-1d1edb3}
-PY=${PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
+PY=${PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
 T=${SLURM_CPUS_PER_TASK:-8}
 RUNS=(ERR188383 ERR188428 ERR188454 ERR204916)
 SEEDS=(42 43 44)

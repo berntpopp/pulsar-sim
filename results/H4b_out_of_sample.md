@@ -27,7 +27,7 @@ For `sr`, the fit sample `ERR188383` and the three new subsets were all re-align
 
 ```bash
 # build in a private scratch target dir, then run everything (48 min, 30 GB peak RSS, 16 cores)
-S=$SCRATCH/users/$USER/h4b_validate
+S=$SCRATCH/h4b_validate
 sbatch -p short -c 16 --mem 48G -t 4:00:00 --wrap "CARGO_TARGET_DIR=$S/target cargo build --release -q && \
   PULSAR_SIM=$S/target/release/pulsar-sim GIT_SHA=cb2ca0b scripts/cluster/h4_validate.sh"
 python3 -I scripts/cluster/h4b_table.py results/raw > results/raw/H4b_tables.md

@@ -218,7 +218,7 @@ Also found:
 ## Exact commands
 
 ```bash
-B=$SCRATCH/users/$USER/simbench; S=$B/scripts   # copy of scripts/cluster/simbench*
+B=$SCRATCH/simbench; S=$B/scripts   # copy of scripts/cluster/simbench*
 export SB_SCRIPTS=$S
 sbatch -c 16 --mem 64G $S/simbench.sh prep          # PULSAR v0.18 index, RSEM reference
 sbatch -c 16 --mem 64G $S/simbench.sh real          # STAR / minimap2 on the real runs, RSEM fit, learn-profile, error rates

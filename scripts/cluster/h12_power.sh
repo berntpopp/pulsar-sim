@@ -13,8 +13,8 @@
 #   sbatch --chdir=<root> --array=0-41%8 h12_power.sh <scripts/cluster> <pulsar-sim> <pulsar> <template genes.tsv>
 set -euo pipefail
 S=${1:?scripts} SIM=${2:?pulsar-sim} PULSAR=${3:?pulsar} TEMPLATE=${4:?template}
-PY=${H12_PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
-G=$HOME/work/PULSAR/data/raw/h9_large
+PY=${H12_PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
+G=$HOME/work/pulsar/data/raw/h9_large
 NS=(16 32 64 100 200 400 800)
 i=${SLURM_ARRAY_TASK_ID:?array index}
 n=${NS[$((i / 6))]} seed=$((i % 3 + 1)) kind=$([[ $(((i / 3) % 2)) == 0 ]] && echo inj || echo null)

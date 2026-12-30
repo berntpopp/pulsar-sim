@@ -5,6 +5,7 @@
 /results/raw/
 /oracles/install/
 /.superpowers/
+/.claude/
 *.parquet
 *.bam
 *.bai

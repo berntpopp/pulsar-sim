@@ -9,6 +9,6 @@
 #   sbatch --array=1-<n> h14_sim.sh <list> <code_dir>   (sbatch runs a spool copy: pass the code dir)
 set -euo pipefail
 LIST=${1:?list} CODE=${2:?code dir}
-PY=$WORK/miniforge/envs/annotation/bin/python3
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 read -r setup align out < <(sed -n "${SLURM_ARRAY_TASK_ID:?}p" "$LIST")
 "$PY" -I "$CODE/h14_sim.py" "$setup" "$align" "$out" "${SLURM_CPUS_PER_TASK:-8}"

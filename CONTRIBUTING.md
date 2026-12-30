@@ -4,7 +4,7 @@ Thank you for your interest in contributing to `pulsar-sim`.
 
 ## Clean-Room Rule
 
-`pulsar-sim` is a clean-room implementation written strictly from published mathematical specifications and [`docs/RESEARCH.md`](docs/RESEARCH.md). It shares zero code, coordinate helpers, or assumptions with `PULSAR` or any aligner under test. **Do not copy, port, or translate third-party simulator source code** (for example `BEERS2`, `CAMPAREE`, `RSEM`, `ASimulatoR`, `ART`, `splice_sim`, `NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, or `AsaruSim`).
+`pulsar-sim` is a clean-room implementation written strictly from published mathematical specifications and [`docs/RESEARCH.md`](docs/RESEARCH.md). It shares zero code, coordinate helpers, or assumptions with `pulsar` or any aligner under test. **Do not copy, port, or translate third-party simulator source code** (for example `BEERS2`, `CAMPAREE`, `RSEM`, `ASimulatoR`, `ART`, `splice_sim`, `NanoSim`, `PBSIM3`, `Badread`, `SQANTI-SIM`, or `AsaruSim`).
 
 ## Development Setup & Verification
 

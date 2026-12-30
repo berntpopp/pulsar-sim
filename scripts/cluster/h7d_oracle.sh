@@ -1,10 +1,10 @@
 #!/bin/bash
 # Oracle split: two-pass (table fixed from chunk 0) vs v0.18.0 one-pass on the H7b pseudoexon fragments.
-#SBATCH -p short --exclude=hpc-node -c 4 --mem=16G -t 2:00:00 -J tp_oracle -o $SCRATCH/twopass/log/oracle.%j.log
+#SBATCH -p short --exclude=hpc-node -c 4 --mem=16G -t 2:00:00 -J tp_oracle -o ${SCRATCH:-/tmp/pulsar-scratch}/twopass/log/oracle.%j.log
 set -euo pipefail
-export PATH=$WORK/miniforge/envs/freebayes/bin:$PATH
-SCR=$SCRATCH; T=$SCR/twopass; P=$SCR/pxrecall; H=$SCR/h7b
-PY=$WORK/miniforge/envs/annotation/bin/python3
+export PATH=${WORK_ROOT:-$HOME}/miniforge/envs/freebayes/bin:$PATH
+SCR=${SCRATCH:-/tmp/pulsar-scratch}; T=$SCR/twopass; P=$SCR/pxrecall; H=$SCR/h7b
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 O=$T/h7b_tp; mkdir -p $O/cmp; ln -sfn $H/sim $O/sim
 for c in CASE_01 CASE_02 CASE_03 CASE_04; do
   for t in star hisat2; do ln -sf $H/cmp/$c.$t.bam $O/cmp/$c.$t.bam; done; ln -sf $O/align/$c.bam $O/cmp/$c.pulsar.bam

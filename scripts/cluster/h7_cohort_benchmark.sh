@@ -16,15 +16,15 @@ set -euo pipefail
 EVENTS=${1:?usage: h7_cohort_benchmark.sh <events_cases.toml> [samples] [cases] [depth]}
 N=${2:-24} CASES=${3:-4} DEPTH=${4:-10000000}
 T=${SLURM_CPUS_PER_TASK:-32}
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 SIM_REPO=$HOME/work/pulsar-sim-v0.2-maturity
 SIM=$SIM_REPO/target/release/pulsar-sim
 PULSAR=${H7_PULSAR:-$HOME/work/pulsar-v017/target/release/pulsar}
 ANALYSES=${H7_ANALYSES:-$HOME/work/pulsar-analyses}
-PY=$WORK/miniforge/envs/annotation/bin/python3
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 # Bulk data goes to group scratch: ~/work is the shared group work quota (1 TiB, nearly full).
-OUT=${H7_OUT:-$SCRATCH/users/$USER/h7_cohort}
-QUOTA_DIR=${H7_QUOTA_DIR:-$SCRATCH}
+OUT=${H7_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h7_cohort}
+QUOTA_DIR=${H7_QUOTA_DIR:-${SCRATCH:-/tmp/pulsar-scratch}}
 mkdir -p "$OUT/align" "$OUT/scores" "$OUT/analyses"
 quota_free() {
   local max used

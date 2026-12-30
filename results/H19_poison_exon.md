@@ -49,7 +49,7 @@ is clearly visible in PULSAR's FRASER-style counts and gene counts.
 ## Commands
 
 ```bash
-A=$SCRATCH/users/$USER/annot S=$A/src/scripts/cluster/annot_bench.sh
+A=$SCRATCH/annot S=$A/src/scripts/cluster/annot_bench.sh
 sbatch -p short -c 16 --mem 48G $S simB 0; sbatch -p short -c 16 --mem 48G $S simB 1
 sbatch -p short -c 16 --mem 48G $S index pulsar_full
 sbatch -p short -c 16 --mem 64G $S alignB 0; sbatch -p short -c 16 --mem 64G $S alignB 1

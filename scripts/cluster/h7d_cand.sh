@@ -1,11 +1,11 @@
 #!/bin/bash
-#SBATCH -p short --exclude=hpc-node -c 4 --mem=16G -t 3:00:00 -J tp_cand -o $SCRATCH/twopass/log/cand.%j.log
+#SBATCH -p short --exclude=hpc-node -c 4 --mem=16G -t 3:00:00 -J tp_cand -o ${SCRATCH:-/tmp/pulsar-scratch}/twopass/log/cand.%j.log
 # Candidate fraction on one-pass CASE_01 (whole BAM), and whether one-pass misses fixed by two-pass were candidates.
 set -euo pipefail
-export PATH=$WORK/miniforge/envs/freebayes/bin:$PATH
-SCR=$SCRATCH; T=$SCR/twopass; A=$SCR/learnjx/h7bA/align
-FA=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
-PY=$WORK/miniforge/envs/annotation/bin/python3
+export PATH=${WORK_ROOT:-$HOME}/miniforge/envs/freebayes/bin:$PATH
+SCR=${SCRATCH:-/tmp/pulsar-scratch}; T=$SCR/twopass; A=$SCR/learnjx/h7bA/align
+FA=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 W=$T/cand; mkdir -p $W
 # fixed = one-pass miss, two-pass HIT (keys: case, junction, frag)
 awk -F'\t' 'NR==FNR{if(FNR>1&&$6!="HIT")m[$1"\t"$2"\t"$4]=1;next} FNR>1&&$6=="HIT"&&(($1"\t"$2"\t"$4) in m){print $1"\t"$4}' \

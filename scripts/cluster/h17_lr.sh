@@ -9,7 +9,7 @@
 #
 #   sbatch h17_lr.sh <reads.fq.gz> <out_dir>
 set -euo pipefail
-F=$SCRATCH/users/$USER/fusion
+F=${SCRATCH:-/tmp/pulsar-scratch}/fusion
 LIB=$(ls -d "$F"/ref/GRCh38_gencode_v44_CTAT_lib_*/ctat_genome_lib_build_dir)
 mkdir -p "$2"
 apptainer exec -B /data "$F"/bin/ctat_lr_fusion_latest.sif ctat-LR-fusion -T "$1" \

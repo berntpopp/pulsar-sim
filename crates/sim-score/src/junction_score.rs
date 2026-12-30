@@ -1,6 +1,6 @@
 //! `score-junction-counts`: true per-junction split / non-split fragment counts from `truth.bam`
 //! (FRASER semantics: non-split = fragments contiguously covering the donor or acceptor exon-intron
-//! boundary) vs a PULSAR `--out-fraser` table, by annotated / novel / outlier-injected class.
+//! boundary) vs a pulsar `--out-fraser` table, by annotated / novel / outlier-injected class.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Bound::Excluded;
@@ -146,7 +146,7 @@ fn read_calls(path: &Path, sample: &str) -> Result<Calls, SimError> {
         .rows
         .iter()
         .filter(|r| !any_match || cell(r, sid) == sample)
-        // PULSAR >= 0.20 zero-split annotated-intron (retention) rows are not called junctions.
+        // pulsar >= 0.20 zero-split annotated-intron (retention) rows are not called junctions.
         .filter(|r| cell(r, ns).parse::<f64>().is_ok_and(|n| n > 0.0))
     {
         let key = (
@@ -217,7 +217,7 @@ fn class_score<F: Fn(&JunctionKey) -> bool>(
     }
 }
 
-/// Score PULSAR `--out-fraser` junction counts for one simulated sample directory.
+/// Score pulsar `--out-fraser` junction counts for one simulated sample directory.
 pub fn score_junction_counts(
     truth_dir: &Path,
     calls: &Path,
@@ -294,7 +294,7 @@ q3\t0\tc\t196\t60\t5M2D15M\t*\t0\t0\tAAAAAAAAAAAAAAAAAAAA\tIIIIIIIIIIIIIIIIIIII
         for ((c, s, e), (n, u)) in &truth {
             let _ = writeln!(tsv, "SIM001\t{c}\t{s}\t{e}\t+\t{n}\t{u}\t1");
         }
-        // PULSAR >= 0.20 also writes zero-split annotated-intron rows: not called junctions.
+        // pulsar >= 0.20 also writes zero-split annotated-intron rows: not called junctions.
         let _ = writeln!(tsv, "SIM001\tchr1\t1\t2\t+\t0\t5\t1");
         let calls = out.join("fraser.tsv");
         fs::write(&calls, tsv).expect("w");

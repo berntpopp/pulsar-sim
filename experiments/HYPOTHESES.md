@@ -287,7 +287,7 @@ All hypotheses and quantitative acceptance gates below are pre-registered prior 
   4. Anti-overfitting: for every metric (mapping F1, read junction recall, read junction precision, junction-set F1) where PULSAR ranks first on pulsar-sim data, it ranks first on at least half of the other simulators that provide that truth. A metric where PULSAR is first only on pulsar-sim data is a red flag and is investigated.
 - **Verification Command (slurm-hpc):**
   ```bash
-  B=$SCRATCH/users/$USER/simbench; S=$B/scripts   # copy of scripts/cluster/simbench*
+  B=$SCRATCH/simbench; S=$B/scripts   # copy of scripts/cluster/simbench*
   for s in prep real expr; do SB_SCRIPTS=$S sbatch ... $S/simbench.sh $s; done
   SB_SCRIPTS=$S $S/simbench.sh submit <plat> <sim>      # sim -> norm -> align x aligners -> score, realism
   SB_SCRIPTS=$S $S/simbench.sh table

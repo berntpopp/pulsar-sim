@@ -1,14 +1,14 @@
 #!/bin/bash
-#SBATCH -p medium --exclude=hpc-node -c 16 --mem=160G -t 12:00:00 -J tp_score7b -o $SCRATCH/twopass/log/score7b.%j.log
+#SBATCH -p medium --exclude=hpc-node -c 16 --mem=160G -t 12:00:00 -J tp_score7b -o ${SCRATCH:-/tmp/pulsar-scratch}/twopass/log/score7b.%j.log
 # H7b scoring: (A) native PULSAR two-pass over 24 samples, as learnjx/score2.sh did for v0.18.0 one-pass;
 # (B) one BAM-based counter for every arm on CTRL_01 + CASE_01..04 (H10 junction counter + featureCounts).
 set -euo pipefail
-SCR=$SCRATCH; T=$SCR/twopass; H=$SCR/h7b; P=$SCR/pxrecall; L=$SCR/learnjx
+SCR=${SCRATCH:-/tmp/pulsar-scratch}; T=$SCR/twopass; H=$SCR/h7b; P=$SCR/pxrecall; L=$SCR/learnjx
 SIM=$HOME/work/pulsar-sim-v0.2-maturity/target/release/pulsar-sim
 ANALYSES=$T/src_analyses_fix
-PY=$WORK/miniforge/envs/annotation/bin/python3
-D=$HOME/work/PULSAR/data/raw/h9_large; GTF=$D/gencode.v46.gtf; FA=$D/GRCh38.fa
-export PATH=$WORK/miniforge/envs/freebayes/bin:$PATH; FC=$SCR/competitor_bench/env/bin/featureCounts
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
+D=$HOME/work/pulsar/data/raw/h9_large; GTF=$D/gencode.v46.gtf; FA=$D/GRCh38.fa
+export PATH=${WORK_ROOT:-$HOME}/miniforge/envs/freebayes/bin:$PATH; FC=$SCR/competitor_bench/env/bin/featureCounts
 [[ -d $ANALYSES ]] || cp -r $SCR/pulsar-analyses-fix $ANALYSES
 export SIM H T L PY GTF FA FC
 # (A)

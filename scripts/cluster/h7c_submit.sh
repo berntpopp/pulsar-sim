@@ -7,7 +7,7 @@
 # Re-score with another PULSAR build on the same reads: H7C_NO_SIM=1 H7C_NO_CMP=1 with a new H7C_TAG.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-R=${H7C_ROOT:-$SCRATCH/users/$USER/h7c}
+R=${H7C_ROOT:-${SCRATCH:-/tmp/pulsar-scratch}/h7c}
 : "${H7C_PULSAR:?set H7C_PULSAR}" "${H7C_TAG:?set H7C_TAG}"
 export H7C_PULSAR H7C_TAG H7C_SCRIPTS=$HERE
 SB=(sbatch --parsable --exclude=hpc-node --chdir="$R/logs")

@@ -9,9 +9,9 @@
 #
 #   sbatch h17_insert.sh <R1.fq.gz> <R2.fq.gz> <out_dir>
 set -euo pipefail
-F=$SCRATCH/users/$USER/fusion
+F=${SCRATCH:-/tmp/pulsar-scratch}/fusion
 E=$F/env_arriba
-IDX=$SCRATCH/users/$USER/competitor_bench/index/star
+IDX=${SCRATCH:-/tmp/pulsar-scratch}/competitor_bench/index/star
 mkdir -p "$3" && cd "$3"
 "$E/bin/STAR" --runThreadN 16 --genomeDir "$IDX" --readFilesCommand zcat --readFilesIn "$1" "$2" \
   --readMapNumber 2000000 --outSAMtype BAM Unsorted --outFileNamePrefix sub.

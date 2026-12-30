@@ -8,10 +8,10 @@
 #   VARIANTS="base=<sha> c2=<sha> ..." sbatch ... scripts/cluster/h4c_loo.sh   # base is never patched
 set -euo pipefail
 SRC=${H4C_SRC:-$PWD}
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 S=$SCR/h4b_validate FIT=$SCR/fit_platforms L=${H4C_OUT:-$SCR/h4c} RAW=${H4C_RAW:-$SCR/h4c/raw}
-TOOLS=$HOME/work/pulsar_bin REF=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa GTF=$S/sim/ref.gtf
-PY=${PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
+TOOLS=$HOME/work/pulsar_bin REF=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa GTF=$S/sim/ref.gtf
+PY=${PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
 T=${SLURM_CPUS_PER_TASK:-16}
 mkdir -p "$L/fits" "$RAW" && export PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=$L/target
 

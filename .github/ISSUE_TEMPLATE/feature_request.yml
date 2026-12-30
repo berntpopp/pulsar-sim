@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a new simulation event, platform model, or scoring metric for pulsar-sim
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What benchmarking or biological simulation need does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the CLI flag, TOML schema, or scoring metric you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References or empirical basis
+      description: Published model or public dataset if applicable.

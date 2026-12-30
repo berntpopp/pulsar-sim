@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # same-node timing: baseline pulsar-sim (97bb1f9) vs gap-fixed build, with and without the new background models
 set -eu
-B=$SCRATCH/users/$USER/simbench
+B=${SCRATCH:-/tmp/pulsar-scratch}/simbench
 export PATH=$HOME/.cargo/bin:$PATH
 (cd $B/src/pulsar-sim-fix && CARGO_TARGET_DIR=$B/target_sim cargo build --release -q) && cp $B/target_sim/release/pulsar-sim $B/bin/pulsar-sim-g6
-FA=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa GTF=$SCRATCH/users/$USER/competitor_bench/index/gencode.fa_contigs.gtf
+FA=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa GTF=${SCRATCH:-/tmp/pulsar-scratch}/competitor_bench/index/gencode.fa_contigs.gtf
 T=$B/test/bench; mkdir -p $T; cd $T
 hostname; lscpu | grep "Model name"
 run() { # tag bin mode extra...

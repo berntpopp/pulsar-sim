@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a bug, CIGAR invariant failure, or unexpected score in pulsar-sim
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach identifiable patient data. For security vulnerabilities, use a private [Security Advisory](https://github.com/berntpopp/pulsar-sim/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: pulsar-sim version
+      description: Output of `pulsar-sim --version` (or git commit SHA).
+      placeholder: "pulsar-sim 0.2.9"
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command, seed, and config
+      description: Exact command line, `--seed`, and TOML config/preset needed to reproduce.
+      render: bash
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual vs expected behavior
+      description: What happened (including error messages) and what you expected.
+    validations:
+      required: true

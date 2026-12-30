@@ -4,8 +4,8 @@
 #
 #   scripts/cluster_run.sh --time 1:00:00 -- bash -c 'cargo build --release && scripts/cluster/h4_fit_platforms.sh'
 set -euo pipefail
-D=${FIT_OUT:-$SCRATCH/users/$USER/fit_platforms}
-REFDIR=$HOME/work/PULSAR/data/raw/h9_large
+D=${FIT_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/fit_platforms}
+REFDIR=$HOME/work/pulsar/data/raw/h9_large
 BIN=$PWD/target/release/pulsar-sim
 SAM=$HOME/work/pulsar_bin/samtools
 SEED=42

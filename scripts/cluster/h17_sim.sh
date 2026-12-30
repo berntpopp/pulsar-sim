@@ -11,9 +11,9 @@
 set -euo pipefail
 OUT=${1:?out} MODE=${2:?mode} READS=${3:?reads} EVENTS=${4:?events}
 shift 4
-F=$SCRATCH/users/$USER/fusion
+F=${SCRATCH:-/tmp/pulsar-scratch}/fusion
 SIM=${H17_SIM:-$F/src/target/release/pulsar-sim}
-D=$SCRATCH/users/$USER/pulsar_h9/data/raw/h9_large
+D=${SCRATCH:-/tmp/pulsar-scratch}/pulsar_h9/data/raw/h9_large
 mkdir -p "$OUT"
 /usr/bin/time -v "$SIM" simulate --mode "$MODE" --reads "$READS" --events "$EVENTS" "$@" \
   --fasta "$D/GRCh38.fa" --gtf "$D/gencode.v46.gtf" --vcf "$D/HG002_GRCh38_v4.2.1_phased.vcf.gz" \

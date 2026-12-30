@@ -1,14 +1,14 @@
 #!/bin/bash
-#SBATCH -p medium --exclude=hpc-node -c 16 --mem=64G -t 6:00:00 -J tp_align -o $SCRATCH/twopass/log/align.%x.%a.%j.log
+#SBATCH -p medium --exclude=hpc-node -c 16 --mem=64G -t 6:00:00 -J tp_align -o ${SCRATCH:-/tmp/pulsar-scratch}/twopass/log/align.%x.%a.%j.log
 # Align H7b sample (array index -> samples.tsv row 0-based) with the two-pass build.
 #   sbatch -a <idx> align.sh <arm: tp|op> <outdir>
 set -euo pipefail
-export PATH=$WORK/miniforge/envs/freebayes/bin:$PATH
+export PATH=${WORK_ROOT:-$HOME}/miniforge/envs/freebayes/bin:$PATH
 ARM=$1 OUT=$2
-T=$SCRATCH/twopass
-H=$SCRATCH/h7b
-D=$HOME/work/PULSAR/data/raw/h9_large
-PIDX=$SCRATCH/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
+T=${SCRATCH:-/tmp/pulsar-scratch}/twopass
+H=${SCRATCH:-/tmp/pulsar-scratch}/h7b
+D=$HOME/work/pulsar/data/raw/h9_large
+PIDX=${SCRATCH:-/tmp/pulsar-scratch}/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
 s=$(tail -n +2 $H/sim/cohort/samples.tsv | cut -f1 | sed -n "$((SLURM_ARRAY_TASK_ID+1))p")
 mkdir -p $OUT; a=$OUT/$s
 flag=(); [[ $ARM == tp ]] && flag=(--two-pass)

@@ -10,9 +10,9 @@
 # Every aligner gets the same FASTA/GTF, 16 threads, its documented recommended RNA-seq mode, and runs
 # under /usr/bin/time -v. Bulk data lives in group scratch ($B); ~/work is a near-full shared quota.
 set -euo pipefail
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 B=${H10_OUT:-$SCR/competitor_bench}
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 FA=$D/GRCh38.fa GTF=$D/gencode.v46.gtf VCF=$D/HG002_GRCh38_v4.2.1_phased.vcf.gz
 H7=$SCR/h7_cohort/sim
 ENV=$B/env SIM=$B/bin/pulsar-sim
@@ -55,7 +55,7 @@ dataset() {
 stage_setup() {
   if [[ ! -x $ENV/bin/STAR ]]; then
     log "conda env"
-    CONDA_PKGS_DIRS=$B/pkgs $WORK/miniforge/bin/mamba create -y \
+    CONDA_PKGS_DIRS=$B/pkgs ${WORK_ROOT:-$HOME}/miniforge/bin/mamba create -y \
       -p "$ENV" -c conda-forge -c bioconda star=2.7.11b hisat2=2.2.1 subread=2.1.1 salmon=1.10.3 \
       minimap2=2.31 samtools=1.23 gffread=0.12.9
   fi

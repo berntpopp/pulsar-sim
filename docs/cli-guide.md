@@ -153,7 +153,7 @@ theta = 5000.0                                    # Dirichlet-process concentrat
 
 Baseline gene TPM follows `LogNormal(ln 10, 1.5)` or `--expression-tsv` (salmon `quant.sf`, RSEM, or `id<TAB>TPM`). Short-read fragments allocate proportionally to `TPM × effective_length`; long-read molecules proportionally to `TPM`.
 
-> **Shared-genotype default & cohort size:** Without `genotype_vcf`, every sample in a cohort shares one diploid genotype (apart from proband-private `[[sample_event]]` causal variants). Even with `genotype_vcf`, non-eQTL ASE priors and RNA editing sites remain shared. PULSAR's `splice-screen` and `outrider` require at least `25` samples by default (`--samples 25`). See [`known-limits.md`](known-limits.md) for all cohort limits and realism gaps.
+> **Shared-genotype default & cohort size:** Without `genotype_vcf`, every sample in a cohort shares one diploid genotype (apart from proband-private `[[sample_event]]` causal variants). Even with `genotype_vcf`, non-eQTL ASE priors and RNA editing sites remain shared. `pulsar`'s `splice-screen` and `outrider` require at least `25` samples by default (`--samples 25`). See [`known-limits.md`](known-limits.md) for all cohort limits and realism gaps.
 
 ```bash
 pulsar-sim cohort --samples 25 --cases 12 --design cohort.toml --out-dir out/cohort \
@@ -262,4 +262,4 @@ For scope limits (shared-genotype default, count attribution, `aligner.gtf`, and
 
 Standard simulation runs use either the built-in synthetic genome or your own `--fasta`, `--gtf`, and `--vcf` files and require no external dataset download. Public datasets used for platform fitting and validation (`Geuvadis`, `SG-NEx`, `ONT Open Data`, `PacBio Kinnex`, `GTEx v8`, `1000 Genomes`, `Seraseq v4`) are pinned with URLs, SHA-256 checksums, and licenses in [`data_manifest.toml`](../data_manifest.toml) and kept out of git (`data/` is gitignored).
 
-There is no single bulk download script; each benchmark script in `scripts/cluster/` streams only the subsets it needs (for example `scripts/cluster/fit_platforms.sh` streams 200k-read subsets of ONT RNA004 and PacBio Kinnex runs, `scripts/cluster/h4_validate.sh` fetches held-out realism runs, and `scripts/cluster/h14_fetch_1kgp.sh` fetches the 1000 Genomes panel). Submit cluster jobs with [`scripts/cluster_run.sh`](../scripts/cluster_run.sh).
+There is no single bulk download script; each benchmark script in `scripts/cluster/` streams only the subsets it needs (for example `scripts/cluster/fit_platforms.sh` streams 200k-read subsets of ONT RNA004 and PacBio Kinnex runs, `scripts/cluster/h4_validate.sh` fetches held-out realism runs, and `scripts/cluster/h14_fetch_1kgp.sh` fetches the 1000 Genomes panel).

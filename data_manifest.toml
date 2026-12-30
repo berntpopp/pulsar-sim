@@ -138,7 +138,7 @@ license = "CC0 / Public Archive (ENA ERP001942 Geuvadis) / MIT (nf-core/test-dat
 citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531); nf-core/test-datasets rnasplice"
 
 # H12 expression-model fit (`scripts/fit_expression.py`, `scripts/cluster/h12_validate.sh`); bulk files
-# live on slurm-hpc only (`$SCR/deprec/data`). GTEx Portal open-access tier (gene read counts and public
+# live on HPC cluster only (`$SCR/deprec/data`). GTEx Portal open-access tier (gene read counts and public
 # annotations; no access restriction for these files).
 
 [[datasets]]
@@ -388,7 +388,7 @@ license = "EMBL-EBI BioStudies / ArrayExpress public metadata"
 citation = "Lappalainen et al., Nature 2013 (doi:10.1038/nature12531)"
 
 # H16 (scripts/cluster/h16_prep.py): GTEx v8 single-tissue cis-QTLs; only the Cells - EBV-transformed lymphocytes
-# eGenes (log2_aFC, Mohammadi et al. 2017) and sGenes tables are extracted (bulk on slurm-hpc `$SCR/geno/data`).
+# eGenes (log2_aFC, Mohammadi et al. 2017) and sGenes tables are extracted (bulk on HPC cluster `$SCR/geno/data`).
 # Genotypes: the 1000G 30x panel above (chr1-22), subset to the 80 H16 individuals. Real reads: Geuvadis ERP001942
 # (first 6M pairs per run, streamed, not kept).
 
@@ -413,12 +413,12 @@ citation = "GTEx Consortium, Science 2020 (doi:10.1126/science.aaz1776)"
 # H20 library prep (results/H20_library_prep.md): no new download. Reuses 8 of the H16 PULSAR alignments of the
 # Geuvadis ERP001942 runs above (first 6M pairs; train HG00285/ERR188083, HG00380/ERR188314, HG00180/ERR188146,
 # NA12399/ERR188350; held-out NA20758/ERR188276, HG00315/ERR188023, HG00123/ERR188035, NA19117/ERR188365),
-# copied to slurm-hpc $SCR/libprep/real.
+# copied to HPC cluster $SCR/libprep/real.
 # H21 (scripts/cluster/h21_prep.py): reuses gtex_v8_eqtl_single_tissue (LCL eGenes: slope, slope_se,
 # pval_nominal_threshold for eqtl_winners_curse) and Geuvadis ERP001942 (first 6M pairs of 80 further runs, streamed,
 # not kept); presets/technical_geuvadis_lcl.tsv is derived from those 80 runs.
 
-# H17 gene fusions (results/H17_fusions.md); files on slurm-hpc under $SCR/fusion/dl.
+# H17 gene fusions (results/H17_fusions.md); files on HPC cluster under $SCR/fusion/dl.
 
 [[datasets]]
 id = "seraseq_fusion_rna_mix_v4_technical_spreadsheet"

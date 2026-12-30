@@ -11,8 +11,8 @@
 #   sbatch --chdir=<root> h12_bench.sh <scripts/cluster dir> <pulsar-sim bin> <pulsar bin> <template genes.tsv> [<baseline pulsar bin>]
 set -euo pipefail
 S=${1:?scripts} SIM=${2:?pulsar-sim} PULSAR=${3:?pulsar} TEMPLATE=${4:?genes.tsv template} BASE=${5:-}
-PY=${H12_PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
-G=$HOME/work/PULSAR/data/raw/h9_large
+PY=${H12_PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
+G=$HOME/work/pulsar/data/raw/h9_large
 sim() { # name samples outlier_freq
   [[ -s bench/$1/cohort/truth_counts.tsv ]] && return
   mkdir -p "bench/$1"

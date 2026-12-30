@@ -6,9 +6,9 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=24G
 #SBATCH --time=1:00:00
-#SBATCH --output=$SCRATCH/simperf/h15/logs/%x.%j.log
+#SBATCH --output=${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15/logs/%x.%j.log
 set -euo pipefail
-R=$SCRATCH/simperf/h15
+R=${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15
 export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=16
 for tag in base perf; do
   (cd $R/src/$tag && CARGO_TARGET_DIR=$R/target_$tag cargo build --release --locked -q -p sim-cli)

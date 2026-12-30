@@ -1,6 +1,6 @@
-R=$SCRATCH/simperf/h15
+R=${SCRATCH:-/tmp/pulsar-scratch}/simperf/h15
 # H15 (results/H15_performance.md): staged on slurm-hpc as $SCR/simperf/h15/{common.sh,build.sbatch,gate_wg.sbatch,time.sbatch,events_wg.toml} (= h15_*.sh / h15_events_wg.toml here).
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 REF="--fasta $D/GRCh38.fa --gtf $D/gencode.v46.gtf --vcf $D/HG002_GRCh38_v4.2.1_phased.vcf.gz"
 echo "host $(hostname) $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2) nproc $(nproc)"
 # run <tag> <label> <threads> <args...>: time -v one run into $R/runs/<label>, keep sha256 list when SHA=1

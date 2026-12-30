@@ -9,8 +9,8 @@
 #
 #   sbatch h17_pulsar_lr.sh <reads.fq.gz> <preset> <out.bedpe>
 set -euo pipefail
-F=$SCRATCH/users/$USER/fusion
-D=$SCRATCH/users/$USER/pulsar_h9/data/raw/h9_large
-PIDX=$SCRATCH/users/$USER/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
+F=${SCRATCH:-/tmp/pulsar-scratch}/fusion
+D=${SCRATCH:-/tmp/pulsar-scratch}/pulsar_h9/data/raw/h9_large
+PIDX=${SCRATCH:-/tmp/pulsar-scratch}/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
 /usr/bin/time -v "$F/pulsar/target/release/examples/h17_pulsar_lr" "$D/GRCh38.fa" "$D/gencode.v46.gtf" \
   "$PIDX" "$1" "$2" "$3"

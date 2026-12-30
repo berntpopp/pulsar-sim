@@ -3,7 +3,7 @@
 - **Code:** base = `v0.2-maturity` `177381a`; perf = `perf/sim-hotspots` `bf8521e` (perf commits `54a548f`, `d5fd969`, `4aba51b`, `0cedd48`, merge of `177381a` in `685e06c`, check-green fixes in `bf8521e`). Both built `cargo build --release --locked -p sim-cli` (default release profile) on slurm-hpc.
 - **What changed (perf):** streaming FASTA/GTF/VCF parsing with per-line parallel parse and parallel BGZF inflate; input SHA-256 hashed in background threads; FASTQ/BAM encoding on a writer thread overlapped with molecule generation; reference copy written concurrently with read streaming; truth tables written in parallel; short reads build only the fragment window of the haplotype trace (`LazyTrace`); CIGAR intron/deletion gaps pushed as runs.
 - **Seed:** 42 for all whole-genome runs, 7 for the local synthetic gate.
-- **Inputs (slurm-hpc):** GRCh38 no-alt analysis set (`GRCh38.fa`), GENCODE v46 GTF (plain, 1.6 GB), GIAB HG002 v4.2.1 phased VCF (`.vcf.gz`) from `~/work/PULSAR/data/raw/h9_large` (read only). Outputs under `$SCR/simperf/h15` (`SCR=$SCRATCH`), deleted after hashing.
+- **Inputs (slurm-hpc):** GRCh38 no-alt analysis set (`GRCh38.fa`), GENCODE v46 GTF (plain, 1.6 GB), GIAB HG002 v4.2.1 phased VCF (`.vcf.gz`) from `~/work/pulsar/data/raw/h9_large` (read only). Outputs under `$SCR/simperf/h15` (`SCR=$SCRATCH`), deleted after hashing.
 
 ## Gates (set 2026-11-14 after the implementing agent's exploratory profiling, before the runs below)
 

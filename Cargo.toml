@@ -13,6 +13,10 @@ edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
 repository = "https://github.com/berntpopp/pulsar-sim"
+homepage = "https://github.com/berntpopp/pulsar-sim"
+readme = "README.md"
+keywords = ["rna-seq", "bioinformatics", "simulator", "benchmarking", "splicing"]
+categories = ["science::bioinformatics"]
 publish = false
 
 [workspace.dependencies]

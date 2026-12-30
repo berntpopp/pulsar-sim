@@ -8,65 +8,171 @@
   <a href="docs/known-limits.md"><img src="https://img.shields.io/badge/use-research%20only-lightgrey" alt="Research use only"></a>
 </p>
 
-`pulsar-sim` simulates diploid RNA-seq reads with known splicing, fusion, editing, and expression changes, then scores any aligner or caller against that truth. It supports short reads (Illumina PE/SE) and long reads (ONT direct RNA/cDNA, PacBio HiFi), and is developed as an independent companion to [PULSAR](https://github.com/berntpopp/pulsar).
+`pulsar-sim` simulates diploid RNA-seq reads with known splicing, fusion, RNA-editing, and expression changes, then scores aligners and callers against that truth. It covers Illumina short reads, Oxford Nanopore (ONT) direct RNA and cDNA, and PacBio HiFi.
+
+## Why use it?
+
+Real RNA-seq data rarely comes with a complete answer key. `pulsar-sim` records where each read came from and which events it carries, so you can measure what a tool finds, misses, or invents.
+
+- **Truth in genome coordinates:** a spliced `truth.bam`, a phased VCF, and tables for junctions, events, editing, and allele-specific expression.
+- **One truth across platforms:** simulate all four read types from the same diploid reference.
+- **Cohorts:** generate cases and controls with known expression and splicing outliers.
+- **Reproducible:** the same seed gives the same reads and truth at any thread count.
+
+`pulsar-sim` is a companion to the [pulsar](https://github.com/berntpopp/pulsar) aligner. It shares no code with pulsar and scores other tools in the same way.
 
 ## Install
 
-Build from source with Rust `1.99.1` ([`rust-toolchain.toml`](rust-toolchain.toml)):
+Build from source with Rust `1.99.1` (pinned in [`rust-toolchain.toml`](rust-toolchain.toml)):
 
 ```bash
+git clone https://github.com/berntpopp/pulsar-sim.git
+cd pulsar-sim
 cargo build --release -p sim-cli
-# Binary: target/release/pulsar-sim
+export PATH="$PWD/target/release:$PATH"
 ```
 
 ## Quick start
 
+These commands use a small built-in synthetic genome, so you do not need to download any data.
+
+**1. Simulate reads**
+
 ```bash
-# 1. Simulate diploid reads from a config or built-in --scenario (or all 4 platforms via `matched`)
-pulsar-sim simulate --config sim.toml --out-dir out/demo
-# Shipped preset config & matched multi-platform run:
-#   pulsar-sim simulate --config presets/smn1_smn2.toml --out-dir out/smn
-#   pulsar-sim matched --reads 2000 --out-dir out/matched --threads 8
-
-# 2. Simulate a 25-sample GTEx-calibrated case/control cohort (matches PULSAR's N >= 25 default; shardable via --shard K/N and --merge)
-pulsar-sim cohort --samples 25 --cases 12 --out-dir out/cohort --threads 8
-
-# 3. Sanity check: score the truth against itself. Replace --sam with your aligner's output.
-pulsar-sim score --truth-dir out/demo --sam out/demo/truth.sam --out out/demo/score.json
-# Cohort & fusion scoring:
-#   pulsar-sim score-outliers --truth out/cohort/cohort/truth_splicing_outliers.tsv --calls splice_outliers.tsv --format pulsar-fraser
-#   pulsar-sim score-fusions  --truth out/demo/truth_fusions.tsv --calls fusions.tsv
+pulsar-sim simulate --mode sr --reads 10000 --out-dir out/demo --threads 8
 ```
 
-## Capabilities & Verified Highlights
+`out/demo` contains the reads (`R1.fq`, `R2.fq`), the reference (`reference.fa`, `transcripts.gtf`), and the truth files.
 
-| Subcommand | Role & Outputs |
+**2. Check the scorer**
+
+Score the truth against itself:
+
+```bash
+pulsar-sim score --truth-dir out/demo --sam out/demo/truth.sam --out out/demo/score.json
+```
+
+**3. Score your aligner**
+
+Align the reads to `out/demo/reference.fa`, then pass your SAM or BAM file:
+
+```bash
+pulsar-sim score --truth-dir out/demo --sam aligned.bam --out score.json
+```
+
+Add `--vcf calls.vcf` to score variant calls as well.
+
+### More examples
+
+```bash
+# Use a config file, a shipped preset, or a built-in scenario
+pulsar-sim simulate --config sim.toml --out-dir out/config
+pulsar-sim simulate --config presets/smn1_smn2.toml --out-dir out/smn
+pulsar-sim simulate --scenario long-microexon-indel --out-dir out/microexon
+
+# Simulate all four platforms from the same diploid reference
+pulsar-sim matched --reads 2000 --out-dir out/matched --threads 8
+
+# Simulate a small cohort: 25 samples, 12 of them cases
+pulsar-sim cohort --design presets/cohort_25.toml --samples 25 --cases 12 \
+  --out-dir out/cohort --threads 8
+
+# Score splicing-outlier calls
+pulsar-sim score-outliers --truth out/cohort/cohort/truth_splicing_outliers.tsv \
+  --calls splice_outliers.tsv --format pulsar-fraser
+
+# Score fusion calls (the simulation must include a fusion event)
+pulsar-sim score-fusions --truth out/fusion/truth_fusions.tsv --calls fusions.tsv
+```
+
+Without `--design`, a cohort uses expression settings fitted to GTEx and about 1 million molecules per sample. Split large cohorts across machines with `--shard K/N`, then combine them with `--merge`.
+
+To simulate from your own reference, use `--fasta`, `--gtf`, and optionally `--vcf`. See the [CLI guide](docs/cli-guide.md).
+
+## What it can do
+
+| Command | Purpose |
 |---|---|
-| `simulate` / `matched` | Streaming `sr`, `ont-cdna`, `ont-drna` (RNA004/002), and `hifi` reads, BGZF `truth.bam`, optional `truth.sam`, `truth_*.tsv`, `truth_variants.vcf`, `truth.prov.json`, and optional `aligner.gtf` |
-| `cohort` | Multi-sample GTEx-fitted NB expression, latent confounders, proband-private `[[sample_event]]`, shared or per-sample `genotype_vcf` + cis-QTLs, technical covariates, and `--shard`/`--merge` |
-| `score` | Streaming alignment, base-CIGAR, `0 bp`/`±10 bp` junction, SNV/indel, editing FPR, MEC phasing, ASE/ASJ, and stratified (`dp8`, `near_sj`, `homopolymer_flank`) `ScoreReport` |
-| `score-outliers`, `score-counts`, `score-junction-counts`, `score-fusions` | Cohort outlier AUPRC/precision/recall (`pulsar-fraser`, `outrider`, `generic`), gene/junction count correlation, and fusion breakpoint recall (Arriba, STAR-Fusion, CTAT-LR-Fusion, native PULSAR, BEDPE) |
-| `realism`, `learn-profile`, `export-fixtures` | Real-data BAM/FASTQ distribution checks, empirical error-profile learning, and deterministic scenario fixture export |
+| `simulate` | Simulate one sample as `sr`, `ont-cdna`, `ont-drna` (RNA004 or RNA002), or `hifi` reads |
+| `matched` | Simulate all four platforms from the same diploid reference |
+| `cohort` | Simulate many samples with outliers, private events, confounders, and optional per-sample genotypes |
+| `score` | Score mapping, CIGARs, junctions, variants, editing, phasing, and allele-specific expression and splicing |
+| `score-outliers` | Score expression or splicing outliers (`pulsar-fraser`, `outrider`, or `generic` tables) |
+| `score-counts`, `score-junction-counts` | Compare gene or junction counts with the truth |
+| `score-fusions` | Score fusion calls from Arriba, STAR-Fusion, CTAT-LR-Fusion, pulsar, or BEDPE files |
+| `realism` | Compare simulated reads with a real BAM or FASTQ file |
+| `learn-profile` | Learn an error profile from a SAM or BAM file |
+| `export-fixtures` | Export small, reproducible test cases |
 
-- **Streaming scoring:** `pulsar-sim score` streams candidate SAM and BAM files directly, scoring 10 million read pairs in 1m03s using 1.57 GiB of RAM. It emits stratified variant buckets (`dp8`, `near_sj`, `homopolymer_flank`), and `score-outliers` / `score-fusions` accept native PULSAR column names directly.
-- **Whole-genome scale & disease-gene scenarios:** Simulates 10 million GRCh38 `2×150` PE pairs in `3.91 min` (`5.81 GiB` peak RSS, 16 threads; [`results/H15_performance.md`](results/H15_performance.md)); ships 11 built-in `--scenario` presets, 6 preset files in `presets/` (5 TOML configs/events including [`presets/smn1_smn2.toml`](presets/smn1_smn2.toml), plus a Geuvadis technical-covariate TSV), 12 `[[event]]` classes (fusions, poison exons, deep-intronic pseudoexons, PTC/NMD, sQTL, DoG/chimeras), and shared cohort VCFs.
-- **Determinism & safety:** Byte-identical outputs across `--threads` (seeded `ChaCha8Rng`), mandatory per-read CIGAR/sequence/`NM:i` self-verification before emission, and workspace-wide `unsafe_code = "deny"`.
+- **12 event types**, including exon skipping, intron retention, pseudoexons, poison exons, nonsense-mediated decay, read-through, and fusions.
+- **11 built-in scenarios** for difficult cases such as micro-exons, indels near junctions, and *SMN1*/*SMN2*.
+- **8 preset files** in [`presets/`](presets/) for disease genes, cohorts, and library preparation.
+- **Variant scores by context:** read depth of at least 8 (`dp8`), near splice junctions (`near_sj`), and next to homopolymers (`homopolymer_flank`).
+- **Checked output:** each read's CIGAR, sequence, and `NM` tag are checked against the reference before writing. The workspace denies `unsafe` Rust.
 
-Full CLI reference, scoring schemas, known limits, and benchmark ledgers: [`docs/cli-guide.md`](docs/cli-guide.md) · [`docs/scoring-and-scenarios.md`](docs/scoring-and-scenarios.md) · [`docs/known-limits.md`](docs/known-limits.md) · [`docs/RESEARCH.md`](docs/RESEARCH.md).
+Only `truth.config.toml` and `truth.prov.json` differ between thread counts, because they record the run settings.
+
+## Performance
+
+| Task | Time | Peak memory | Source |
+|---|---|---|---|
+| Simulate 10 million GRCh38 read pairs (2×150 bp, 16 threads) | 3.91 min | 5.81 GiB | [Performance report](results/H15_performance.md) |
+| Score 10 million read pairs | 1 min 3 s | 1.57 GiB | Informal measurement; no committed report yet |
+
+Loading GRCh38 and GENCODE v46 takes about 46 s of each run. In our [cross-simulator benchmark](results/H13_cross_simulator.md), which predates the current performance work, ART and RSEM simulated 2 million read pairs faster than `pulsar-sim` (42 s vs 74 s). PBSIM3 was faster for ONT reads.
+
+## Realism
+
+We compared simulated reads with real sequencing runs. Each cell counts the metrics that were close to the real run, meaning within a fixed tolerance or the difference between two real runs, whichever was larger. Numbers in parentheses use only the difference between real runs.
+
+| Real run | Metrics | pulsar-sim | Best other simulator |
+|---|---|---|---|
+| Illumina, Geuvadis | 11 | **9** (4) | RSEM 7 (4) |
+| ONT cDNA, HepG2 | 10 | **6** (3) | NanoSim 5 (**4**) |
+| ONT RNA004, HEK293T | 10 | 7 (4) | NanoSim 7 (**5**) |
+| ONT RNA004, UHRR\* | 10 | **6** (1) | NanoSim 4 (1) |
+| PacBio HiFi, UHRR | 10 | **8** (**6**) | IsoSeqSim 4 (3) |
+
+\* Some `pulsar-sim` defaults were fitted using this run, so it is not an independent test.
+
+These results come from one seed. See the [follow-up report](results/H13b_simulator_gaps.md) for all metrics.
+
+## Known limits
+
+- **Shared genotypes:** cohort samples share one genotype unless you provide `genotype_vcf`.
+- **Cohort realism:** simulated cohorts do not fully match real variation in expressed variants, technical quality, or junction outliers.
+- **PCR duplicates:** real libraries contain more large duplicate groups than the simulator produces.
+- **Intronic reads:** these are under-represented by default in ONT direct RNA and PacBio HiFi data.
+- **Learned long-read profiles:** `learn-profile` can mistake germline variants for sequencing errors. Use the built-in models for long reads.
+- **Not modelled as events:** alternative polyadenylation and alternative transcription start sites.
+
+See [Known limits](docs/known-limits.md) for measurements and details.
 
 ## Documentation
 
-Start at the **[Documentation Hub (`docs/README.md`)](docs/README.md)**:
+Start with the [documentation index](docs/README.md), or go directly to:
 
-- **[CLI & Simulation Guide](docs/cli-guide.md)** — platforms, `v0.2` defaults, `[[event]]` specs, `aligner.gtf`, `[libprep]`, cohorts, sharding, genotypes, technical covariates, and dataset setup
-- **[Scoring, Scenarios & Benchmarks](docs/scoring-and-scenarios.md)** — `score` / `score-*` metrics, stratified `ScoreReport`, 11 built-in `--scenario` presets, 6 shipped `presets/` files, and `H4`–`H22` validation ledger
-- **[Known Limits](docs/known-limits.md)** — cohort genotype scope, missed realism targets (`H16`, `H21`, `H22`), platform caveats, and config defaults
-- **[Research Synthesis (`docs/RESEARCH.md`)](docs/RESEARCH.md)** — clean-room literature review and cross-simulator capability matrix
-- **[Pre-Registered Hypotheses (`experiments/HYPOTHESES.md`)](experiments/HYPOTHESES.md)** — falsifiable realism, cohort, and scaling gates
+- [CLI and simulation guide](docs/cli-guide.md)
+- [Scoring, scenarios, and benchmarks](docs/scoring-and-scenarios.md)
+- [Known limits](docs/known-limits.md)
+- [Literature review and simulator comparison](docs/RESEARCH.md)
+- [Validation plans and pass criteria](experiments/HYPOTHESES.md)
+- [Changelog](CHANGELOG.md)
 
-## Community, Citation & License
+## Disclaimer
 
-- **Contributing:** Read [`CONTRIBUTING.md`](CONTRIBUTING.md) (clean-room rule, quality gates, and safety budgets) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
-- **Security:** Report vulnerabilities privately via [`SECURITY.md`](SECURITY.md).
-- **Citation:** See [`CITATION.cff`](CITATION.cff) (CFF v1.2.0).
-- **License:** Licensed under the **[MIT License](LICENSE)**. External datasets fetched into `data/` remain governed by their upstream licenses in [`data_manifest.toml`](data_manifest.toml).
+`pulsar-sim` is research software for benchmarking and method evaluation. It is not validated or certified for clinical diagnostic use.
+
+## Citation
+
+If you use `pulsar-sim` in your research, cite the version you used:
+
+> Popp B. pulsar-sim: deterministic diploid RNA-seq read simulator and ground-truth scoring suite. Version 0.2.9. 2026. https://github.com/berntpopp/pulsar-sim
+
+Machine-readable metadata is in [`CITATION.cff`](CITATION.cff).
+
+## Contributing and license
+
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) and the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) before contributing. Report vulnerabilities privately as described in [`SECURITY.md`](SECURITY.md).
+
+`pulsar-sim` is available under the [MIT License](LICENSE). External datasets keep their own licenses, listed in [`data_manifest.toml`](data_manifest.toml).

@@ -60,7 +60,7 @@ Truth junctions with reads: 172,205 annotated, 706 NIC + 4,771 NNC from hidden i
 ## Commands
 
 ```bash
-A=$SCRATCH/users/$USER/annot S=$A/src/scripts/cluster/annot_bench.sh
+A=$SCRATCH/annot S=$A/src/scripts/cluster/annot_bench.sh
 sbatch -p short -c 16 --mem 48G $S simA; sbatch -p short -c 4 --mem 24G $S normA
 for a in pulsar star hisat2; do sbatch -p medium -c 16 --mem 64G $S index $a; done
 for a in pulsar star hisat2; do sbatch -p short -c 16 --mem 64G $S align $a; sbatch -p short -c 2 --mem 16G $S score $a; done

@@ -18,12 +18,12 @@
 #   sbatch --array=1-80 -c 16 --mem 48G -t 4:00:00 h21_run.sh align B|C
 #   sbatch -c 16 --mem 64G -t 4:00:00 h21_run.sh eval
 set -euo pipefail
-U=$SCRATCH/users/$USER
+U=${SCRATCH:-/tmp/pulsar-scratch}
 C=$U/confound G=$U/geno
-MF=$WORK/users/$USER/miniforge/envs
+MF=${WORK_ROOT:-$HOME}/miniforge/envs
 SAMTOOLS=$MF/freebayes/bin/samtools PY=$MF/annotation/bin/python3
 PIDX=$U/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 PULSAR=$C/target_pulsar/release/pulsar SIM=$C/target_sim/release/pulsar-sim
 T=${SLURM_CPUS_PER_TASK:-16}
 i=${SLURM_ARRAY_TASK_ID:-0}

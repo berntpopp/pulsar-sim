@@ -1,36 +1,52 @@
-# `pulsar-sim` Documentation
+# pulsar-sim documentation
 
-Guides, scoring reference, known limits, and validation reports for `pulsar-sim`. For installation and a 3-command quick start, see [`README.md`](../README.md).
+To install `pulsar-sim` and run a first simulation, start with the [project README](../README.md).
 
-## Usage & Simulation
+## Find what you need
 
-- **[CLI & Simulation Guide](cli-guide.md)** — `simulate`, `matched`, `cohort`, `learn-profile`, `realism`, `export-fixtures`, platform/library error models, `v0.2` defaults, biological `[[event]]` and `[[sample_event]]` specs, `aligner.gtf`, `[libprep]`, sharding, per-sample genotypes/QTLs, technical covariates, and benchmark dataset setup.
+| I want to… | Read |
+|---|---|
+| Simulate one sample or all four platforms | [Platforms and libraries](cli-guide.md#platforms-libraries--v02-defaults) |
+| Add splicing changes, fusions, or other events | [Biological events](cli-guide.md#biological-events-event) |
+| Test how an aligner finds unannotated junctions | [Aligner annotation](cli-guide.md#aligner-annotation-alignergtf) |
+| Model PCR duplicates, GC bias, or UMIs | [Library prep](cli-guide.md#library-prep-libprep) |
+| Simulate a cohort or split it across machines | [Expression and cohorts](cli-guide.md#expression--cohorts) |
+| Score alignments, variants, outliers, counts, or fusions | [Scoring](scoring-and-scenarios.md#aligner-agnostic-scoring-suite) |
+| Run a built-in difficult case | [Scenarios](scoring-and-scenarios.md#built-in-adversarial-scenarios---scenario) |
+| Use a shipped configuration | [Preset files](scoring-and-scenarios.md#shipped-preset-files-presets) |
+| Decide whether the simulator suits my study | [Known limits](known-limits.md) |
 
-## Scoring, Scenarios & Validation
+## Guides and reference
 
-- **[Scoring, Scenarios & Benchmarks](scoring-and-scenarios.md)** — `score`, `score-outliers`, `score-counts`, `score-junction-counts`, `score-fusions`, streaming SAM/BAM scoring and stratified `ScoreReport`, all 11 built-in `--scenario` presets (`smn1-smn2`), 6 shipped files in `presets/`, and the `H4`–`H22` verification ledger.
-- **[Known Limits](known-limits.md)** — cohort genotype scope, missed realism targets (`H16`, `H21`, `H22`), platform caveats, and config defaults.
-- **[Research Synthesis (`docs/RESEARCH.md`)](RESEARCH.md)** — clean-room literature synthesis and cross-simulator capability matrix.
-- **[Pre-Registered Hypotheses (`experiments/HYPOTHESES.md`)](../experiments/HYPOTHESES.md)** — falsifiable realism, cohort, fusion, and performance gates.
-- **[Dataset Manifest (`data_manifest.toml`)](../data_manifest.toml)** — SHA-256-pinned public datasets and upstream licenses.
+- **[CLI and simulation guide](cli-guide.md):** `simulate`, `matched`, `cohort`, `learn-profile`, and `export-fixtures`, with event, library, and cohort settings.
+- **[Scoring, scenarios, and benchmarks](scoring-and-scenarios.md):** `score`, `score-outliers`, `score-counts`, `score-junction-counts`, `score-fusions`, and `realism`, plus the 11 built-in scenarios and shipped presets.
+- **[Known limits](known-limits.md):** what is not modelled, and where simulated data differs from real data.
 
-## Development & Governance
+## Evidence and data
 
-- **[Contributing (`CONTRIBUTING.md`)](../CONTRIBUTING.md)** — clean-room rule, quality gates, safety budgets, and PR discipline.
-- **[Agent & Safety Rules (`AGENTS.md`)](../AGENTS.md)** — workspace rules, crate DAG, and verification commands.
-- **[Code of Conduct (`CODE_OF_CONDUCT.md`)](../CODE_OF_CONDUCT.md)** & **[Security Policy (`SECURITY.md`)](../SECURITY.md)** — community standards and private vulnerability disclosure.
-- **[License (`LICENSE`)](../LICENSE)** — MIT License.
+- **[Validation reports](scoring-and-scenarios.md#realism--benchmark-ledger-h4h22):** results for realism, cohorts, fusions, and performance, including missed targets.
+- **[Validation plans](../experiments/HYPOTHESES.md):** the questions and pass criteria behind the reports. IDs such as `H15` link a plan to its report.
+- **[Literature review](RESEARCH.md):** published methods and a comparison of existing simulators.
+- **[Dataset manifest](../data_manifest.toml):** sources, checksums, and licenses for public datasets.
 
-### Workspace Crate DAG & Safety Discipline
+## Contributing
 
-```text
-sim-core   (pure, sync, zero filesystem I/O: diploid genome, events, cohort model, read engine, CIGAR verifier)
-    ▲
-sim-io     (FASTA, GTF, VCF, FASTQ/FASTQ.gz, SAM/BAM + pure-Rust BGZF, truth TSV/JSON, provenance sidecars)
-    ▲
-sim-score  (streaming SAM/BAM scorer, stratified ScoreReport, cohort/count/junction/fusion evaluators)
-    ▲
-sim-cli    (`pulsar-sim` binary: `simulate`, `matched`, `cohort`, `learn-profile`, `score`, `score-*`, `realism`, `export-fixtures`)
-```
+- [Contribution guide](../CONTRIBUTING.md)
+- [Repository rules for contributors and coding agents](../AGENTS.md)
+- [Changelog](../CHANGELOG.md)
+- [Code of conduct](../CODE_OF_CONDUCT.md)
+- [Security policy](../SECURITY.md)
+- [MIT License](../LICENSE)
 
-`unsafe_code = "deny"` is enforced workspace-wide via [`Cargo.toml`](../Cargo.toml), with zero `unsafe` blocks in the repository and mandatory per-read CIGAR/sequence/`NM:i` replay verification before emission.
+### Code layout
+
+Each crate depends only on those above it:
+
+| Crate | Role |
+|---|---|
+| `sim-core` | Genome, event, cohort, and read models, plus read checks; no file access |
+| `sim-io` | Reads and writes FASTA, GTF, VCF, FASTQ, SAM/BAM, and truth files |
+| `sim-score` | Scores alignments, variants, counts, junctions, outliers, and fusions |
+| `sim-cli` | Provides the `pulsar-sim` command |
+
+The workspace denies `unsafe` Rust in [`Cargo.toml`](../Cargo.toml). Each simulated read is checked against the reference before it is written.

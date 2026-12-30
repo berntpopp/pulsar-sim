@@ -4,7 +4,7 @@
 - **Job:** slurm-hpc, 2026-11-12, 151 SLURM jobs from `scripts/cluster/competitor_bench.sh submit`. All 66 timed runs used the same CPU model (Xeon E5-2667 v4 @ 3.20 GHz), with 16 threads per tool, `/usr/bin/time -v`, and seed 42.
 - **Code:** pulsar-sim `cb2ca0b` (built from `git archive` in scratch); PULSAR `main` `5707f5d` (`~/work/pulsar-v017`), `fix/variant-created-junctions` `8302536` ("vcj") and `fix/long-short-reads` `f5ab8a7` ("lsr"), both snapshotted at the time of the build. Both branches were still in progress, so later commits are not covered.
 - **Tools (bioconda):** STAR 2.7.11b, HISAT2 2.2.1, subread 2.1.1 (subjunc + featureCounts), Salmon 1.10.3, minimap2 2.31, samtools 1.23, gffread 0.12.9.
-- **Raw:** `results/raw/H10_all.json`, `results/raw/H10_tables.md` (gitignored). Working dir: `$SCRATCH/users/$USER/competitor_bench/`.
+- **Raw:** `results/raw/H10_all.json`, `results/raw/H10_tables.md` (gitignored). Working dir: `$SCRATCH/competitor_bench/`.
 
 ## Inputs and settings
 
@@ -174,7 +174,7 @@ Long indels remain hard for every splice-aware short-read aligner. PULSAR is bes
 ## Reproduce
 
 ```bash
-S=$SCRATCH/users/$USER/competitor_bench/scripts
+S=$SCRATCH/competitor_bench/scripts
 cp scripts/cluster/{competitor_bench.sh,h10_tools.py,h8_indel_diag.py} $S/   # sbatch spools the script, helpers are found here
 $S/competitor_bench.sh submit           # setup -> indexes + sim -> align -> score / indel -> report
 python3 -I $S/h10_tools.py report <bench_dir> <h7>/sim/cohort/truth_sample_events.tsv GRCh38.fa

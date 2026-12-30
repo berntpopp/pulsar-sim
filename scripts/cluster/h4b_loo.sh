@@ -6,11 +6,11 @@
 #   sbatch -p short -c 16 --mem 48G -t 4:00:00 scripts/cluster/h4b_loo.sh
 set -euo pipefail
 SRC=$PWD
-S=${H4B_OUT:-$SCRATCH/users/$USER/h4b_validate}
-FIT=${FIT_OUT:-$SCRATCH/users/$USER/fit_platforms}
+S=${H4B_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/h4b_validate}
+FIT=${FIT_OUT:-${SCRATCH:-/tmp/pulsar-scratch}/fit_platforms}
 L=$S/loo RAW=$SRC/results/raw TOOLS=$HOME/work/pulsar_bin
-REF=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
-PY=${PY:-$WORK/users/$USER/miniforge/envs/annotation/bin/python3}
+REF=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa
+PY=${PY:-${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3}
 T=${SLURM_CPUS_PER_TASK:-16}
 mkdir -p "$L/q" "$RAW" && export PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=$L/target
 

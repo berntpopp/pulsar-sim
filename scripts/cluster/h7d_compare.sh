@@ -1,10 +1,10 @@
 #!/bin/bash
-#SBATCH -p medium --exclude=hpc-node -c 16 --mem=64G -t 8:00:00 -o $SCRATCH/twopass/log/cmp.%x.%a.%j.log
+#SBATCH -p medium --exclude=hpc-node -c 16 --mem=64G -t 8:00:00 -o ${SCRATCH:-/tmp/pulsar-scratch}/twopass/log/cmp.%x.%a.%j.log
 # One comparator arm on one sample (array index = 0-based samples.tsv row), H10/H7b commands and indexes.
 #   sbatch -J <name> -a <idx> cmp.sh <sim_dir> <out_dir> <star2|star1|hisat2|hisat2_2p> <pe|se> <RF|R|none>
 set -euo pipefail
 SIM=$1 OUT=$2 ARM=$3 LAY=$4 ST=$5
-SCR=$SCRATCH; I=$SCR/competitor_bench/index
+SCR=${SCRATCH:-/tmp/pulsar-scratch}; I=$SCR/competitor_bench/index
 export PATH=$SCR/h7c/env/bin:$PATH  # STAR 2.7.11b, HISAT2 2.2.1, samtools 1.23 (H10 versions)
 T=${SLURM_CPUS_PER_TASK:-16}
 s=$(tail -n +2 $SIM/cohort/samples.tsv | cut -f1 | sed -n "$((SLURM_ARRAY_TASK_ID+1))p")

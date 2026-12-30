@@ -11,10 +11,10 @@
 #   sbatch scripts/cluster/h7b_compare.sh <h7b_out> <pulsar-binary> <pidx>
 set -euo pipefail
 OUT=${1:?h7b out dir} PULSAR=${2:?pulsar binary} PIDX=${3:?pidx}
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 B=$SCR/competitor_bench I=$SCR/competitor_bench/index
-D=$HOME/work/PULSAR/data/raw/h9_large
-PY=$WORK/miniforge/envs/annotation/bin/python3
+D=$HOME/work/pulsar/data/raw/h9_large
+PY=${WORK_ROOT:-$HOME}/miniforge/envs/annotation/bin/python3
 T=${SLURM_CPUS_PER_TASK:-16}
 export PATH=$B/env/bin:$PATH
 HERE=${H7B_SCRIPTS:-$(cd "$(dirname "$0")" && pwd)}  # sbatch runs a spool copy: set H7B_SCRIPTS to the checkout

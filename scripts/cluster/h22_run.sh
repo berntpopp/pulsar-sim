@@ -22,13 +22,13 @@
 # csim D <sha> fit/preset_h22_cohort.toml (chrM locus share set to 0), arm_D.toml = exact_library_size = true,
 # depth_sdlog = 0.0039, technical_tsv = fit/technical.tsv.
 set -euo pipefail
-U=$SCRATCH/users/$USER
+U=${SCRATCH:-/tmp/pulsar-scratch}
 R=$U/rrna G=$U/geno C=$U/confound
-MF=$WORK/users/$USER/miniforge/envs
+MF=${WORK_ROOT:-$HOME}/miniforge/envs
 SAMTOOLS=$MF/freebayes/bin/samtools PY=$MF/annotation/bin/python3
 export PATH=$MF/freebayes/bin:$PATH # samtools for h20_libprep.py / h22_loci.py
 PIDX=$U/h7_cohort/grch38_gencode_v46.primary.lowmem.pidx
-D=$HOME/work/PULSAR/data/raw/h9_large
+D=$HOME/work/pulsar/data/raw/h9_large
 PULSAR=$U/int191/acc/target-v0190/release/pulsar SIM=$R/target_sim/release/pulsar-sim
 T=${SLURM_CPUS_PER_TASK:-16}
 i=${SLURM_ARRAY_TASK_ID:-0}

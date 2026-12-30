@@ -26,7 +26,7 @@ import h14_jcal as jc  # noqa: E402
 SUPER = {**{p: "AFR" for p in "YRI LWK GWD MSL ESN ASW ACB".split()},
          **{p: "EUR" for p in "CEU TSI FIN GBR IBS EUR".split()}, **{p: "EAS" for p in "CHB JPT CHS CDX KHV".split()},
          **{p: "SAS" for p in "GIH PJL BEB STU ITU".split()}, **{p: "AMR" for p in "MXL PUR CLM PEL".split()}}
-BCF = "$WORK/miniforge/envs/bcftools/bin/bcftools"
+BCF = "${WORK_ROOT:-$HOME}/miniforge/envs/bcftools/bin/bcftools"
 WIN, CANON, CLASSES = 20, 2, {"pm20": 1, "pm2": 2, "dbscsnv": 4}
 RUST = [(0.1, 0.1), (0.05, 0.1), (0.1, 0.05)]  # (min ΔJ, max FDR); (0.1, 0.1) = PULSAR default
 BOOT, SEED = 200, 14

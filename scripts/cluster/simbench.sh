@@ -10,10 +10,10 @@
 # Platforms: sr (Geuvadis 2x75 unstranded) | cdna (SG-NEx PCR cDNA) | drna (RNA004) | hifi (Kinnex FLNC).
 # sbatch runs a spooled copy, so helper scripts come from $SB_SCRIPTS (default $B/scripts).
 set -euo pipefail
-SCR=$SCRATCH/users/$USER
+SCR=${SCRATCH:-/tmp/pulsar-scratch}
 B=${SB_OUT:-$SCR/simbench}
 HERE=${SB_SCRIPTS:-$B/scripts}
-FA=$HOME/work/PULSAR/data/raw/h9_large/GRCh38.fa
+FA=$HOME/work/pulsar/data/raw/h9_large/GRCh38.fa
 CB=$SCR/competitor_bench/index # read-only indexes from H10 (same FASTA / GENCODE v46)
 GTF=$CB/gencode.fa_contigs.gtf TX=$CB/txome.fa JBED=$CB/gencode.junc.bed
 E=$B/env
@@ -325,7 +325,7 @@ stage_realism() { # realism of <sim> (its reads aligned like the real runs) vs e
 }
 
 stage_features() { # small runs that check which ground-truth features each tool really emits
-  local F=$B/feat H9R=$SCR/fit_platforms/h4 ps=$B/bin/pulsar-sim VCF=$HOME/work/PULSAR/data/raw/h9_large/HG002_GRCh38_v4.2.1_phased.vcf.gz
+  local F=$B/feat H9R=$SCR/fit_platforms/h4 ps=$B/bin/pulsar-sim VCF=$HOME/work/pulsar/data/raw/h9_large/HG002_GRCh38_v4.2.1_phased.vcf.gz
   mkdir -p "$F" && cd "$F"
   # pulsar-sim: the 10 H9 event kinds + HG002 VCF (ASE / phasing truth), and a 4-sample cohort with DE + outliers
   if [[ ! -s pulsar/sr/truth_events.tsv ]]; then
