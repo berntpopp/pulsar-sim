@@ -1,211 +1,289 @@
-# CLI & Simulation Guide
+# CLI guide
 
-[← Documentation index](README.md)
+[Documentation index](README.md)
 
-Reference for `pulsar-sim` simulation subcommands, platform error models, biological events, aligner annotation masking, library preparation, cohort generation, and benchmark datasets. For scoring commands, presets, and benchmark ledgers, see [`scoring-and-scenarios.md`](scoring-and-scenarios.md); for scope limits and realism gaps, see [`known-limits.md`](known-limits.md).
+How to configure and run simulations. For scoring commands, scenarios, and presets, see
+[Scoring and scenarios](scoring-and-scenarios.md).
 
----
+## Commands
 
-## Subcommand Overview
+| Command | Purpose |
+| --- | --- |
+| `simulate` | Simulate one sample |
+| `matched` | Simulate all four platforms from the same diploid reference and expression |
+| `cohort` | Simulate many samples with known outliers |
+| `learn-profile` | Learn an error profile from a SAM or BAM file, for use with `--profile` |
+| `export-fixtures` | Export small, reproducible test cases |
+| `score`, `score-*`, `realism` | [Score results](scoring-and-scenarios.md#scoring) against the truth or real data |
 
-| Subcommand | Purpose |
-|---|---|
-| `simulate` | Generate single-sample diploid FASTQ/FASTQ.gz, BGZF `truth.bam`, optional `truth.sam`, truth tables, VCF, and provenance sidecars |
-| `matched` | Simulate all four platforms (`sr`, `ont-drna`, `ont-cdna`, `hifi`) from the same diploid reference and expression state |
-| `cohort` | Simulate multi-sample case/control or population cohorts with GTEx-fitted NB counts, confounders, outliers, private events, and optional `--shard K/N` / `--merge` |
-| `learn-profile` | Learn empirical error/quality parameters from an existing SAM/BAM into a TOML profile (`--profile`) |
-| `realism` | Compare simulated truth distributions against a real BAM or FASTQ (`H4` gates) |
-| `export-fixtures` | Export compact deterministic scenario fixtures (`< 200 KB`) and `MANIFEST.tsv` |
-| `score`, `score-*` | Evaluate candidate SAM/BAM/VCF/TSV outputs against truth (see [`scoring-and-scenarios.md`](scoring-and-scenarios.md)) |
+```bash
+pulsar-sim simulate --mode hifi --reads 10000 --out-dir out/hifi --threads 8
+pulsar-sim simulate --config sim.toml --out-dir out/config
+pulsar-sim simulate --fasta ref.fa.gz --gtf genes.gtf.gz --vcf phased.vcf.gz --out-dir out/custom
+pulsar-sim matched --reads 2000 --out-dir out/matched --threads 8
+```
 
----
+Run `pulsar-sim` without arguments to list all options.
 
-## Core Guarantees
+`--mode`, `--config`, and `--scenario` each load a complete set of settings. Use only one; if you give several, the
+last one wins. All other options then override single settings. [`sim.toml`](../sim.toml) is an example config.
 
-- **Verified CIGAR & sequence replay:** Every read's CIGAR, sequence, and `NM` tag is checked against the reference before it is written, composing maternal (`H1`) and paternal (`H2`) phased SNVs/indels, spliced exon chains (`N`), and sequencing errors (`M/I/D/S`) into reference-coordinate `truth.bam` / `truth.sam`.
-- **Allele-Specific Expression & Splicing (`ASE` / `ASJ`):** Beta-Binomial allelic ratios (`truth_ase.tsv`), cis-sQTL haplotype junction shifts (`truth_asj.tsv`), and phased `HP:i:1|2` + `PS:i` SAM tags.
-- **Splicing Events & Adversarial Cases:** `SE`, `A5SS`, `A3SS`, `MXE`, `RI`, `NAGNAG` (`±3 bp` tandem acceptors), ultra-short micro-exons (`6..=27 bp` with nearby indels), unannotated skipped cassette exons (`Ψ = 0`), and cohort-level `FRASER 2.0` splicing outliers realized in reads.
-- **Strand-Aware RNA Editing:** `ADAR` (`A→G` on `+`, `T→C` on `-` in `5'-UAG-3'` / `Alu` clusters) and `APOBEC` (`C→T` on `+`, `G→A` on `-` in `5'-UCA-3'`) recorded in `truth_editing.tsv` and excluded from `truth_variants.vcf`.
-- **Streaming Determinism:** Bounded memory (~170–245 MB synthetic; about 4–6.3 GiB on GRCh38 + GENCODE v46 via single-pass parallel FASTA/GTF/VCF streaming), chunk-boundary-invariant BGZF `truth.bam` (`samtools quickcheck`-clean) and `--gzip` FASTQ (byte-identical for any `--threads`), optional `truth.sam` (`--no-sam`), and per-file SHA-256 checksums in `truth.prov.json`.
+## Output files
 
----
+| File | Contents |
+| --- | --- |
+| `R1.fq`, `R2.fq` | Reads; `--gzip` writes `.fq.gz` |
+| `reference.fa`, `transcripts.gtf` | Reference and every simulated isoform, including event isoforms |
+| `truth.bam`, `truth.sam` | True alignments in genome coordinates, with `HP` and `PS` phasing tags; `--no-sam` skips the SAM file |
+| `truth_variants.vcf` | Phased variants. RNA editing sites are left out |
+| `truth_reads.tsv` | Origin, haplotype, position, and CIGAR of each read |
+| `truth_junctions.tsv`, `truth_events.tsv`, `truth_dog.tsv` | Splice junctions, configured events, and read-through |
+| `truth_ase.tsv`, `truth_asj.tsv` | Allele-specific expression and splicing |
+| `truth_editing.tsv` | RNA editing sites with true and observed editing levels |
+| `truth_de.tsv`, `truth_outliers.tsv` | Differential expression and splicing outliers |
+| `truth.config.toml`, `truth.prov.json` | Settings, and SHA-256 checksums of input and output files |
 
-## Platforms, Libraries & `v0.2` Defaults
+All files, including the last two, are identical at any thread count. The saved config does not record thread count,
+output directory, `--gzip`, or `--no-sam`.
 
-| Platform (`--mode`) | Library options | Fitted error / quality model ([`H4`](../results/H4_realism.md)) |
-|---|---|---|
-| `sr` Illumina PE / SE (`--single`), `2x75`–`2x250` | `--strandedness reverse` (dUTP default, 1% antisense leakage) / `forward` / `unstranded`; LogNormal inserts; adapter + poly-G read-through when insert < read | Per-cycle Markov quality (R1/R2), quality-calibrated substitutions, optional `--quality-binning` and `--two-colour` |
-| `ont-drna` | Sense, 3'-anchored with 5' truncation, `U` alphabet; `--drna-chemistry rna004` (default) / `rna002` | RNA004: ONT open-data HG002 spectrum + quality (Dorado HAC; [`H4b`](../results/H4b_out_of_sample.md)); RNA002: SG-NEx; homopolymer deletions, internal-adapter chimeras |
-| `ont-cdna` | Unstranded (50/50), `--internal-priming-rate` at A-rich stretches | SG-NEx Hct116 PCR cDNA spectrum, ligation chimeras |
-| `hifi` (Iso-Seq / Kinnex) | Sense FLNC | PacBio Kinnex Revio FLNC spectrum + binned quality, `--hifi-quality-bins revio-q40` (default) / `revio-q50`, homopolymer deletions, 2.1% chimeras, opt-in `--kinnex-truncation-rate` |
+## Platforms
 
-With a GENCODE GTF, isoforms are weighted from GTF tags: `Ensembl_canonical` `10×`, `retained_intron` `0.3×`, and non-poly(A) small-RNA genes `0.01×`. Transcript-level rows in `--expression-tsv` override them; gene-level rows keep them for isoform splitting. Configs saved before the RNA004 default have no `drna_chemistry` key and now load as `rna004`; set `drna_chemistry = "rna002"` to reproduce an older dRNA run.
+| `--mode` | Library | Error model |
+| --- | --- | --- |
+| `sr` (default) | Illumina, paired-end or `--single`; `--strandedness reverse` (default), `forward`, or `unstranded` | Quality model per cycle, with substitutions tied to quality |
+| `ont-cdna` | Unstranded, with internal priming at A-rich sites | SG-NEx Hct116 PCR cDNA |
+| `ont-drna` | Sense strand, written with `U`; `--drna-chemistry rna004` (default) or `rna002` | RNA004: ONT open data (HG002, Dorado HAC). RNA002: SG-NEx |
+| `hifi` | Sense strand, full-length (Iso-Seq, Kinnex); `--hifi-quality-bins revio-q40` (default) or `revio-q50` | PacBio Kinnex on Revio |
 
-### `v0.2` vs `v0.1` Default Changes
+The long-read models include homopolymer errors and chimeric reads. The [realism report](../results/H4_realism.md)
+describes how the models were fitted.
 
-| Setting | `v0.1` (pre-H12–H13b) | `v0.2` default |
-|---|---|---|
-| Cohort count model | NB, 2 latent factors (SD `0.2`), batch SD `0.3`, `alpha = 0.05 + 1.5/mu`, scatter `0.5` | GTEx v8 LCL fit (see `cohort.toml` below) |
-| Expression outliers | `\|z\| = 3` of total cohort SD | Fold change: `\|log2 FC\|` log-uniform `0.5–1` (30%) or `1–log2 10`; truth `z_resid` |
-| Splicing noise (`--splice-noise`) | None (`0`) | `1.0` (fitted rate per platform) |
-| Pre-mRNA fraction (`--pre-mrna`) | `0` | `sr` `0.0472`, `ont-cdna` `0.0654`, RNA004 / RNA002 / HiFi `0` |
-| Long-read ends | 3'-anchored, 5' truncation | Empirical joint 5'/3' loss per length bin for cDNA, RNA004, HiFi (RNA002 unchanged) |
-| ONT cDNA quality | SG-NEx K562 direct cDNA | SG-NEx Hct116 PCR cDNA |
-| Structural events / default PTC | Parent isoform only / `1/3` of spliced length | Every isoform using the edited introns / inside NMD-eligible region |
+### Background noise
 
-These defaults apply to `simulate` and `cohort` with `--mode` or bare `simulate` (`--mode sr`). Built-in `--scenario` presets and `--config` TOMLs without `splice_noise` or `pre_mrna_fraction` keys keep both at `0`. Old configs reproduce, except ONT dRNA runs: set `drna_chemistry = "rna002"` to match pre-RNA004 outputs.
+| Setting | `sr` | `ont-cdna` | `ont-drna` | `hifi` |
+| --- | --- | --- | --- | --- |
+| `--splice-noise` (1.0 is the rate fitted to real data) | 1.0 | 1.0 | 1.0 | 1.0 |
+| `--pre-mrna` (fraction of unspliced molecules) | 0.0472 | 0.0654 | 0 | 0 |
 
----
+These defaults apply with `--mode`, or with none of the three settings options. Built-in scenarios, and config files
+without `splice_noise` or `pre_mrna_fraction`, use 0 for both.
 
-## Biological Events (`[[event]]`)
+### Optional effects
 
-Events target a gene or transcript ID of the synthetic genome or an external annotation (`--fasta ref.fa[.gz] --gtf ann.gtf[.gz]`), inline in `--config` ([`sim.toml`](../sim.toml)) or via `--events events.toml`. (Remember that `--config` files omitting `splice_noise` or `pre_mrna_fraction` default both to `0`; pass `--splice-noise` / `--pre-mrna` or set them in TOML if you want the `v0.2` background noise defaults.) Exon/intron numbers are 1-based in transcript (`5'->3'`) order; `start`/`end`/`pos` are 1-based genomic. Without `tx`, the longest annotated isoform of `gene` is used. Events apply in file order.
+| Option | Effect |
+| --- | --- |
+| `--quality-binning` | Four quality levels, as on NovaSeq (`sr`) |
+| `--two-colour` | Poly-G after the end of short fragments (`sr`) |
+| `--antisense-rate` | Share of antisense reads in `reverse` libraries (default 1%) |
+| `--degradation` | RNA degradation per kb, which adds 3' bias (`sr`) |
+| `--internal-priming-rate` | Internal priming at A-rich sites (`ont-cdna`) |
+| `--kinnex-truncation-rate` | Truncated Kinnex segments (`hifi`) |
+| `--qual-coupled-errors` | Ties long-read errors to base quality and homopolymers |
+| `--chimera-rate`, `--pcr-dup-rate`, `--gc-bias` | Chimeric reads, simple PCR duplicates, and simple GC bias |
+| `--nmd-inhibition` | Turns off nonsense-mediated decay (NMD) |
+
+### Expression
+
+By default, gene TPM values are drawn from `LogNormal(ln 10, 1.5)`. To set your own, pass `--expression-tsv` with a
+Salmon `quant.sf`, an RSEM table, or a two-column `id<TAB>TPM` file. Short reads are sampled in proportion to
+TPM × effective length, and long reads in proportion to TPM.
+
+With a GENCODE GTF, isoforms get relative weights from their tags: 10× for `Ensembl_canonical`, 0.3× for
+`retained_intron`, and 0.01× for small-RNA genes without poly(A) tails. Transcript-level values in `--expression-tsv`
+replace these weights. Gene-level values are split between isoforms using them.
+
+## Biological events
+
+Add events as `[[event]]` tables in a `--config` file, or in a separate file with `--events events.toml`:
 
 ```toml
 [[event]]
-id = "SKIP3"               # unique; becomes tx suffix, VCF ID and INFO/EVENT
-kind = "exon_skip"         # exon_skip | intron_retention | alt_ss | pseudoexon | sqtl | ptc_nmd
-gene = "ENSG00000093072"   #   | allelic_imbalance | monoallelic | readthrough_dog | readthrough_chimera | poison_exon | fusion
+id = "SKIP3"               # unique name, also used in the VCF
+kind = "exon_skip"
+gene = "ENSG00000093072"
 exon = 3
-psi = 0.3                  # or psi_h1 / psi_h2 (haplotype-specific)
+psi = 0.3                  # share of transcripts; or psi_h1 / psi_h2 per haplotype
 
 [[event]]
 id = "PTC1"
-kind = "ptc_nmd"           # SNV on `haplotype`; NMD target iff > 55 nt upstream of the last EJ
+kind = "ptc_nmd"
 gene = "ENSG00000093072"
 haplotype = 1
-nmd_escape = 0.2           # expected AAF = r / (1 + r)
+nmd_escape = 0.2           # share of affected transcripts that survive NMD
 ```
 
-### Event Parameters
+Exon and intron numbers start at 1 and follow the transcript direction. `start`, `end`, and `pos` are 1-based genomic
+positions. Without `tx`, the longest annotated isoform is used. Events apply in file order.
 
-- `intron_retention { intron, psi }`
-- `alt_ss { intron, site = "a5ss"|"a3ss", shift, psi }`
-- `pseudoexon { start, end, haplotype, psi, nmd_escape, pos?, alt? }` — disease-gene preset: [`presets/clinical_deep_intronic.toml`](../presets/clinical_deep_intronic.toml) (`TIMMDC1 c.596+2146A>G`)
-- `sqtl { tx, psi_h1, psi_h2 }`
-- `allelic_imbalance { aaf, haplotype }`
-- `monoallelic { haplotype = silenced, leak? }`
-- `readthrough_dog { fraction, decay_len? }`
-- `readthrough_chimera { fraction, downstream_gene? }`
-- `poison_exon { exon | start/end, psi | psi_h1/psi_h2, nmd_escape?, pos?, alt?, haplotype? }` — spliced into every annotated isoform whose intron contains it at pre-NMD `Ψ`; inclusion copies whose first in-frame stop (longest ORF) is a new PTC `> 55 nt` upstream of the last exon junction survive NMD with `r` (default `0.25`, `1.0` with `--nmd-inhibition`), giving observed `Ψ = Ψr / (Ψr + 1 − Ψ)` and gene loss `Ψ(1 − r)`. Disease-gene preset: [`presets/poison_exon_scn1a.toml`](../presets/poison_exon_scn1a.toml) (`SCN1A` 20N).
-- `fusion { gene|tx, exon|pos, partner_gene|partner_tx, partner_exon|partner_pos, fraction?, haplotype?, reciprocal? }`
+| `kind` | Models | Settings (`?` = optional) |
+| --- | --- | --- |
+| `exon_skip` | Skipped exon | `exon`, `psi` |
+| `intron_retention` | Retained intron | `intron`, `psi` |
+| `alt_ss` | Shifted splice site | `intron`, `site` (`a5ss` or `a3ss`), `shift`, `psi` |
+| `pseudoexon` | Deep-intronic exon activated by a variant | `start`, `end`, `haplotype`, `psi`, `nmd_escape?`, `pos?`, `alt?` |
+| `poison_exon` | Exon that triggers NMD | `exon` or `start`/`end`, `psi` or `psi_h1`/`psi_h2`, `nmd_escape?`, `pos?`, `alt?`, `haplotype?` |
+| `ptc_nmd` | Premature stop codon | `haplotype`, `nmd_escape?`, `pos?` |
+| `sqtl` | Isoform use that differs by haplotype | `tx`, `psi_h1`, `psi_h2` |
+| `allelic_imbalance` | Unequal expression of the two alleles | `aaf`, `haplotype` |
+| `monoallelic` | One silenced allele | `haplotype` (the silenced one), `leak?` |
+| `readthrough_dog` | Transcription past the gene end | `fraction`, `decay_len?` |
+| `readthrough_chimera` | Splicing into the next gene | `fraction`, `downstream_gene?` |
+| `fusion` | Gene fusion | See [Fusions](#fusions) |
+
+### Nonsense-mediated decay
+
+A premature stop codon triggers NMD when it lies more than 55 nt upstream of the last exon junction. A share `r`
+(`nmd_escape`) of the affected transcripts survives.
+
+- **Premature stop codon:** the expected alternative allele fraction is `r / (1 + r)`.
+- **Poison exon:** with inclusion `Ψ` before NMD, observed inclusion is `Ψr / (Ψr + 1 − Ψ)`, and the gene loses
+  `Ψ(1 − r)` of its transcripts. `r` defaults to 0.25, or 1.0 with `--nmd-inhibition`.
+
+### Fusions
 
 ```toml
 [[event]]
-id = "EML4-ALK"                   # Seraseq v4 E13;A20 on GRCh38 + GENCODE v46 (results/H17_fusions.md)
+id = "EML4-ALK"                   # GRCh38 and GENCODE v46
 kind = "fusion"
-tx = "ENST00000318522.10"         # 5' partner: exons 1..13 (`exon`) or up to base `pos`
+tx = "ENST00000318522.10"         # 5' partner: exons 1-13
 exon = 13
-partner_tx = "ENST00000389048.8"  # 3' partner: exons 20.. (`partner_exon`) or from `partner_pos`
+partner_tx = "ENST00000389048.8"  # 3' partner: exon 20 onwards
 partner_exon = 20
-fraction = 0.5                    # carrier haplotype 5' molecule share (default 0.5)
-haplotype = 1                     # carrier (default 1)
-# reciprocal = true               # also express 3' head + 5' tail
+fraction = 0.5                    # share of 5' partner molecules on this haplotype (default 0.5)
+haplotype = 1                     # default 1
+# reciprocal = true               # also express the reverse fusion
 ```
 
-An intronic `pos` keeps intronic sequence up to the breakpoint; SV class follows from partner chromosomes, strands, and order. Junction-spanning reads receive one self-verified truth record per partner (longest = primary, others supplementary `0x800` with `SA:Z`). Truth outputs: `truth_events.tsv`, `truth_dog.tsv`, `truth_junctions.tsv` (`event_kind = readthrough_chimera`), `truth_fusions.tsv` (BEDPE junction bases, SV class, CDS frame, DNA breakpoints, split reads, spanning pairs), `truth_fusions.fa`, and causal variants / VCF 4.3 `BND` pairs in `truth_variants.vcf`.
+You can use `gene` and `partner_gene` instead of transcript IDs, and `pos` and `partner_pos` instead of exon numbers.
+An intronic `pos` keeps the intron sequence up to the breakpoint.
 
----
+Reads across the junction get one truth alignment per partner: the longer is primary, and the other is supplementary
+with an `SA` tag. `truth_fusions.tsv` lists breakpoints, reading frame, structural-variant class, and read support.
+`truth_fusions.fa` contains the fused sequences, and the VCF contains `BND` records.
 
-## Aligner Annotation (`aligner.gtf`)
+## Aligner annotation
 
-`transcripts.gtf` contains every simulated isoform including events. Setting `--aligner-gtf-hide-fraction <f>` (TOML `aligner_gtf_hide_fraction`; off by default) also writes `aligner.gtf` for aligners: annotated isoforms only, minus a deterministic seeded fraction `f` of multi-exon transcripts (identical across all samples of a cohort, which writes a single `cohort/aligner.gtf`). Accompanying truth files:
+`transcripts.gtf` contains every simulated isoform, so an aligner that uses it already knows the answers. To test the
+discovery of new junctions, set `--aligner-gtf-hide-fraction 0.1` and give the aligner `aligner.gtf` instead. That
+file leaves out all event isoforms and a random 10% of multi-exon transcripts. Cohorts share one `cohort/aligner.gtf`.
 
-- `truth_hidden_transcripts.tsv` (`tx_id gene_id chrom strand exons novel_introns`)
-- `truth_junction_novelty.tsv` (`junction_id novelty`: `annotated`, `novel_in_catalog`, or `novel_not_in_catalog`, coordinate-matched strand-agnostically)
+| Extra truth file | Contents |
+| --- | --- |
+| `truth_hidden_transcripts.tsv` | Hidden transcripts and their number of new introns |
+| `truth_junction_novelty.tsv` | Each junction as `annotated`, `novel_in_catalog`, or `novel_not_in_catalog` |
 
----
+## Library preparation
 
-## Library Prep (`[libprep]`)
+`[libprep]` adds sequence bias, PCR duplicates, and UMIs to `sr` libraries. Put it in a `--config` file, or pass the
+same keys without the `[libprep]` header with `--libprep <file>`. Everything is off by default. Start from
+[`libprep_geuvadis.toml`](../presets/libprep_geuvadis.toml), which is fitted to Geuvadis TruSeq 2×75 bp data.
 
-Opt-in `sr` library artifacts configured via `[libprep]` in `--config` or bare keys in `--libprep <file>` (for both `simulate` and `cohort`). Unset keys change zero output bytes ([`H20`](../results/H20_library_prep.md)). Shipped presets: [`presets/libprep_geuvadis.toml`](../presets/libprep_geuvadis.toml) (default fitted Geuvadis TruSeq 2x75) and experimental GRCh38 [`presets/libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml) (with rDNA/chrM `[[loci]]`; see [`H22`](../results/H22_rrna_loci.md)).
+| Key | Meaning |
+| --- | --- |
+| `start_bias_r1`, `start_bias_r2` | A, C, G, T weights for each position at the read start |
+| `start_bias_sample_sd` | Variation of the start bias between samples |
+| `frag_gc_curve` | Weights for fragment GC content from 0 to 1, evenly spaced |
+| `frag_gc_sample_sd` | Variation of the GC curve between samples |
+| `pcr_cycles` | Number of PCR cycles; 0 turns PCR off |
+| `pcr_efficiency` | Mean chance that a molecule is copied in each cycle |
+| `pcr_efficiency_concentration` | Variation in efficiency between molecules; 0 means none |
+| `pcr_library_size` | Number of unique molecules before PCR |
+| `umi_len` | UMI length; 0 turns UMIs off |
+| `umi_error_rate` | Error rate per UMI base |
+| `umi_location` | `name` (added to the read name) or `comment` (`RX:Z:` in the FASTQ comment) |
+| `loci_share_sdlog` | Variation of the `[[loci]]` shares between samples |
+
+- **Bias:** each fragment is chosen from 32 candidates, weighted by start sequence and GC content. Expression levels
+  do not change.
+- **Duplicates:** copies keep the original fragment but get their own sequencing errors. They are flagged `0x400` in
+  the truth BAM.
+- **UMIs:** `truth_umi.tsv` lists the true and observed UMI of each read.
+
+### Contaminating loci
+
+`[[loci]]` adds unspliced fragments from genomic regions, for example residual rRNA. Inside a `--config` file, write
+`[[libprep.loci]]`.
 
 ```toml
-start_bias_r1 = [[0.47, 1.63, 1.28, 0.66], ...]  # per read position A, C, G, T weights
-start_bias_r2 = [...]                             # R2 paired-end weights
-frag_gc_curve = [1.0, ..., 0.66]                  # fragment-GC weight at GC 0, 1/n, ..., 1
-frag_gc_sample_sd = 0.0                           # per-sample curve exponent a = exp(sd z)
-pcr_cycles = 15                                   # Galton-Watson PCR cycles (0 = off)
-pcr_efficiency = 0.5                              # mean per-cycle copy probability
-pcr_library_size = 62870000                       # unique molecules entering PCR
-pcr_efficiency_concentration = 20.0               # Beta(c mu, c (1 - mu)) per molecule; 0 = fixed
-start_bias_sample_sd = 0.049                      # per-sample start-bias exponent
-umi_len = 8                                       # UMIs (0 = off)
-umi_error_rate = 0.001                            # per-base UMI substitution rate
-umi_location = "name"                             # "name" (qname_UMI) | "comment" (FASTQ `RX:Z:UMI`)
-loci_share_sdlog = 0.0                            # per-sample exp(sd z) factor on locus shares
-[[loci]]                                          # repeatable; `[[libprep.loci]]` inside --config
-chrom = "chr21"                                   # 0-based half-open [start, end)
-start = 8_205_000
+[[loci]]
+chrom = "chr21"
+start = 8_205_000    # 0-based, half-open interval
 end = 8_213_000
-share = 0.01                                      # unspliced genomic fragment share (residual rRNA)
-theta = 5000.0                                    # Dirichlet-process concentration; 0 = uniform
+share = 0.01         # share of all fragments
+theta = 5000.0       # lower values concentrate fragments at fewer positions; 0 = uniform
 ```
 
-- **Start / GC bias:** Sampling-importance-resampling over 32 candidate `(start, length)` draws weighted by `R1-start × R2-start × GC` while preserving transcript expression.
-- **PCR duplicates:** Copy counts from `pcr_cycles` Galton-Watson cycles and `Poisson(N / (library_size E[N]))` conditioned on `>= 1` (capped at 1024 per family; BAM `0x400` on duplicates, preserving original fragment length and independent sequencing errors).
-- **Loci (`H22`):** Adds unspliced `contamination` fragments (`gene_id = locus_<chrom>_<start>_<end>`); with `theta > 0`, fragments follow a Dirichlet-process stick-breaking hot-spot model producing positional duplicate sets without PCR.
-- **UMIs:** One random UMI per family with independent read errors recorded in `truth_umi.tsv` (`qname family umi_true umi_read`).
-
----
-
-## Expression & Cohorts
-
-Baseline gene TPM follows `LogNormal(ln 10, 1.5)` or `--expression-tsv` (salmon `quant.sf`, RSEM, or `id<TAB>TPM`). Short-read fragments allocate proportionally to `TPM × effective_length`; long-read molecules proportionally to `TPM`.
-
-> **Shared-genotype default & cohort size:** Without `genotype_vcf`, every sample in a cohort shares one diploid genotype (apart from proband-private `[[sample_event]]` causal variants). Even with `genotype_vcf`, non-eQTL ASE priors and RNA editing sites remain shared. `pulsar`'s `splice-screen` and `outrider` require at least `25` samples by default (`--samples 25`). See [`known-limits.md`](known-limits.md) for all cohort limits and realism gaps.
+## Cohorts
 
 ```bash
-pulsar-sim cohort --samples 25 --cases 12 --design cohort.toml --out-dir out/cohort \
-  [--fasta ref.fa --gtf genes.gtf] [--threads 8]
+pulsar-sim cohort --samples 25 --cases 12 --design cohort.toml --out-dir out/cohort --threads 8
 ```
 
-### Multi-Node Sharding (`--shard` / `--merge`)
+`cohort` also accepts the `simulate` options, such as `--mode`, `--fasta`, and `--gtf`. Add `--counts-only` to write
+only the count and outlier tables. By default, all samples share one genotype. pulsar's `splice-screen` and `outrider`
+commands need at least 25 samples by default.
 
-Samples are independent given the seed. Split large cohorts across `N` workers (`0 <= K < N`, simulating samples `i % N == K`) and run one `--merge` job afterward using the per-sample `cohort_tally.json` sidecars. Output is byte-identical to an unsharded run (`--counts-only` cannot be sharded):
+### Splitting a cohort across machines
+
+Give each machine one part (`K/N`, starting at 0), then merge once all parts have finished. The result is identical to
+a single run.
 
 ```bash
 for k in $(seq 0 19); do
   sbatch --wrap "pulsar-sim cohort <args> --out-dir out/cohort --shard $k/20"
 done
-pulsar-sim cohort <args> --out-dir out/cohort --merge
+pulsar-sim cohort <args> --out-dir out/cohort --merge   # after all jobs have finished
 ```
 
-### Cohort Design (`cohort.toml`)
+### Cohort design
+
+All keys in `cohort.toml` are optional. The defaults below were fitted to GTEx v8 lymphoblastoid cell lines
+([report](../results/H12_expression_model.md)).
 
 ```toml
-# All keys optional; defaults shown = GTEx v8 LCL fit (results/H12_expression_model.md)
-depth = 1000000.0            # mean library size (molecules); s_i ~ LogNormal(ln depth, depth_sdlog)
+# Library size
+depth = 1000000.0            # mean molecules per sample
 depth_sdlog = 0.262
-exact_library_size = false   # true: rescale each sample's expected molecules to s_i
-batches = 1                  # round-robin; gamma_gb ~ N(0, batch_sd^2) when > 1
+exact_library_size = false   # true: scale each sample to its drawn library size
+
+# Batch, sex, and hidden confounders
+batches = 1
 batch_sd = 0.0
-latent_factors = 20          # h_i ~ N(0, I_q), W_gk ~ N(0, (latent_sd * latent_decay^(k-1))^2)
-latent_sd = 0.0906
-latent_decay = 0.777
-latent_gene_sdlog = 0.825    # per-gene confounder sensitivity c_g ~ LogNormal(0, tau^2)
 sex_sd = 0.0
-dispersion_a0 = 0.0233       # alpha_g = (a0 + a1/mu_g^p) * exp(N(0, scatter_sd^2) + hv_shift * Bernoulli(hv_frac))
+latent_factors = 20
+latent_sd = 0.0906
+latent_decay = 0.777         # each factor is this much weaker than the one before
+latent_gene_sdlog = 0.825
+
+# Gene-level dispersion: a0 + a1 / mean^power, with log-normal scatter
+dispersion_a0 = 0.0233
 dispersion_a1 = 2.06
 dispersion_power = 0.649
 dispersion_scatter_sd = 1.02
-dispersion_hv_frac = 0.0528
+dispersion_hv_frac = 0.0528  # share of highly variable genes
 dispersion_hv_shift = 4.29
-de_fraction = 0.05           # FC = 1.5 + Exp(1), random sign
-residuals = "nb"             # Gamma-Poisson; "t5" = Student-t5 log residuals (redrawn at |t| > 8)
+residuals = "nb"             # negative binomial; "t5" has heavier tails
+
+# Differential expression between cases and controls
+de_fraction = 0.05           # fold change 1.5 + Exp(1), up or down
+
+# Expression outliers
 expression_outlier_freq = 1e-3
-expression_outlier_modest_frac = 0.3
+expression_outlier_modest_frac = 0.3  # share with |log2 FC| of 0.5-1; the rest are stronger
 expression_outlier_max_fc = 10.0
-expression_tracer_z = []     # tracer outliers at fixed residual |z| (power studies)
+expression_tracer_z = []     # extra outliers at fixed |z|, for power studies
 expression_tracers_per_z = 0
+
+# Splicing outliers
 splicing_outlier_freq = 1e-3
 splicing_delta_min = 0.2
 splicing_delta_max = 0.8
 ```
 
-### Proband-Private Events (`[[sample_event]]`)
+### Private events
 
-Add `[[sample_event]]` tables in `cohort.toml` with `sample = "<sample_id>"` (`CTRL_NN` / `CASE_NN`) plus any `[[event]]` fields. Samples without private events reuse the shared plan; samples with private events fork only the touched transcripts without copying the genome. In `v0.2.8`, cohorts without per-sample genotypes also emit a shared cohort VCF cleanly without per-sample duplication.
+Use `[[sample_event]]` to give one sample its own event. It takes the same keys as `[[event]]`, plus `sample`
+(`CASE_NN` or `CTRL_NN`):
 
 ```toml
 [[sample_event]]
@@ -218,48 +296,49 @@ psi = 0.6
 nmd_escape = 0.3
 ```
 
-### Per-Sample Genotypes & cis-QTLs (`H16`)
+### Genotypes and QTLs
 
 ```toml
-genotype_vcf = "panel.vcf.gz"        # multi-sample phased VCF
-genotype_samples = ["HG00096", "NA18486"]
-qtl_tsv = "qtl.tsv"                  # header: kind gene_id variant_id effect tx_id
+genotype_vcf = "panel.vcf.gz"               # multi-sample phased VCF
+genotype_samples = ["HG00096", "NA18486"]   # one per simulated sample
+qtl_tsv = "qtl.tsv"                         # columns: kind gene_id variant_id effect tx_id
 ```
 
-- **`eqtl` rows** (`variant_id = chrom_pos_ref_alt`, `effect = log2` aFC, `tx_id = .`): haplotype `h` expresses `e_h = 2^(sum aFC * alt_h)`, scaling the NB mean by `(e_1 + e_2) / 2` over its cohort mean and setting H1 allelic ratio `e_1 / (e_1 + e_2)` (marked `genotype_eqtl` in `truth_ase.tsv`).
-- **`sqtl` rows** (`effect` = isoform-share shift per alt allele on `tx_id`): `p0 + (alt_h - AF) * effect`, recorded as `sQTL:<gene>:<variant>` in the sample's `truth_events.tsv`.
-- Applied QTLs and phased `H1|H2` dosages are written to `cohort/truth_qtl.tsv`; `samples.tsv` gains `genotype_sample`. Helper script: [`scripts/cluster/h16_prep.py`](../scripts/cluster/h16_prep.py).
+- **`eqtl` rows:** `effect` is the log2 allelic fold change per alternative allele. Set `tx_id` to `.`.
+- **`sqtl` rows:** `effect` is the change in the share of isoform `tx_id` per alternative allele.
+- **`variant_id`** has the form `chrom_pos_ref_alt`.
 
-### Technical Covariates & Winner's-Curse Correction (`H21`)
+### Technical variation
 
 ```toml
-technical_tsv = "presets/technical_geuvadis_lcl.tsv"  # 80 Geuvadis LCL libraries
-eqtl_winners_curse = true                             # requires qtl_tsv columns z, z_threshold
+technical_tsv = "presets/technical_geuvadis_lcl.tsv"
+eqtl_winners_curse = true    # needs columns z and z_threshold in qtl_tsv
 ```
 
-Samples draw a seeded row (with replacement) specifying `pre_mrna_fraction`, `degradation_per_kb` (`--degradation` in `simulate`, `sr` only; exponential `exp(-k d)` 3' bias), `mt_fraction`, and `rrna_fraction`. Enabling `eqtl_winners_curse` adjusts inflated GTEx lead-eQTL slopes via significance-conditional likelihood (`scripts/cluster/h21_prep.py`). Unset, outputs remain byte-identical (`scripts/cluster/h21_identity.sh`).
+`technical_tsv` gives each sample a randomly drawn row of real library properties: pre-mRNA fraction, degradation,
+and mitochondrial and rRNA shares. `eqtl_winners_curse` reduces eQTL effects that are overestimated because only
+significant results were selected.
 
-### Cohort Outputs & Scope Limits
+### Cohort output
 
-Each sample streams into `<out>/<sample_id>/`; shared truth lives under `<out>/cohort/` (`reference.fa`, `transcripts.gtf`, `design.toml`, and optional `aligner.gtf`):
+Each sample has its own directory. Shared files are in `cohort/`: `reference.fa`, `transcripts.gtf`, `design.toml`,
+and these tables:
 
-| File | Columns |
-|---|---|
-| `samples.tsv` | `sample_id group batch sex library_size realised_molecules latent_1..q [genotype_sample] [technical_row pre_mrna_fraction degradation_per_kb mt_share rrna_share]` |
-| `truth_qtl.tsv` | `kind gene_id variant_id effect tx_id <sample_1> ... <sample_N>` (genotype cohorts only) |
-| `truth_counts.tsv` | `gene_id <sample_1> ... <sample_N>` — realized molecules per gene |
-| `truth_de.tsv` | `gene_id baseline_tpm base_mean dispersion log2_fc is_de` |
-| `truth_expression_outliers.tsv` | `sample_id gene_id direction log2_fc z_resid sd_resid_log2 expected_mean expected_before expected_after realised_count cohort_median_count tracer` |
-| `truth_event_expression.tsv` | `sample_id gene_id event_id kind expected_mean expected_before realised_count log2_fc_realised z_resid_realised cohort_median_count` |
-| `truth_sample_events.tsv` | `sample_id event_id kind gene_id chrom start_0b end_0b haplotype expected_aaf expected_obs_share obs_mols_h1 obs_mols_h2 observed_aaf gene_mols_h1 gene_mols_h2` |
-| `truth_splicing_outliers.tsv` | `sample_id gene_id junction_id chrom intron_start_0b intron_end_0b strand baseline_psi target_psi delta_psi direction realised_junction_reads realised_gene_molecules cohort_median_junction_fraction` |
+| File | Contents |
+| --- | --- |
+| `samples.tsv` | Group, batch, sex, library size, and confounders of each sample |
+| `truth_counts.tsv` | Simulated molecules per gene and sample |
+| `truth_de.tsv` | Differential expression per gene |
+| `truth_expression_outliers.tsv` | Expression outliers with fold change and residual z-score |
+| `truth_splicing_outliers.tsv` | Splicing outliers with baseline and target inclusion |
+| `truth_sample_events.tsv` | Private events with expected and observed allele fractions |
+| `truth_event_expression.tsv` | Effect of private events on gene expression |
+| `truth_qtl.tsv` | Applied QTLs and genotypes (only with `genotype_vcf`) |
 
-For scope limits (shared-genotype default, count attribution, `aligner.gtf`, and missed `H16`/`H21`/`H22` realism targets), see [`known-limits.md`](known-limits.md).
+Columns ending in `_0b` are 0-based.
 
----
+## Public datasets
 
-## Benchmark Datasets
-
-Standard simulation runs use either the built-in synthetic genome or your own `--fasta`, `--gtf`, and `--vcf` files and require no external dataset download. Public datasets used for platform fitting and validation (`Geuvadis`, `SG-NEx`, `ONT Open Data`, `PacBio Kinnex`, `GTEx v8`, `1000 Genomes`, `Seraseq v4`) are pinned with URLs, SHA-256 checksums, and licenses in [`data_manifest.toml`](../data_manifest.toml) and kept out of git (`data/` is gitignored).
-
-There is no single bulk download script; each benchmark script in `scripts/cluster/` streams only the subsets it needs (for example `scripts/cluster/fit_platforms.sh` streams 200k-read subsets of ONT RNA004 and PacBio Kinnex runs, `scripts/cluster/h4_validate.sh` fetches held-out realism runs, and `scripts/cluster/h14_fetch_1kgp.sh` fetches the 1000 Genomes panel).
+Simulations need no downloads. The public datasets used for fitting and validation are listed with checksums and
+licenses in [`data_manifest.toml`](../data_manifest.toml). The scripts in [`scripts/cluster/`](../scripts/cluster/)
+download only the parts they need.

@@ -1,130 +1,164 @@
-# Scoring, Scenarios & Benchmarks
+# Scoring and scenarios
 
-[← Documentation index](README.md)
+[Documentation index](README.md)
 
-Reference for `pulsar-sim` evaluation subcommands, streaming and stratified scoring, built-in `--scenario` presets, shipped `presets/` files, and the `H4`–`H22` validation ledger. For simulation flags and cohort design, see [`cli-guide.md`](cli-guide.md); for scope limits and realism gaps, see [`known-limits.md`](known-limits.md).
+How to score alignments and calls against simulated truth, which ready-made test cases are available, and how
+pulsar-sim itself was validated.
 
----
+## Scoring
 
-## Aligner-Agnostic Scoring Suite
+| Command | Scores |
+| --- | --- |
+| [`score`](#alignments-and-variants) | Alignments, junctions, variants, RNA editing, phasing, and allele-specific expression and splicing |
+| [`score-outliers`](#outliers) | Expression or splicing outlier calls |
+| [`score-counts`](#counts) | Gene counts |
+| [`score-junction-counts`](#counts) | Splice-junction counts for one sample |
+| [`score-fusions`](#fusions) | Fusion calls |
+| [`realism`](#realism) | Similarity of simulated reads to a real BAM or FASTQ file |
 
-> **pulsar compatibility note:** pulsar `v0.20+` `--out-fraser` tables require `pulsar-sim >= v0.2.1`. In `v0.2.8`, `score-outliers` and `score-fusions` also accept native pulsar column names directly.
+All commands write JSON. Use `--out` to save it to a file (`--out-json` for `realism`).
 
-### `pulsar-sim score` (Alignment, Junction, Variant, Phasing, ASE/ASJ)
+### Alignments and variants
 
 ```bash
-pulsar-sim score --truth-dir out/demo --sam aligned.bam [--vcf calls.vcf] [--out score.json]
+pulsar-sim score --truth-dir out/demo --sam aligned.bam --vcf calls.vcf --out score.json
 ```
 
-`pulsar-sim score` streams both the candidate SAM/BAM and `truth.bam` directly, scoring 10 million read pairs in 1m03s using 1.57 GiB of RAM.
-
-**`ScoreReport` fields:**
+`--vcf` is optional. Without it, the variant and editing scores are `null`.
 
 | Group | Fields |
-|---|---|
-| Mapping & CIGAR | `mapping_precision`, `mapping_recall`, `mapping_f1`, `base_cigar_accuracy`, `edit_diff`, `cigar_indel_recall` |
-| Splice junctions | `junction_f1_0bp`, `junction_f1_10bp` (junctions with `>= 2` reads), `read_junction_recall_0bp`, `read_junction_precision_0bp` |
-| Variants & editing | `snp_f1`, `indel_f1`, `editing_fpr` (`null` when `--vcf` is omitted) |
-| Phasing & allelic balance | `mec_switch_error`, `phase_block_n50`, `ase_spearman_r`, `asj_f1` |
-| Stratified variants (`v0.2.8`) | `stratified.{dp8, near_sj, homopolymer_flank}` — SNV & short-indel counts, precision, recall, and F1 over: `dp8` (`DP >= 8` primary truth alignments), `near_sj` (`<= 10 bp` from any truth splice junction), and `homopolymer_flank` (inside/flanking a `>= 4 bp` reference homopolymer when `reference.fa` is present) |
+| --- | --- |
+| Mapping and CIGAR | `mapping_precision`, `mapping_recall`, `mapping_f1`, `base_cigar_accuracy`, `edit_diff`, `cigar_indel_recall` |
+| Junctions with at least 2 reads | `junction_f1_0bp`, `junction_f1_10bp` |
+| Junctions per read | `read_junction_recall_0bp`, `read_junction_precision_0bp` |
+| Variants and editing | `snp_f1`, `indel_f1`, `editing_fpr` |
+| Phasing and allelic balance | `mec_switch_error`, `phase_block_n50`, `ase_spearman_r`, `asj_f1` |
 
-### Cohort & Fusion Scoring (`score-*`)
+The `stratified` field repeats the SNV and short-indel scores in three contexts:
 
-> **AUPRC note:** When scoring pulsar splicing outliers for AUPRC, run `pulsar splice-screen --all` so the table contains every tested cell rather than only filtered top-`k` or FDR calls.
+| Context | Variants included |
+| --- | --- |
+| `dp8` | Covered by at least 8 primary truth alignments |
+| `near_sj` | Within 10 bp of a true splice junction |
+| `homopolymer_flank` | In or next to a reference homopolymer of at least 4 bp (needs `reference.fa`) |
+
+### Outliers
 
 ```bash
-# Expression or splicing outlier p-values (precision, recall, AUPRC)
-pulsar-sim score-outliers --truth out/cohort/cohort/truth_splicing_outliers.tsv --calls splice_outliers.tsv \
-  --format pulsar-fraser|outrider|generic [--alpha 0.05] [--out outliers_score.json]
-
-# Gene-level count correlation against realised cohort truth
-pulsar-sim score-counts --truth out/cohort/cohort/truth_counts.tsv --counts sample.counts.tsv \
-  [--sample CASE_01] [--out counts_score.json]
-
-# Per-sample FRASER junction count agreement (optionally stratified on truth splicing outliers)
-pulsar-sim score-junction-counts --truth-dir out/cohort/CASE_01 --calls sample.fraser.tsv \
-  [--outliers out/cohort/cohort/truth_splicing_outliers.tsv] [--out junc_score.json]
-
-# Fusion breakpoint precision, recall, F1, by SV class and junction support bin
-pulsar-sim score-fusions --truth out/demo/truth_fusions.tsv --calls fusions.tsv \
-  [--tolerance 10] [--out fusion_score.json]
+pulsar-sim score-outliers --truth out/cohort/cohort/truth_splicing_outliers.tsv \
+  --calls splice_outliers.tsv --format pulsar-fraser --alpha 0.05
 ```
 
-**Supported call table formats:**
-- `score-outliers`:
-  - `pulsar-fraser`: `sample_id` (or `sample`), `chrom`, `donor_0b`, `acceptor_0b`, `p_value`
-  - `outrider`: `sampleID` (or `sample` / `sample_id`), `geneID` (or `gene_id`), `pValue` (or `p_value`)
-  - `generic`: `sample_id` (or `sample`), `id` (or `gene_id`), `p_value`
-- `score-fusions`: auto-detects Arriba (`breakpoint1`/`breakpoint2`), STAR-Fusion / CTAT-LR-Fusion (`LeftBreakpoint`/`RightBreakpoint`), native pulsar (`chrom_a`/`bp_a_0b`/`chrom_b`/`bp_b_0b`, converted from 0-based to 1-based), or headed BEDPE (`chrom1`/`end1`/`chrom2`/`end2`).
+For expression outliers, use `truth_expression_outliers.tsv`. The report contains precision, recall, and the area
+under the precision-recall curve (AUPRC).
 
----
+| `--format` | Required columns (accepted alternatives) |
+| --- | --- |
+| `generic` (default) | `sample_id` (`sample`), `id` (`gene_id`), `p_value` |
+| `outrider` | `sampleID` (`sample`, `sample_id`), `geneID` (`gene_id`), `pValue` (`p_value`) |
+| `pulsar-fraser` | `sample_id` (`sample`), `chrom`, `donor_0b`, `acceptor_0b`, `p_value` |
 
-## Built-in Adversarial Scenarios (`--scenario`)
+AUPRC needs every tested junction, not only the significant ones. With pulsar, run `pulsar splice-screen --all`.
 
-These 11 scenarios are built into the `pulsar-sim` binary and run without a config file via `pulsar-sim simulate --scenario <name> --out-dir <dir>`:
+### Counts
 
-| Scenario | Focus |
-|---|---|
-| `short-indel-grid` | Short-read `1..=5 bp` insertions and deletions near splice junctions |
-| `short-discordant-mates` | Discordant / large-insert paired-end mates across multi-exon genes |
-| `short-nm-semantics` | Strict `NM:i` vs intron `N` semantics with SNVs and indels |
-| `long-microexon-indel` | Long-read ultra-short micro-exons (`6..=27 bp`) flanked by nearby indels |
-| `long-cassette-skip` | Unannotated skipped cassette exon (`Psi = 0`) vs annotated reference |
-| `long-nagnag-rare` | Rare `NAGNAG` (`±3 bp`) tandem acceptor usage |
-| `adar-editing-strand` | Strand-specific `ADAR` (`A→G`/`T→C`) and `APOBEC` (`C→T`/`G→A`) clusters |
-| `ase-fdr-null` | Balanced (`Beta(50,50)`) vs skewed ASE null-FDR calibration |
-| `mec-hub-phase` | Dense heterozygous SNV/indel hub for MEC haplotype phasing |
-| `cohort-outlier` | Multi-sample `FRASER 2.0`-style zero-sum splicing outlier cohort |
-| `smn1-smn2` (`v0.2.8`) | Human 5q13 `SMN1`/`SMN2` inverted-duplication paralog locus: 100%-identical Exons/Introns 1–6 (`NH=2` multi-mapping), `SMN2 c.840C>T` driving 85% Exon-7 skipping, Exon-8 paralog SNV, cryptic Intron-4 `+30 bp` donor, and deterministic `CN = 0..4` scaling in `cohort` mode |
+```bash
+# Gene counts for one sample
+pulsar-sim score-counts --truth out/cohort/cohort/truth_counts.tsv \
+  --counts sample.counts.tsv --sample CASE_01
 
----
+# Junction counts for one sample, optionally split by true splicing outliers
+pulsar-sim score-junction-counts --truth-dir out/cohort/CASE_01 --calls sample.fraser.tsv \
+  --outliers out/cohort/cohort/truth_splicing_outliers.tsv
+```
 
-## Shipped Preset Files (`presets/`)
+These commands read the tables written by pulsar's `--out-counts` and `--out-fraser` options.
 
-Separate from the 11 built-in `--scenario` presets above, the repository ships 8 standalone preset files in `presets/` (7 TOML config, event, cohort, and library-prep files plus 1 technical-covariate TSV):
+### Fusions
 
-| Preset | Purpose |
-|---|---|
-| [`presets/smn1_smn2.toml`](../presets/smn1_smn2.toml) | `SMN1`/`SMN2` paralog scenario config (`--config presets/smn1_smn2.toml`) |
-| [`presets/cohort_25.toml`](../presets/cohort_25.toml) | Lightweight 25-sample cohort design (`--design presets/cohort_25.toml`, depth 2,000) |
-| [`presets/complete_ir_low_k.toml`](../presets/complete_ir_low_k.toml) | Low-coverage complete intron-retention test config |
-| [`presets/clinical_deep_intronic.toml`](../presets/clinical_deep_intronic.toml) | `TIMMDC1 c.596+2146A>G` 80 bp cryptic pseudoexon on GRCh38 + GENCODE v46 (`--events`) |
-| [`presets/poison_exon_scn1a.toml`](../presets/poison_exon_scn1a.toml) | `SCN1A` poison exon 20N (64 bp NMD cassette exon) on GRCh38 + GENCODE v46 (`--events`) |
-| [`presets/libprep_geuvadis.toml`](../presets/libprep_geuvadis.toml) | Geuvadis TruSeq 2x75 `[libprep]` fit (`H20` / `H20b`, `--libprep`) |
-| [`presets/libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml) | Experimental GRCh38 `[libprep]` with rDNA/chrM `[[loci]]` (`H22`, non-default) |
-| [`presets/technical_geuvadis_lcl.tsv`](../presets/technical_geuvadis_lcl.tsv) | Per-sample technical covariate table from 80 Geuvadis LCL libraries (`H21`) |
+```bash
+pulsar-sim score-fusions --truth out/fusion/truth_fusions.tsv --calls fusions.tsv --tolerance 10
+```
 
----
+The simulation must include a [fusion event](cli-guide.md#fusions). The report gives precision, recall, and F1, with
+results by structural-variant class and read support. `--tolerance` is the allowed breakpoint distance in bp
+(default 10).
 
-## Realism & Benchmark Ledger (`H4`–`H22`)
+The format is detected from the column names: Arriba, STAR-Fusion, CTAT-LR-Fusion, pulsar, or BEDPE with a header.
 
-Realism checks run via `pulsar-sim realism --mode <mode> (--real-bam <bam> | --real-fastq <fq.gz>) [--fasta <ref.fa.gz>] [--sim-dir <dir>]`. End-to-end pulsar validation runs via [`scripts/e2e_pulsar.sh`](../scripts/e2e_pulsar.sh).
+### Realism
 
-- **Whole-genome scaling ([`H15`](../results/H15_performance.md)):** `10M` GRCh38 `2×150` PE pairs + HG002 phased VCF in `3.91 min` (`5.81 GiB` peak RSS, 16 threads); `200k` HiFi reads in `0.50 min` (`6.27 GiB` RSS, 16 threads); `26/26` byte-identical output comparisons.
-- **Cross-simulator realism ([`H13`](../results/H13_cross_simulator.md), [`H13b`](../results/H13b_simulator_gaps.md)):** Against Polyester, RSEM, ART, Flux, Trans-NanoSim, PBSIM3, IsoSeqSim, and SQANTI-SIM on held-out real datasets (BEERS2 was tested but produced no reads), `pulsar-sim` matches more metrics within the combined tolerance (fixed threshold or real-run-to-real-run difference) on Illumina (`9/11`), ONT cDNA (`6/10`), and PacBio HiFi (`8/10`), and ties Trans-NanoSim on ONT RNA004 HEK293T (`7/10`). Using only the real-run difference without fixed tolerance, Trans-NanoSim leads on ONT cDNA (`4` vs `3`) and RNA004 HEK293T (`5` vs `4`); ART, RSEM, and PBSIM3 also ran faster in `H13`. `pulsar-sim` is the only tested simulator that emits genome-coordinate ground truth across all four platforms with novel junctions, pseudoexons, intron retention, read-through transcripts, VCF-backed ASE, differential expression, and multi-sample cohorts.
+```bash
+pulsar-sim realism --mode sr --real-bam real.bam --fasta GRCh38.fa --sim-dir out/demo --out-json realism.json
+```
 
-> **Missed realism targets:** Several pre-registered experiments missed part of their real-data targets — notably per-sample cohort genotypes (`H16`, passed 4 of 6 gates), library-prep models (`H20`, 3 of 5; `H20b`, 2 of 4), per-sample technical covariates and winner's-curse eQTL correction (`H21`, passed 2 of 5 gates), and experimental rRNA/chrM contamination loci (`H22`, passed 1 of 5 gates). See [`known-limits.md`](known-limits.md) for a plain-English summary and the linked reports below for full gate tables.
+Use `--real-fastq` instead of `--real-bam` for unaligned reads.
 
-| Id | Question & Measured Outcome | Report |
-|---|---|---|
-| `H4` / `H4b` / `H4c` / `H4d` | Realism vs real Geuvadis, SG-NEx, ONT RNA004, PacBio; out-of-sample; RNA004 structure; `sr` mechanisms | [`H4`](../results/H4_realism.md), [`H4b`](../results/H4b_out_of_sample.md), [`H4c`](../results/H4c_rna004.md), [`H4d`](../results/H4d_sr.md) |
-| `H5` | Every pulsar platform end to end (`scripts/e2e_pulsar.sh`) | [`H5`](../results/H5_e2e.md) |
-| `H6` | Whole-genome scaling | [`H6`](../results/H6_whole_genome_scaling.md) |
-| `H7` / `H7b` / `H7c` / `H7d` | Rare-disease cohorts through pulsar; 100-sample all-event cohort; library types; two-pass | [`pilot`](../results/H7_pilot.md), [`H7`](../results/H7_cohort.md), [`H7b`](../results/H7b_cohort.md), [`H7c`](../results/H7c_cohort.md), [`H7c libs`](../results/H7c_library_types.md), [`H7d`](../results/H7d_two_pass.md) |
-| `H8` | CIGAR indel recall | [`H8`](../results/H8_indel_recall.md) |
-| `H9` | Event × platform coverage matrix | [`H9`](../results/H9_event_matrix.md) |
-| `H10` | pulsar vs established aligners | [`H10`](../results/H10_competitor_benchmark.md) |
-| `H11` / `H11b` | Library types & short-read event-screen misses | [`H11`](../results/H11_expr_calibration.md), [`H11b`](../results/H11b_sr_event_screen.md) |
-| `H12` | GTEx-fitted expression model & calibrated outlier callers (`N >= 60` for 80% recall at `\|z\| >= 10`) | [`H12`](../results/H12_expression_model.md) |
-| `H13` / `H13b` | Cross-simulator benchmark & gap closers | [`H13`](../results/H13_cross_simulator.md), [`H13b`](../results/H13b_simulator_gaps.md) |
-| `H14` | Junction-outlier caller: beta-binomial benchmark & matched-budget Rust screen ablation | [`H14`](../results/H14_junction_threshold.md) |
-| `H15` | Streaming parser/writer performance (`2.33×` faster on 10M GRCh38 PE, `26/26` byte-identical) | [`H15`](../results/H15_performance.md) |
-| `H16` | Per-sample 1000G genotypes + GTEx eQTL aFC / sQTL vs 80 held-out Geuvadis (passed 4 of 6 gates) | [`H16`](../results/H16_cohort_genotypes.md) |
-| `H17` | Gene fusions: Seraseq v4 panel on GRCh38 (Arriba recall `0.95`, CTAT-LR-Fusion HiFi `0.83`) | [`H17`](../results/H17_fusions.md) |
-| `H18` | `aligner.gtf` with 10% hidden isoforms: novel-junction recall by class (pulsar / STAR / HISAT2) | [`H18`](../results/H18_aligner_gtf.md) |
-| `H19` | Poison exon (`SCN1A` 20N): observed Ψ and gene-count drop match model | [`H19`](../results/H19_poison_exon.md) |
-| `H20` / `H20b` | Opt-in `[libprep]` GC/start/PCR fit on Geuvadis (`r = 0.975`) & Beta PCR efficiency tail diagnosis | [`H20`](../results/H20_library_prep.md), [`H20b`](../results/H20b_dup_tail.md) |
-| `H21` | Per-sample technical covariates + winner's-curse eQTL correction vs 80 held-out Geuvadis (passed 2 of 5 gates) | [`H21`](../results/H21_cohort_confounders.md) |
-| `H22` | `[[loci]]` rRNA/chrM contamination + Dirichlet-process hot spots & `exact_library_size` (passed 1 of 5 gates) | [`H22`](../results/H22_rrna_loci.md) |
+## Built-in scenarios
 
-*(Note: `H7b`, `H7c`, and `H11` were simulated prior to the `v0.2` splicing-noise, pre-mRNA, and GTEx count defaults; their published numbers remain tied to the git SHA recorded in each report.)*
+Run any of these 11 scenarios with `pulsar-sim simulate --scenario <name> --out-dir <dir>`:
+
+| Scenario | Tests |
+| --- | --- |
+| `short-indel-grid` | 1–5 bp insertions and deletions near splice junctions |
+| `short-discordant-mates` | Read pairs with large or discordant inserts across several exons |
+| `short-nm-semantics` | `NM` tags for spliced reads with SNVs and indels |
+| `long-microexon-indel` | Micro-exons of 6–27 bp with nearby indels, in long reads |
+| `long-cassette-skip` | An unannotated skipped exon |
+| `long-nagnag-rare` | Rarely used NAGNAG acceptor sites, 3 bp apart |
+| `adar-editing-strand` | ADAR and APOBEC editing on both strands |
+| `ase-fdr-null` | False positives in allele-specific expression when genes are balanced |
+| `mec-hub-phase` | Phasing through a dense cluster of heterozygous variants |
+| `cohort-outlier` | Splicing outliers in FRASER 2.0 style |
+| `smn1-smn2` | Near-identical *SMN1* and *SMN2* genes |
+
+In `smn1-smn2`, exons and introns 1–6 are identical between the two genes, so many reads map equally well to both.
+*SMN2* carries `c.840C>T` with 85% exon 7 skipping. In `cohort` runs, its copy number varies from 0 to 4.
+
+## Preset files
+
+The repository includes 8 presets. They are separate from the built-in scenarios:
+
+| Preset | Use with | Contents |
+| --- | --- | --- |
+| [`smn1_smn2.toml`](../presets/smn1_smn2.toml) | `--config` | The `smn1-smn2` scenario as an editable file |
+| [`complete_ir_low_k.toml`](../presets/complete_ir_low_k.toml) | `--config` | Complete and near-complete intron retention |
+| [`cohort_25.toml`](../presets/cohort_25.toml) | `--design` | Small 25-sample cohort, about 2,000 molecules per sample |
+| [`clinical_deep_intronic.toml`](../presets/clinical_deep_intronic.toml) | `--events` | *TIMMDC1* `c.596+2146A>G`, 80 bp pseudoexon |
+| [`poison_exon_scn1a.toml`](../presets/poison_exon_scn1a.toml) | `--events` | *SCN1A* poison exon 20N, 64 bp |
+| [`libprep_geuvadis.toml`](../presets/libprep_geuvadis.toml) | `--libprep` | Library bias and duplicates fitted to Geuvadis 2×75 bp data |
+| [`libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml) | `--libprep` | Experimental: adds residual rRNA and chrM reads on GRCh38 |
+| [`technical_geuvadis_lcl.tsv`](../presets/technical_geuvadis_lcl.tsv) | `technical_tsv` in a cohort design | Technical covariates from 80 Geuvadis libraries |
+
+The two `--events` presets need GRCh38 and GENCODE v46.
+
+## Validation reports
+
+Pass criteria were set before each experiment. Several experiments missed some of them; [Known limits](known-limits.md)
+explains what that means in practice. The full criteria are in the [validation plans](../experiments/HYPOTHESES.md).
+
+| ID | Question | Result |
+| --- | --- | --- |
+| H4 | Do simulated reads resemble real reads? | [Main](../results/H4_realism.md), [new samples](../results/H4b_out_of_sample.md), [RNA004](../results/H4c_rna004.md), [Illumina](../results/H4d_sr.md) |
+| H5 | Does every platform run end to end with pulsar? | [Report](../results/H5_e2e.md) |
+| H6 | Does simulation scale to whole genomes? | [Report](../results/H6_whole_genome_scaling.md) |
+| H7 | Can pulsar find rare-disease events in cohorts? | [Pilot](../results/H7_pilot.md), [H7](../results/H7_cohort.md), [H7b](../results/H7b_cohort.md), [H7c](../results/H7c_cohort.md), [library types](../results/H7c_library_types.md), [two-pass](../results/H7d_two_pass.md) |
+| H8 | How well are indels recovered in CIGARs? | [Report](../results/H8_indel_recall.md) |
+| H9 | Does each event work on each platform? | [Report](../results/H9_event_matrix.md) |
+| H10 | How does pulsar compare with other aligners? | [Report](../results/H10_competitor_benchmark.md) |
+| H11 | How do library types affect event detection? | [Expression](../results/H11_expr_calibration.md), [short reads](../results/H11b_sr_event_screen.md) |
+| H12 | Does the expression model match GTEx? | [Report](../results/H12_expression_model.md) |
+| H13 | How does pulsar-sim compare with other simulators? | [Comparison](../results/H13_cross_simulator.md), [follow-up](../results/H13b_simulator_gaps.md) |
+| H14 | Which junction-outlier caller and threshold work best? | [Report](../results/H14_junction_threshold.md) |
+| H15 | Can simulation run faster with identical output? | 2.33× faster on 10 million pairs, 26/26 comparisons identical. [Report](../results/H15_performance.md) |
+| H16 | Do cohorts with real genotypes match Geuvadis? | 4 of 6 criteria passed. [Report](../results/H16_cohort_genotypes.md) |
+| H17 | Can fusion callers recover simulated fusions? | Recall with at least 3 supporting reads: Arriba 0.95, CTAT-LR-Fusion on HiFi 0.83. [Report](../results/H17_fusions.md) |
+| H18 | Which junctions are found when 10% of isoforms are hidden? | [Report](../results/H18_aligner_gtf.md) |
+| H19 | Does the poison-exon model behave as expected? | Exon inclusion and gene loss match the model. [Report](../results/H19_poison_exon.md) |
+| H20 | Does the library model match Geuvadis? | 3 of 5 criteria passed; [duplicate follow-up](../results/H20b_dup_tail.md) 2 of 4. [Report](../results/H20_library_prep.md) |
+| H21 | Do technical covariates improve cohorts? | 2 of 5 criteria passed. [Report](../results/H21_cohort_confounders.md) |
+| H22 | Do rRNA and chrM reads explain large duplicate groups? | 1 of 5 criteria passed. [Report](../results/H22_rrna_loci.md) |
+
+H7b, H7c, and H11 predate the current noise and expression defaults. Each report records the code version it used.
+
+[`scripts/e2e_pulsar.sh`](../scripts/e2e_pulsar.sh) runs the end-to-end check with pulsar.

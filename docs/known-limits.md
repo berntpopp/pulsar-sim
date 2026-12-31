@@ -1,42 +1,59 @@
-# Known Limits
+# Known limits
 
-[← Documentation index](README.md)
+[Documentation index](README.md)
 
-Plain-English ledger of what `pulsar-sim` leaves out, restricts, or does not yet reproduce against real RNA-seq data. Every item reflects measured results rather than unverified assumptions.
+This page lists what pulsar-sim does not model and where its output differs from real RNA-seq data. Each
+experiment had several pass criteria, set in advance; the linked reports show all of them.
 
----
+## Not modelled
 
-## Cohort Genotypes & Background Structure
+- **Alternative polyadenylation and transcription start sites** are not available as event types.
+- **5' coverage bias** is not modelled, so simulated 3'/5' coverage ratios cannot fall below about 0.80.
+- **Raw nanopore signal, single-cell barcodes, and circular RNAs** are out of scope.
 
-- **Shared genotype by default:** Without `genotype_vcf`, every sample in a `cohort` run shares one diploid genotype apart from proband-private `[[sample_event]]` causal variants. With `genotype_vcf` and `qtl_tsv`, non-eQTL ASE priors and RNA editing sites still remain shared across samples, and variants outside the VCF's covered regions (such as intronic sites in exon-only panels) are absent.
-- **Per-sample genotype & QTL gaps (`H16`, passed 4 of 6 gates):** Against 80 held-out Geuvadis samples ([`results/H16_cohort_genotypes.md`](../results/H16_cohort_genotypes.md)), reference-allele balance, lead-eQTL ASE concordance, and eQTL `log2` aFC recovery passed, while two gates failed: across-individual correlation of expressed het SNV counts was `0.44` (target `>= 0.5`), and common lead eQTLs did not raise the expression-outlier background (`0.91` vs `0.99` calls/sample) because factor models absorb shared genotype classes. Real Geuvadis cohorts also showed `1.7×` more junction-outlier calls per sample and a heavier tail (max `748` vs `141`).
-- **True-origin count attribution:** `truth_counts.tsv` assigns every fragment to its exact simulated gene of origin without strand-unaware multi-gene overlap ambiguity, whereas read counters resolve overlapping genes heuristically.
-- **Full vs aligner annotation:** `transcripts.gtf` includes every simulated event isoform. Pass `aligner.gtf` (created with `--aligner-gtf-hide-fraction`) to aligners when evaluating novel-junction discovery.
+## Reads and platforms
 
----
+- **Intronic reads in ONT direct RNA and HiFi:** these are under-represented because the pre-mRNA fraction defaults
+  to 0. Adding pre-mRNA reads made other metrics worse on held-out data
+  ([report](../results/H13b_simulator_gaps.md)). Set `--pre-mrna` if you need them.
+- **Learned long-read profiles:** `learn-profile` counts germline variants as sequencing errors. On held-out ONT and
+  HiFi data, learned profiles did worse than the built-in models ([report](../results/H13_cross_simulator.md)). Use
+  the built-in models for long reads.
+- **PCR duplicates:** real libraries contain more large duplicate groups than pulsar-sim produces
+  ([report](../results/H20b_dup_tail.md)).
+- **Residual rRNA and chrM reads:** the experimental preset
+  [`libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml) passed 1 of 5 criteria. It increased large
+  duplicate groups, but only to 0.50–0.58× the real level, and placed too many of them at `chr21:8.2 Mb`
+  ([report](../results/H22_rrna_loci.md)).
 
-## Technical Covariates & Contamination (`H21`, `H22`)
+## Cohorts
 
-- **Technical confounders & winner's-curse correction (`H21`, passed 2 of 5 gates):** Adding `technical_tsv` and `eqtl_winners_curse` moved all technical QC distributions toward real Geuvadis libraries ([`results/H21_cohort_confounders.md`](../results/H21_cohort_confounders.md)), passing unset-key identity, mitochondrial share, and OUTRIDER background gates. Three gates failed:
-  - `3'/5'` coverage bias cannot fall below the simulator's uniform-coverage floor (`0.80`) because `5'` bias is not modeled.
-  - Simulated intronic and rRNA shares remained wider than real; library size still drifted with latent factors unless `exact_library_size = true`.
-  - Junction-outlier background did not match real covariate correlations and produced an extreme outlier sample (`8,309` calls) when drawing a high-intronic library row.
-  - Significance-conditional winner's-curse correction only reduced median re-estimated `|log2 aFC|` from `0.44` to `0.40` (real `0.28`).
-- **Experimental rRNA/chrM loci & duplicate tails (`H22`, passed 1 of 5 gates):** Opt-in `[[loci]]` contamination ([`presets/libprep_geuvadis_h22.toml`](../presets/libprep_geuvadis_h22.toml)) improved duplicate set-size JSD and fixed library-size spread (`exact_library_size = true`), but failed its duplicate-tail, locus-concentration, rRNA-share, and junction-call gates ([`results/H22_rrna_loci.md`](../results/H22_rrna_loci.md)). Real duplicate hot spots have heavier family-size tails than a one-parameter Dirichlet process produces, and mean-fitted rDNA shares over-concentrated duplicates at `chr21:8.2 Mb`. This preset remains opt-in and non-default.
+- **Shared genotypes:** all samples share one diploid genotype unless you set `genotype_vcf`; only `[[sample_event]]`
+  variants are private. Even with `genotype_vcf`, RNA editing sites and allelic ratios not driven by an eQTL are
+  shared, and variants outside the VCF's regions are absent.
+- **Real genotypes:** a comparison with 80 held-out Geuvadis samples passed 4 of 6 criteria
+  ([report](../results/H16_cohort_genotypes.md)):
+  - The correlation of expressed heterozygous SNV counts across individuals was 0.44 (target: at least 0.5).
+  - Common eQTLs did not increase expression-outlier calls (0.91 vs 0.99 per sample).
+  - Real samples had 1.7× more junction-outlier calls, with a maximum of 748 vs 141.
+- **Technical variation:** adding per-sample covariates and eQTL effect-size correction passed 2 of 5 criteria
+  ([report](../results/H21_cohort_confounders.md)):
+  - 3'/5' coverage, intronic share, and rRNA share moved closer to real data but missed their targets.
+  - Library size moved further from real data. Set `exact_library_size = true` to fix it.
+  - Mean junction-outlier calls were too high, driven by samples with very high intronic content (up to 8,309 calls).
+  - The correction reduced the median eQTL effect (`|log2 aFC|`) only from 0.44 to 0.40; the real value is 0.28.
+- **Counts:** `truth_counts.tsv` assigns each fragment to its true gene. Read counters must guess where genes
+  overlap, so some disagreement is expected.
+- **Outlier detection:** plan at least 60 samples to find 80% of expression outliers at `|z| >= 10`
+  ([report](../results/H12_expression_model.md)).
 
----
+## Running pulsar-sim
 
-## Platform & Read-Level Realism
-
-- **Pre-mRNA on ONT RNA004 and PacBio HiFi:** Default `pre_mrna_fraction` is `0` on `ont-drna` and `hifi` because fixed-window pre-mRNA reads degraded held-out read-length and indel metrics ([`results/H13b_simulator_gaps.md`](../results/H13b_simulator_gaps.md)). Intronic reads on those platforms are therefore under-represented unless configured explicitly.
-- **`learn-profile` on long reads:** Empirical profiles learned from aligned long-read BAMs (`pulsar-sim learn-profile`) conflate germline variants with sequencing errors and perform worse on held-out ONT and HiFi datasets than the built-in per-platform models ([`results/H13_cross_simulator.md`](../results/H13_cross_simulator.md)). Prefer the built-in models for long reads.
-- **Unmodeled transcript features & start-up cost:** Alternative polyadenylation (APA) and alternative transcription start sites (TSS) are not modeled as dedicated event classes. Loading GRCh38 and GENCODE v46 takes about `46 s` and `4–6.3 GiB` RAM regardless of read count because there is no serialized reference cache yet.
-
----
-
-## Config Defaults & Operational Constraints
-
-- **Zero-noise defaults in saved configs:** Built-in `--scenario` presets and `--config` TOMLs that omit `splice_noise` or `pre_mrna_fraction` keep both at `0` so older configs reproduce.
-- **ONT dRNA chemistry default:** `ont-drna` defaults to `rna004`. Older dRNA configs that omit `drna_chemistry` will run as `rna004` unless you set `drna_chemistry = "rna002"`.
-- **Sharding & counts-only cohorts:** `--counts-only` cohorts cannot be split with `--shard` / `--merge`.
-- **Transient cluster filesystem errors:** Streaming FASTQ/BAM writers do not retry `EAGAIN` errors on network filesystems; if a run is interrupted, re-running with the same seed reproduces identical output.
+- **Start-up cost:** each run on GRCh38 and GENCODE v46 loads the whole reference. At 16 threads this took 46 s for
+  short reads and 26 s for HiFi, with peak memory of about 6 GiB ([report](../results/H15_performance.md)).
+- **Noise in config files:** `--config` files without `splice_noise` or `pre_mrna_fraction`, and built-in scenarios,
+  use 0 for both. `--mode` uses the fitted defaults.
+- **ONT direct RNA chemistry:** the default is `rna004`. For older configs, set `drna_chemistry = "rna002"`.
+- **Count-only cohorts:** `--counts-only` cannot be combined with `--shard` or `--merge`.
+- **Network filesystems:** writers do not retry temporary filesystem errors. If a run stops, repeat it with the same
+  seed to get the same output.
