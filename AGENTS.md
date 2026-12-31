@@ -8,6 +8,7 @@ Clean-room deterministic diploid RNA-seq simulator and ground-truth alignment/sp
 3. **Every claim is measured.** Each hypothesis in [`experiments/HYPOTHESES.md`](experiments/HYPOTHESES.md) has a reproducible CLI invocation, raw JSON output in `results/raw/` (gitignored), and a committed summary in `results/<id>.md` (metrics, pass/fail gate verdict, exact command, git SHA, seed).
 4. **Determinism.** Fixed seeds (`ChaCha8Rng`), deterministic stream-per-task `(sample_idx, transcript_idx, read_idx)` derivation, and sorted reductions before output serialization so `--threads 1` and `--threads 16` emit byte-identical outputs.
 5. **Hardware & Safety Discipline.** `unsafe_code = "deny"` workspace-wide; every simulated read undergoes a mandatory internal CIGAR/sequence/NM invariant self-check before emission.
+6. **Privacy, Secrets & Path Hygiene.** Never commit credentials, API keys, tokens, private keys, `.env` files, real patient identifiers/PHI, or clinical sequencing payloads. Never commit personal local paths (`/home/<user>/...`, `/Users/<user>/...`), institutional HPC/cluster paths (`/data/cephfs-*`, `/work/groups/...`, `/scratch/...`), internal cluster hostnames/nodes, or institutional usernames/emails — including inside binary/compressed test fixtures (reheader BAM/CRAM fixtures with `samtools reheader -P` before committing). Use generic placeholders (`$DATA_ROOT`, `$HOME`, `$WORK`, `$SLURM_HOST`) in docs and scripts.
 
 ## Stack & Budgets
 - **Toolchain:** Rust **`1.99.1`** (`rust-toolchain.toml`), Edition `2024`, Cargo resolver `3`.

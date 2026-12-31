@@ -71,6 +71,11 @@ step_meta() {
       bad=1
     fi
   done
+  local leak_pat='(/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|/data/cephfs-[0-9]+/|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|sk-(ant|proj)-[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{20,})'
+  if git grep -nE "$leak_pat" -- ':!scripts/check.sh' ':!AGENTS.md' >&2; then
+    echo "privacy/secret hygiene violation in tracked files (see AGENTS.md Hard Rule 6)" >&2
+    bad=1
+  fi
   return "$bad"
 }
 
